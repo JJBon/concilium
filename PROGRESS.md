@@ -13,6 +13,32 @@ A short log of what is done and what is next. Newest first.
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
 
+## 2026-12-30: modelling phase 2, the engine side
+
+From docs/design/modelling.md, phase 2: what the engine needs before a warehouse is generated
+from it (phase 3). Details in docs/state.md.
+
+- **Several entity types in one store**, each with its own engine over the same file and writer
+  lock: tests show each type's ids, decisions, queue and fingerprint are its own, a failed
+  operation rolls back only itself, and two engines on one file share the lock. No engine
+  change was needed.
+- **References between types** (`[references.<field>]`, by record id, business key or entity
+  id): resolved to the stable entity id in `<type>__references`, through merges, splits and
+  aliases; unresolved ones counted and listed by record id; RDF `mdm:Reference` (CQ18).
+- **Typed values**: `datatype` per attribute (text, integer, decimal(p,s), date, timestamp,
+  boolean); the text claim is unchanged and the typed form sits next to it; values that do not
+  cast are counted per attribute, never shown; RDF `mdm:typedValue` (CQ17). An `observed_at`
+  that does not parse is counted, listed by record id and warned about.
+- **Golden satellites** `<type>__golden_<view>`: one row per stable entity id per change,
+  valid from and to, typed values, statuses, rules, decision ids and records. `concilium export`
+  writes them, the references and the id registry to a separate DuckDB or Parquet file, so dbt
+  never opens the engine's file (DuckDB lets no other process open a file one has open for
+  writing).
+- **Versions of a record**, behind `[intake] versions = true`: a later `observed_at` makes a new
+  version that replaces the record; every version is kept; decisions reopen where a decided
+  value changed. The default (immutable records) is unchanged. The differential test covers
+  references, golden rows (current) and versions in any order.
+
 ## 2026-12-30: fixes from the second review, before 0.1.0a1
 
 An independent review of the release candidate found these with probes (synthetic data); each
