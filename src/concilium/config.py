@@ -573,8 +573,22 @@ class EntityType:
             raise ConfigError("an entity type needs a business key (key.fields)")
         if not et.match_rules:
             raise ConfigError("an entity type needs at least one match rule")
-        if len({v.name for v in et.views}) != len(et.views):
-            raise ConfigError("view names must be unique")
+        # DuckDB's names ignore case: two names that differ only in case would share a table
+        # (a view's golden satellite) or a column (an attribute's)
+        for what, names in (
+            ("view", [v.name for v in et.views]),
+            ("attribute", et.attribute_names),
+        ):
+            seen: dict[str, str] = {}
+            for n in names:
+                if n.lower() in seen:
+                    same = (
+                        ""
+                        if seen[n.lower()] == n
+                        else f" ({seen[n.lower()]!r} and {n!r} differ only in case)"
+                    )
+                    raise ConfigError(f"{what} names must be unique, in any case{same}")
+                seen[n.lower()] = n
         used = {r for a in et.attributes for r in a.survivorship}
         if "ranked_sources" in used and not et.source_ranking:
             raise ConfigError("ranked_sources needs sources.ranking (from concilium rank-sources)")

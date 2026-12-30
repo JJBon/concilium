@@ -27,6 +27,7 @@ from .config import (
     KEY_GUARD,
     KEYLESS_BRIDGE,
     LOOKALIKE,
+    ConfigError,
     EntityType,
     datatype_kind,
 )
@@ -201,7 +202,29 @@ class Engine:
 
     # ------------------------------------------------------------------ setup
 
+    def _refuse_case_twin(self) -> None:
+        """Refuse a type whose name differs only in case from one the store holds: DuckDB's
+        names ignore case, so its tables would be the other type's (and be replaced)."""
+        name = self.et.name
+        rows = self.db.query("SELECT DISTINCT table_name FROM information_schema.tables")
+        prefix = f"{name.lower()}__"
+        twins = sorted(
+            {
+                r["table_name"].split("__")[0]
+                for r in rows
+                if r["table_name"].lower().startswith(prefix)
+            }
+            - {name}
+        )
+        if twins:
+            raise ConfigError(
+                f"entity name {name!r}: the store holds the entity type {twins[0]!r}, whose name "
+                "differs only in case (DuckDB's names ignore case, so the two would share their "
+                "tables): use the same name, or another one"
+            )
+
     def _ensure_tables(self, definition_changed: str = "refuse") -> None:
+        self._refuse_case_twin()
         empty = "WHERE FALSE"
         v = "CAST(NULL AS VARCHAR)"
         ts = "CAST(NULL AS TIMESTAMP)"
@@ -354,8 +377,8 @@ class Engine:
         return [
             r["column_name"]
             for r in self.db.query(
-                "SELECT column_name FROM information_schema.columns WHERE table_name = "
-                f"{quote_literal(self.t.records)} ORDER BY ordinal_position"
+                "SELECT column_name FROM information_schema.columns WHERE lower(table_name) = "
+                f"lower({quote_literal(self.t.records)}) ORDER BY ordinal_position"
             )
         ]
 
@@ -496,8 +519,8 @@ class Engine:
         have = {
             r["column_name"].lower()
             for r in self.db.query(
-                "SELECT column_name FROM information_schema.columns WHERE table_name = "
-                f"{quote_literal(relation)}"
+                "SELECT column_name FROM information_schema.columns WHERE lower(table_name) = "
+                f"lower({quote_literal(relation)})"
             )
         }
         missing = [c for c in self.et.input_columns() if c.lower() not in have]
@@ -838,8 +861,8 @@ class Engine:
             if rel.startswith("tmp_"):
                 self._work.add(rel)
             cols = [r["column_name"] for r in self.db.query(
-                "SELECT column_name FROM information_schema.columns WHERE table_name = "
-                f"{quote_literal(rel)} ORDER BY ordinal_position"
+                "SELECT column_name FROM information_schema.columns WHERE lower(table_name) = "
+                f"lower({quote_literal(rel)}) ORDER BY ordinal_position"
             )]  # fmt: skip
         else:
             rows = [dict(r) for r in pairs]

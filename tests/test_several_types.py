@@ -178,3 +178,33 @@ def test_an_operation_that_fails_in_one_type_rolls_back_only_that_operation(tmp_
     assert state(ln) == before_l and state(m) == before_m
     assert not db.query("SELECT table_name FROM information_schema.tables WHERE table_name "
                         "LIKE 'tmp_%'")  # fmt: skip
+
+
+def test_a_type_name_that_differs_only_in_case_is_refused(tmp_path):
+    """Review 3 (p26): 'Member' on a store holding 'member' did not see its tables and replaced
+    them with empty ones (DuckDB's names ignore case)."""
+    from concilium.config import ConfigError
+
+    warnings.simplefilter("ignore")
+    db = DuckDBBackend(tmp_path / "s.duckdb")
+    a = Engine(member_type(), db)
+    a.add_records(MEMBERS)
+    before = a.snapshot()
+    for name, make in (("Member", member_type), ("MEMBER", loan_type)):
+        with pytest.raises(ConfigError, match=f"entity name '{name}'.*'member'.*only in case"):
+            Engine(make(entity={"name": name}), db)
+    assert a.snapshot() == before
+    assert db.has_table("MEMBER__records") and db.columns("Member__Entities") == [
+        "record_id",
+        "entity_id",
+    ]
+    Engine(member_type(), db)  # the same name opens as before
+
+
+def test_view_and_attribute_names_that_differ_only_in_case_are_refused():
+    from concilium.config import ConfigError
+
+    with pytest.raises(ConfigError, match="'current' and 'Current' differ only in case"):
+        member_type(views=[{"name": "current"}, {"name": "Current", "only_confirmed": True}])
+    with pytest.raises(ConfigError, match="'phone' and 'Phone' differ only in case"):
+        member_type(attributes={"phone": {}, "Phone": {}})

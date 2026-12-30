@@ -272,9 +272,12 @@ class DuckDBBackend:
             )
 
     def has_table(self, name: str) -> bool:
+        """Whether a table (or view) of this name exists, in any case: DuckDB's names ignore
+        case, so ``Member__records`` is ``member__records``."""
         return bool(
             self.con.execute(
-                "SELECT count(*) FROM information_schema.tables WHERE table_name = ?", [name]
+                "SELECT count(*) FROM information_schema.tables WHERE lower(table_name) = lower(?)",
+                [name],
             ).fetchone()[0]
         )
 
@@ -292,8 +295,8 @@ class DuckDBBackend:
         return [
             r[0]
             for r in self.con.execute(
-                "SELECT column_name FROM information_schema.columns WHERE table_name = ? "
-                "ORDER BY ordinal_position",
+                "SELECT column_name FROM information_schema.columns WHERE lower(table_name) = "
+                "lower(?) ORDER BY ordinal_position",
                 [name],
             ).fetchall()
         ]

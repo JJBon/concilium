@@ -199,6 +199,11 @@ reload or a changed definition of one leaves the others as they were, and two ty
 same record ids. Entity ids are unique within a type; a reader that mixes types names the type
 with the id (the RDF export does: `<base><type>/entity/<id>`).
 
+DuckDB's names ignore case, so names are compared in any case: a type whose name differs only in
+case from one the store holds (`Member` next to `member`) is refused when it is opened, as it
+would share the other's tables; so are two views, or two attributes, of one type whose names
+differ only in case.
+
 A definition may declare **reference fields**: a field whose value names a thing of another
 entity type (or of its own) in the same store.
 
