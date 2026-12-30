@@ -308,8 +308,10 @@ ends.
   `history=True` every row. The current row of an old id finds the entity that absorbed it.
 - A store made before the satellites gets one row per entity, valid from when it is opened. A
   definition rebuilt with other attributes, datatypes or views keeps the history in the columns
-  both layouts have (a type changed by `TRY_CAST`); a view that is no longer declared keeps its
-  table, unchanged.
+  both layouts have. An attribute keeps its text (from its `__text` column, or its value when it
+  was text), and a new datatype is cast from that text with the same strict casts as the live
+  rows: a text that does not cast stays in `__text` with no typed value, and no rounding makes a
+  value no source gave. A view that is no longer declared keeps its table, unchanged.
 - Batch and incremental runs agree on the current rows (the canonical snapshot compares them);
   their histories differ, as their operations do.
 

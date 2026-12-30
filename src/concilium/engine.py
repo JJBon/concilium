@@ -306,13 +306,33 @@ class Engine:
             have = self.db.columns(table)
             if read_only or have == [c for c, _ in layout]:
                 continue
-            keep = ", ".join(
-                f"TRY_CAST({quote_ident(c)} AS {t}) AS {quote_ident(c)}"
-                if c in have
-                else f"CAST(NULL AS {t}) AS {quote_ident(c)}"
-                for c, t in layout
+            self._table(table, f"SELECT {self._golden_kept(have)} FROM {table}")
+
+    def _golden_kept(self, have: list[str]) -> str:
+        """The stored golden rows in this definition's layout (a rebuilt definition): each
+        attribute's text is kept (its ``__text`` column, or its value when it was text), and
+        its typed value is cast from that text with the same strict casts as the live rows
+        (``sql.typed``), so that history gains no value no source gave and loses no text."""
+        old = {c.lower(): c for c in have}
+        cols = []
+        texts = {}
+        for a in self.et.attributes:
+            src = old.get(f"{a.name}__text".lower()) or old.get(a.name.lower())
+            texts[a.name] = (
+                f"CAST({quote_ident(src)} AS VARCHAR)" if src else "CAST(NULL AS VARCHAR)"
             )
-            self._table(table, f"SELECT {keep} FROM {table}")
+        typed_of = {a.name: a.datatype for a in self.et.attributes}
+        for c, t in sql.golden_layout(self.et):
+            if c in typed_of:
+                expr = f"CAST({sql.typed(texts[c], typed_of[c])} AS {t})"
+            elif c.endswith("__text") and c[: -len("__text")] in typed_of:
+                expr = texts[c[: -len("__text")]]
+            elif c.lower() in old:
+                expr = f"TRY_CAST({quote_ident(old[c.lower()])} AS {t})"
+            else:
+                expr = f"CAST(NULL AS {t})"
+            cols.append(f"{expr} AS {quote_ident(c)}")
+        return ", ".join(cols)
 
     def _open_golden(self, view: str, rows_sql: str, now: datetime) -> None:
         cols = [c for c, _ in sql.golden_layout(self.et)]

@@ -141,9 +141,10 @@ def test_a_rebuilt_definition_keeps_the_history_it_can(tmp_path):
     r = Engine(member_type(attributes=attrs), DuckDBBackend(path), definition_changed="rebuild")
     r.reload(now=T(3))
     rows = r.golden("current", history=True)
-    assert [(x["valid_from"], x["valid_to"]) for x in rows] == [(T(1), T(2)), (T(2), T(3)),
-                                                                (T(3), None)]  # fmt: skip
+    # the kept text casts as the reload does, so the reload changes nothing: no new row
+    assert [(x["valid_from"], x["valid_to"]) for x in rows] == [(T(1), T(2)), (T(2), None)]
     assert "joined_on" not in rows[0] and rows[0]["phone"] is None  # "555 0101" is no integer
+    assert rows[0]["phone__text"] == "555 0101"  # and its text is kept
     assert rows[-1]["phone__text"] == "555 0102" and rows[-1]["phone"] is None
 
 
@@ -163,3 +164,24 @@ def test_the_golden_suffixes_are_refused_in_plain_words(suffix):
 
     with pytest.raises(ConfigError, match=f"<attribute>{suffix}"):
         member_type(attributes={f"name{suffix}": {"survivorship": ["most_recent"]}})
+
+
+def test_a_rebuilt_datatype_casts_the_history_strictly(tmp_path):
+    """Review 3 (p19): the history was rewritten with TRY_CAST, so 12.7 became 13, and a text
+    that did not cast was lost."""
+    warnings.simplefilter("ignore")
+    path = tmp_path / "s.duckdb"
+    e = Engine(member_type(), DuckDBBackend(path))
+    e.add_records([member("1", "a@x.org", "Ann", "12.7")], now=T(1))
+    e.add_records([member("2", "a@x.org", "Ann", "12", when="2026-02-01")], now=T(2))
+    e.add_records([member("3", "a@x.org", "Ann", "555 0101", when="2026-02-02")], now=T(3))
+    e.db.con.close()
+    attrs = {"name": {"survivorship": ["most_recent"]},
+             "phone": {"survivorship": ["most_recent"], "datatype": "integer"}}  # fmt: skip
+    r = Engine(member_type(attributes=attrs), DuckDBBackend(path), definition_changed="rebuild")
+    rows = r.golden("current", history=True)
+    assert [(x["phone"], x["phone__text"]) for x in rows] == [
+        (None, "12.7"),  # not 13
+        (12, "12"),
+        (None, "555 0101"),  # not lost
+    ]
