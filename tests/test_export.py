@@ -205,3 +205,23 @@ def test_an_engine_exports_through_its_own_connection(store, tmp_path):
     path, db, m, ln = store
     counts = m.export(tmp_path / "w.duckdb")
     assert counts["member__golden_current"] == 3 and "loan__references" in counts
+
+
+def test_a_parquet_export_replaces_the_whole_directory(store, tmp_path):
+    """Review 3 (p21): files of tables not in the new export stayed, older than its manifest."""
+    path, db, m, ln = store
+    out = tmp_path / "wh"
+    export(db, out, format="parquet")
+    assert (out / "loan__golden_current.parquet").is_file()
+    export(db, out, format="parquet", types=["member"])
+    names = sorted(f.name for f in out.iterdir())
+    assert names == sorted([f"{t}.parquet" for t in export(db, tmp_path / "x", types=["member"])]
+                           + ["concilium_export.parquet"])  # fmt: skip
+    assert not [f for f in tmp_path.iterdir() if f.name.startswith(".")]  # nothing left over
+    # a directory that holds anything else is not replaced
+    other = tmp_path / "notes"
+    other.mkdir()
+    (other / "readme.txt").write_text("mine")
+    with pytest.raises(ValueError, match="not a directory of an earlier export"):
+        export(db, other, format="parquet")
+    assert (other / "readme.txt").read_text() == "mine"

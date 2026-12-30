@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -105,7 +106,10 @@ def export(
 ) -> dict[str, int]:
     """Write the store's outputs to ``out``: a DuckDB file (``.duckdb``, ``.db``; replaced
     whole, atomically) or a directory of Parquet files (``format="parquet"``, or a path with
-    no suffix; one ``<table>.parquet`` each, each replaced atomically). Returns the rows per
+    no suffix; one ``<table>.parquet`` each). A Parquet export is written into a new directory
+    next to ``out`` that then takes its place, so the directory always holds one export, whole,
+    and no file of an earlier one (another type, a view no longer declared) is left in it; a
+    directory that holds anything but Parquet files is not replaced. Returns the rows per
     table."""
     import duckdb
 
@@ -122,7 +126,17 @@ def export(
         tmp.unlink(missing_ok=True)
         target = duckdb.connect(str(tmp))
     else:
-        out.mkdir(parents=True, exist_ok=True)
+        if out.exists() and (
+            not out.is_dir() or any(f.is_dir() or f.suffix != ".parquet" for f in out.iterdir())
+        ):
+            raise ValueError(
+                f"{out} is not a directory of an earlier export (it holds other files): "
+                "name a new directory, or an earlier export's"
+            )
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_name(f".{out.name}.part")
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir()
         target = duckdb.connect(":memory:")
     counts: dict[str, int] = {}
     try:
@@ -143,19 +157,33 @@ def export(
             os.replace(tmp, out)
         else:
             for table in [*counts, MANIFEST]:
-                dest = out / f"{table}.parquet"
-                part = out / f".{table}.parquet.part"
+                dest = tmp / f"{table}.parquet"
                 target.execute(
-                    f"COPY {quote_ident(table)} TO {quote_literal(str(part))} (FORMAT PARQUET)"
+                    f"COPY {quote_ident(table)} TO {quote_literal(str(dest))} (FORMAT PARQUET)"
                 )
-                os.replace(part, dest)
             target.close()
+            _swap(tmp, out)
     except BaseException:
         target.close()
         if fmt == "duckdb":
             tmp.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(tmp, ignore_errors=True)
         raise
     return counts
+
+
+def _swap(new: Path, out: Path) -> None:
+    """The new directory takes the place of ``out``: two renames (a reader sees the old
+    export or the new one, or for that instant none), then the old one is removed."""
+    if not out.exists():
+        os.rename(new, out)
+        return
+    old = out.with_name(f".{out.name}.old")
+    shutil.rmtree(old, ignore_errors=True)
+    os.rename(out, old)
+    os.rename(new, out)
+    shutil.rmtree(old, ignore_errors=True)
 
 
 def _copy(db: DuckDBBackend, table: str, target: Any) -> int:

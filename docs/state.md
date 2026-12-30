@@ -346,6 +346,10 @@ connection writes the export.
   batch, so an export runs in the next gap. An application that keeps its engine open exports
   through it: `Engine.export(out)` uses the engine's own connection. There is no MCP tool for it:
   the server writes no file an agent names.
+- **A Parquet export is one directory, whole.** It is written into a new directory next to the
+  one named, which then takes its place (two renames: a reader sees the old export or the new
+  one, or for that instant none), so no file of an earlier export is left (another type, a view
+  no longer declared). A directory that holds anything but Parquet files is not replaced.
 - **dbt reads the export, read-only.** Attach it (`ATTACH 'concilium.duckdb' AS concilium
   (READ_ONLY)`, or a dbt-duckdb `attach` entry with `read_only: true`) and build the warehouse
   in another file: the next export replaces the whole file, and any model built into it would
