@@ -196,7 +196,7 @@ written by hand at first, and every file names the model element it comes from
 |---|---|---|
 | dbt Core (Python, 1.x) with `dbt-duckdb` | Apache-2.0 | running the project on DuckDB |
 | **datavault4dbt** (Scalefree) | Apache-2.0 | staging (hashing), hubs, links, non-historized links, satellites, point-in-time tables |
-| a small **DuckDB shim** for datavault4dbt, shipped with Concilium | Apache-2.0 | `duckdb__` versions of the package's dispatched macros; datavault4dbt lists PostgreSQL but not DuckDB, and DuckDB's SQL is close to PostgreSQL's, so most shims start from the PostgreSQL versions; offered upstream once they work |
+| a small **DuckDB shim** for datavault4dbt, shipped with Concilium | Apache-2.0 | `duckdb__` versions of the package's dispatched macros; datavault4dbt lists PostgreSQL but not DuckDB. A public fork (davidraoulmaas/datavault4dbt, Apache-2.0, November 2025, based on datavault4dbt 1.4.1, no tests) shows the size of the work: its DuckDB table macros are the PostgreSQL ones unchanged (except the control snapshot), and the real changes are in about 14 supporting macros (hashing, default datatypes, timestamps, ghost records). The shim targets the current datavault4dbt (2.0.0): table macros delegate to the PostgreSQL versions, supporting macros get DuckDB versions, using the fork as a reference with its notice kept; offered upstream once tested |
 | **MetricFlow** (`dbt-metricflow`, 0.209 or later) | Apache-2.0 | semantic models and metrics, `mf validate-configs`, `mf query`; runs locally on `dbt-duckdb` (checked by the maintainer) |
 | `dbt-utils` (if needed) | Apache-2.0 | generic helpers |
 
@@ -304,7 +304,7 @@ the first build must move that member's loans in `late_fees` (MQ08).
 
 | Phase | Delivers | Accepted when |
 |---|---|---|
-| 0 (spike, about half a day) | datavault4dbt on `dbt-duckdb` with a first shim; MetricFlow on the same project | stage, hub, link, non-historized link, satellite and PIT build and pass their tests on the example; `mf validate-configs` and one `mf query` pass |
+| 0 (spike, about half a day) | datavault4dbt 2.0.0 on `dbt-duckdb` with a first shim (table macros delegating to PostgreSQL, supporting macros ported with the fork as reference); MetricFlow on the same project | stage, hub, link, non-historized link, satellite and PIT build and pass their tests on the example; `mf validate-configs` and one `mf query` pass |
 | 1 | `concilium model suggest` on several files; the model file; the `mdl:` module; SHACL shapes for the model; the worked example | MQ01-MQ05 answer correctly on the example; a malformed model is refused by the shapes |
 | 2 | several types and links in one store; typed values; golden satellites | the example loads into one store; CQ01-CQ16 still pass |
 | 3 | the generated dbt project for staging, the raw vault and its tests; `concilium model check` | `dbt build` passes on the example; a hand edit that drops a test or a column is refused by name; tests report counts only; a changed row becomes a new satellite row; MQ06, MQ11 for the vault |
