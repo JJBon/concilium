@@ -6,6 +6,7 @@ The export is checked against ontology/shapes.ttl by ``concilium.ontology.valida
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
@@ -21,6 +22,7 @@ from .config import (
     KEYLESS_BRIDGE,
     LOOKALIKE,
     SURVIVORSHIP_RULES,
+    datatype_kind,
 )
 from .ontology import MDM, PROV
 
@@ -173,10 +175,14 @@ def export(engine: Engine, base: str = "urn:concilium:") -> Graph:
                 g.add((d, MDM.aboutRecord, iri("record", row["rec_b"])))
             g.add((d, MDM.sameEntity, Literal(row["value"] == "same")))
 
-    # view values with lineage
+    # view values with lineage, and their typed form where the attribute declares a datatype
+    from .sql import TYPED_COLUMNS
+
+    typed_cols = ", ".join(c for c, _ in TYPED_COLUMNS.values())
+    kind_of = {a.name: datatype_kind(a.datatype) for a in et.typed_attributes}
     for row in db.query(
-        "SELECT view, entity_id, attribute, value, rule, decision_id, changed_at "
-        f"FROM {t.values} WHERE value IS NOT NULL"
+        "SELECT view, entity_id, attribute, value, rule, decision_id, changed_at, "
+        f"{typed_cols} FROM {t.values} WHERE value IS NOT NULL"
     ):
         v = iri("value", f"{row['view']}|{row['entity_id']}|{row['attribute']}")
         g.add((v, RDF.type, MDM.ViewValue))
@@ -184,6 +190,10 @@ def export(engine: Engine, base: str = "urn:concilium:") -> Graph:
         g.add((v, MDM.inView, iri("view", row["view"])))
         g.add((v, MDM.attribute, Literal(row["attribute"])))
         g.add((v, RDF.value, Literal(row["value"])))
+        kind = kind_of.get(row["attribute"])
+        typed = row[TYPED_COLUMNS[kind][0]] if kind else None
+        if typed is not None:
+            g.add((v, MDM.typedValue, _typed(typed, et.datatype_of(row["attribute"]))))
         g.add((v, PROV.generatedAtTime, _ts(row["changed_at"])))
         if row["decision_id"]:
             g.add((v, MDM.selectedBy, iri("decision", row["decision_id"])))
@@ -193,6 +203,20 @@ def export(engine: Engine, base: str = "urn:concilium:") -> Graph:
         v = iri("value", f"{row['view']}|{row['entity_id']}|{row['attribute']}")
         g.add((v, PROV.wasDerivedFrom, iri("record", row["record_id"])))
     return g
+
+
+def _typed(value, datatype: str) -> Literal:
+    """A typed value as an XSD literal; a decimal with its declared scale."""
+    if isinstance(value, Decimal):
+        scale = int(datatype[:-1].split(",")[1])
+        return Literal(value.quantize(Decimal(1).scaleb(-scale)), datatype=XSD.decimal)
+    if isinstance(value, bool):
+        return Literal(value, datatype=XSD.boolean)
+    if isinstance(value, int):
+        return Literal(value, datatype=XSD.integer)
+    if isinstance(value, datetime):
+        return Literal(value.isoformat(), datatype=XSD.dateTime)
+    return Literal(value.isoformat(), datatype=XSD.date)
 
 
 def _ts(value: datetime) -> Literal:

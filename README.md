@@ -231,8 +231,12 @@ An alpha: these are known, and tracked for the next releases.
 - **`Engine.resolve` (the Python API) accepts any text with the normal form of a claimed value**,
   and the view then shows that text. The CLI and the MCP server offer only the claimed values.
 - **Intake is lenient in the Python API.** `Engine.add_records` ignores fields the definition does
-  not read (so a misspelt column name is not reported; `concilium ingest` names them), and a
-  timestamp that does not parse becomes empty, so that record never wins `most_recent`.
+  not read (so a misspelt column name is not reported; `concilium ingest` names them). A
+  timestamp that does not parse is still kept empty, so that record never wins `most_recent`, but
+  it is no longer silent: it is counted (`stats()["unparsed_observed_at"]`), listed by record id
+  (`Engine.intake_issues()`) and warned about (`IntakeWarning`), never with its text. A value
+  that does not cast to its attribute's declared datatype keeps its text and is counted per
+  attribute in the same way (`Engine.cast_failures()`).
 - **Model, ranking and term-frequency files are read twice**, once to check their SHA-256 and once
   to parse them.
 - **The person guard is a convention, not a security boundary**: a process that can write the

@@ -21,6 +21,7 @@ from .config import (
     EntityType,
     MatchRule,
     View,
+    datatype_kind,
 )
 
 # The built-in text normal form keeps the letters, marks and digits of every script (Unicode
@@ -83,6 +84,21 @@ def staged_raw(et: EntityType, relation: str) -> str:
     ]
     cols += [f"{_clean(src + '.' + qi(c))} AS {qi(c)}" for c in et.compared_fields()]
     return f"SELECT {', '.join(cols)} FROM {relation} AS {src}"
+
+
+UNPARSED_TIME = "does not parse as a timestamp"
+
+
+def unparsed_times(et: EntityType, relation: str, now) -> str:
+    """The source rows whose observed_at is given but does not parse as a timestamp (staging
+    keeps it empty): their record ids, for ``<type>__intake_issues``."""
+    t = _clean(f"s.{qi(et.observed_at)}")
+    stamp = f"CAST({q(now.isoformat(sep=' '))} AS TIMESTAMP)"
+    return (
+        f"SELECT {_clean('s.' + qi(et.record_id))} AS record_id, {q(et.observed_at)} AS field, "
+        f"{q(UNPARSED_TIME)} AS issue, {stamp} AS first_seen FROM {relation} s WHERE {t} IS NOT "
+        f"NULL AND TRY_CAST({t} AS TIMESTAMP) IS NULL"
+    )
 
 
 def staged_records(et: EntityType, raw: str, norm_map: str, keys: dict[str, str]) -> str:
@@ -968,11 +984,90 @@ def view_values(et: EntityType, surv: str, grp: str, applied: str, previous: str
     )
     return (
         "SELECT n.view, n.entity_id, n.attribute, n.value, n.rule, n.decision_id, n.status, "
-        f"n.conflict_id, COALESCE(p.changed_at, {now}) AS changed_at, n.nvalue FROM ({new}) n "
+        f"n.conflict_id, COALESCE(p.changed_at, {now}) AS changed_at, n.nvalue, "
+        f"{', '.join(typed_columns(et, 'n.value', 'n.attribute'))} FROM ({new}) n "
         f"LEFT JOIN {previous} p ON p.view = n.view AND p.entity_id = n.entity_id "
         "AND p.attribute = n.attribute AND p.status = n.status "
         "AND COALESCE(p.value, '') = COALESCE(n.value, '')"
     )
+
+
+# ------------------------------------------------------------------ typed values
+#
+# An attribute may declare a datatype. Its text form stays what is matched, chosen, shown and
+# traced; the typed form sits next to it. A text casts only when it is written plainly in that
+# type (no rounding, no guessing): integer ``-12``; decimal(p,s) ``12.5`` with at most s digits
+# after the point and p - s before it; date ``2026-01-31``; timestamp as DuckDB reads one
+# (``2026-01-31 10:00:00``, ``2026-01-31T10:00``, a date alone at midnight); boolean
+# true/false, t/f, yes/no, y/n, 1/0 in any case. Any other text has no typed form, and is
+# counted (``Engine.cast_failures``).
+
+# one typed column per kind of datatype in <type>__values, so one table holds them all
+TYPED_COLUMNS = {
+    "integer": ("value_integer", "BIGINT"),
+    "decimal": ("value_decimal", "DECIMAL(38, 18)"),
+    "date": ("value_date", "DATE"),
+    "timestamp": ("value_timestamp", "TIMESTAMP"),
+    "boolean": ("value_boolean", "BOOLEAN"),
+}
+
+
+def sql_type(datatype: str) -> str:
+    """The SQL type of a declared datatype (``decimal(8,2)`` -> ``DECIMAL(8, 2)``)."""
+    kind = datatype_kind(datatype)
+    if kind == "text":
+        return "VARCHAR"
+    if kind == "decimal":
+        p, sc = datatype[len("decimal(") : -1].split(",")
+        return f"DECIMAL({int(p)}, {int(sc)})"
+    return TYPED_COLUMNS[kind][1]
+
+
+def typed(expr: str, datatype: str) -> str:
+    """The typed form of a text (NULL when it does not cast plainly; see above)."""
+    kind = datatype_kind(datatype)
+    t = f"TRIM(CAST({expr} AS VARCHAR))"
+    if kind == "text":
+        return f"CAST({expr} AS VARCHAR)"
+    if kind == "integer":
+        return f"CASE WHEN REGEXP_FULL_MATCH({t}, '[+-]?[0-9]+') THEN TRY_CAST({t} AS BIGINT) END"
+    if kind == "decimal":
+        p, sc = (int(x) for x in datatype[len("decimal(") : -1].split(","))
+        frac = f"(\\.[0-9]{{0,{sc}}})?" if sc else "(\\.)?"
+        pattern = f"[+-]?0*[0-9]{{0,{p - sc}}}{frac}"
+        return (
+            f"CASE WHEN REGEXP_FULL_MATCH({t}, {q(pattern)}) AND REGEXP_MATCHES({t}, '[0-9]') "
+            f"THEN TRY_CAST({t} AS {sql_type(datatype)}) END"
+        )
+    if kind == "date":
+        return (
+            f"CASE WHEN REGEXP_FULL_MATCH({t}, '[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}') THEN "
+            f"TRY_CAST({t} AS DATE) END"
+        )
+    if kind == "timestamp":
+        return f"TRY_CAST({t} AS TIMESTAMP)"
+    if kind == "boolean":
+        return (
+            f"CASE WHEN LOWER({t}) IN ('true', 't', 'yes', 'y', '1') THEN TRUE WHEN LOWER({t}) IN "
+            "('false', 'f', 'no', 'n', '0') THEN FALSE END"
+        )
+    raise ValueError(datatype)
+
+
+def typed_columns(et: EntityType, value: str, attribute: str) -> list[str]:
+    """The typed columns of a view value (``TYPED_COLUMNS``): each attribute's typed form in
+    the column of its kind, NULL in the others."""
+    out = []
+    for kind, (col, typ) in TYPED_COLUMNS.items():
+        whens = " ".join(
+            f"WHEN {q(a.name)} THEN CAST({typed(value, a.datatype)} AS {typ})"
+            for a in et.typed_attributes
+            if datatype_kind(a.datatype) == kind
+        )
+        out.append(
+            f"CASE {attribute} {whens} END AS {col}" if whens else f"CAST(NULL AS {typ}) AS {col}"
+        )
+    return out
 
 
 def lineage(et: EntityType, surv: str, values: str) -> str:

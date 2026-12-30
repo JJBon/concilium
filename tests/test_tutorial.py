@@ -285,6 +285,7 @@ def test_lesson_1_counts(town):
         "open_conflicts": 2,
         "open_candidates": 3,
         "oversized_blocks": 0,
+        "unparsed_observed_at": 0,
     }
 
 

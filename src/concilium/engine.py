@@ -21,7 +21,15 @@ from typing import Any
 
 from . import cluster, sql
 from .backend import Backend, DuckDBBackend, quote_ident, quote_literal
-from .config import CANNOT_LINK, CORRECTION, KEY_GUARD, KEYLESS_BRIDGE, LOOKALIKE, EntityType
+from .config import (
+    CANNOT_LINK,
+    CORRECTION,
+    KEY_GUARD,
+    KEYLESS_BRIDGE,
+    LOOKALIKE,
+    EntityType,
+    datatype_kind,
+)
 from .shown import ident as _id
 from .shown import value as _val
 
@@ -48,6 +56,7 @@ class Tables:
     evidence: str  # the matcher's pairs at or above ask_at (see concilium.matching)
     oversized_blocks: str  # blocks too big to compare pairwise (sql.blocks)
     definition: str  # the fingerprint of the definition the store was built with
+    intake_issues: str  # records whose observed_at did not parse, by record id
 
     @classmethod
     def of(cls, et: EntityType) -> Tables:
@@ -57,6 +66,11 @@ class Tables:
 class OversizedBlockWarning(UserWarning):
     """Some records share values with more than ``max_block_size`` others: a rule does not
     compare them pairwise (see ``Engine.oversized_blocks``)."""
+
+
+class IntakeWarning(UserWarning):
+    """Some records' ``observed_at`` does not parse as a timestamp: it is kept empty, so they
+    never win ``most_recent`` (see ``Engine.intake_issues``)."""
 
 
 class DanglingCorrectionWarning(UserWarning):
@@ -205,7 +219,9 @@ class Engine:
             self.t.values: (
                 f"SELECT {v} AS view, {v} AS entity_id, {v} AS attribute, {v} AS value, "
                 f"{v} AS rule, {v} AS decision_id, {v} AS status, {v} AS conflict_id, "
-                f"{ts} AS changed_at, {v} AS nvalue {empty}"
+                f"{ts} AS changed_at, {v} AS nvalue, "
+                + ", ".join(f"CAST(NULL AS {t}) AS {c}" for c, t in sql.TYPED_COLUMNS.values())
+                + f" {empty}"
             ),
             self.t.lineage: f"SELECT {v} AS view, {v} AS entity_id, {v} AS attribute, {v} AS record_id {empty}",
             self.t.conflicts: (
@@ -226,6 +242,9 @@ class Engine:
                 f"SELECT {v} AS block_id, {v} AS block, CAST(NULL AS BIGINT) AS size, "
                 f"{v} AS rules, {ts} AS first_seen {empty}"
             ),
+            self.t.intake_issues: (
+                f"SELECT {v} AS record_id, {v} AS field, {v} AS issue, {ts} AS first_seen {empty}"
+            ),
             self.t.decisions: (
                 f"SELECT {v} AS decision_id, {v} AS kind, {v} AS item_type, {v} AS item_id, "
                 f"{v} AS value, {v} AS decided_by, {v} AS question, {v} AS reason, "
@@ -234,9 +253,18 @@ class Engine:
                 f"{v} AS supersedes {empty}"
             ),
         }
+        read_only = getattr(self.db, "read_only", False)
         for name, select in specs.items():
             if not self.db.has_table(name):
-                self._table(name, select)
+                if read_only:  # a store made before this table: an empty one to read from
+                    self.db.create_table(name, select, temp=True)
+                else:
+                    self._table(name, select)
+        if not read_only:  # a store made before the typed columns
+            have = set(self.db.columns(self.t.values))
+            for c, t in sql.TYPED_COLUMNS.values():
+                if c not in have:
+                    self.db.add_column(self.t.values, c, t)
         self._check_definition(existed, definition_changed)
 
     # ------------------------------------------------------------------ the definition
@@ -377,6 +405,8 @@ class Engine:
         self._stage(relation)
         self._check_new("tmp_new", check_existing=False)
         self._table(self.t.records, "SELECT * FROM tmp_new")
+        self.db.delete_where(self.t.intake_issues, "TRUE")
+        self._note_intake(relation, now)
         self._evidence(pairs, new=None)
         self.db.delete_where(self.t.oversized_blocks, "TRUE")
         self._note_oversized(self.t.records, now)
@@ -408,6 +438,35 @@ class Engine:
             "for the blocks' values",
             OversizedBlockWarning,
             stacklevel=4,
+        )
+
+    def _note_intake(self, relation: str, now: datetime) -> None:
+        """Record the new records whose observed_at is given but does not parse as a timestamp
+        (it is kept empty), and warn about them, by record id only."""
+        self.db.insert_select(
+            self.t.intake_issues,
+            sql.unparsed_times(self.et, relation, now),
+            columns=["record_id", "field", "issue", "first_seen"],
+        )
+        n = self.db.query(
+            f"SELECT COUNT(*) AS n, MIN(record_id) AS first FROM ({sql.unparsed_times(self.et, relation, now)})"
+        )[0]
+        if n["n"]:
+            warnings.warn(
+                f"{n['n']} record(s) have a {self.et.observed_at} that does not parse as a "
+                f"timestamp (the first: {n['first']}); it is kept empty, so they never win "
+                "most_recent: see Engine.intake_issues()",
+                IntakeWarning,
+                stacklevel=4,
+            )
+
+    def intake_issues(self) -> list[dict[str, Any]]:
+        """Records whose observed_at was given but did not parse as a timestamp (kept empty,
+        so they never win ``most_recent``): record id, field, issue and when it was seen. No
+        values: the text is in the source."""
+        return self.db.query(
+            f"SELECT record_id, field, issue, first_seen FROM {self.t.intake_issues} "
+            "ORDER BY record_id"
         )
 
     def _dangling_sql(self, new: str | None = None) -> str:
@@ -473,6 +532,7 @@ class Engine:
         self.db.insert_rows("tmp_input", cols, rows)
         self._stage("tmp_input")
         self._check_new("tmp_new", check_existing=True)
+        self._note_intake("tmp_input", now)
         self._evidence(pairs, new="tmp_new")
         self._table(
             "tmp_touch", sql.touching_records(self.et, "tmp_new", self.t.records)
@@ -838,7 +898,8 @@ class Engine:
             "p.probability IS NOT NULL AND e.a = p.a AND e.b = p.b WHERE NOT "
             "EXISTS (SELECT 1 FROM tmp_refused x WHERE x.a = p.a AND x.b = p.b)",
         )
-        db.insert_select(self.t.values, "SELECT * FROM tmp_values")  # same columns, same order
+        db.insert_select(self.t.values, f"SELECT {', '.join(VALUE_COLUMNS)} FROM tmp_values",
+                         columns=VALUE_COLUMNS)  # fmt: skip
         db.insert_select(self.t.lineage, "SELECT * FROM tmp_lineage")
         db.insert_select(self.t.conflicts, "SELECT * FROM tmp_conflicts")
         db.insert_select(self.t.claims, "SELECT * FROM tmp_claims")
@@ -1000,13 +1061,17 @@ class Engine:
         def n(sql_text: str) -> int:
             return int(self.db.query(sql_text)[0]["n"])
 
-        return {
+        out = {
             "records": n(f"SELECT COUNT(*) AS n FROM {self.t.records}"),
             "entities": n(f"SELECT COUNT(DISTINCT entity_id) AS n FROM {self.t.entities}"),
             "open_conflicts": n(f"SELECT COUNT(*) AS n FROM ({self._open_conflicts_sql()})"),
             "open_candidates": n(f"SELECT COUNT(*) AS n FROM ({self._open_candidates_sql()})"),
             "oversized_blocks": n(f"SELECT COUNT(*) AS n FROM {self.t.oversized_blocks}"),
+            "unparsed_observed_at": n(f"SELECT COUNT(*) AS n FROM {self.t.intake_issues}"),
         }
+        if self.et.typed_attributes:  # view values whose text does not cast to the datatype
+            out["uncast_values"] = sum(sum(f["values"].values()) for f in self.cast_failures())
+        return out
 
     def oversized_blocks(self) -> list[dict[str, Any]]:
         """Blocks with more than ``max_block_size`` records, which no rule compares pairwise:
@@ -1017,6 +1082,45 @@ class Engine:
             f"SELECT block_id, block, size, rules, first_seen FROM {self.t.oversized_blocks} "
             "ORDER BY size DESC, block_id, block"
         )
+
+    def cast_failures(self) -> list[dict[str, Any]]:
+        """For each attribute with a datatype: how many records give a text that does not cast
+        to it (``records``), and how many view values do not, per view (``values``). Counts
+        only: the values are in the records, for the caller to read under its own rules
+        (``uncast_records`` gives the record ids)."""
+        out = []
+        for a in self.et.typed_attributes:
+            col = sql.TYPED_COLUMNS[datatype_kind(a.datatype)][0]
+            per_view = {
+                r["view"]: int(r["n"])
+                for r in self.db.query(
+                    f"SELECT view, COUNT(*) AS n FROM {self.t.values} WHERE attribute = "
+                    f"{quote_literal(a.name)} AND value IS NOT NULL AND {col} IS NULL GROUP BY view"
+                )
+            }
+            out.append(
+                {
+                    "attribute": a.name,
+                    "datatype": a.datatype,
+                    "records": len(self.uncast_records(a.name)),
+                    "values": {v.name: per_view.get(v.name, 0) for v in self.et.views},
+                }
+            )
+        return out
+
+    def uncast_records(self, attribute: str) -> list[str]:
+        """The records whose text for ``attribute`` does not cast to its datatype."""
+        dt = self.et.datatype_of(attribute)
+        if dt == "text":
+            return []
+        c = f"r.{quote_ident(attribute)}"
+        return [
+            r["record_id"]
+            for r in self.db.query(
+                f"SELECT r.record_id FROM {self.t.records} r WHERE {c} IS NOT NULL AND "
+                f"{sql.typed(c, dt)} IS NULL ORDER BY r.record_id"
+            )
+        ]
 
     def match_evidence(self, a: str, b: str) -> dict[str, Any] | None:
         """What the matcher said about two records, if it said anything: the probability, its
@@ -1810,6 +1914,12 @@ class Engine:
 
 
 LAYOUT = "record layout"
+# the columns of <type>__values, inserted by name (a store made before the typed columns has
+# them at the end)
+VALUE_COLUMNS = [
+    "view", "entity_id", "attribute", "value", "rule", "decision_id", "status", "conflict_id",
+    "changed_at", "nvalue", *(c for c, _ in sql.TYPED_COLUMNS.values()),
+]  # fmt: skip
 
 
 def definition_sections(et: EntityType, norm_keys: Mapping[str, str]) -> dict[str, Any]:
@@ -1824,7 +1934,7 @@ def definition_sections(et: EntityType, norm_keys: Mapping[str, str]) -> dict[st
         return "builtin:text" if name is None else norm_keys[name]
 
     pr = et.probabilistic
-    return {
+    out = {
         "fields": {
             "record_id": et.record_id,
             "source": et.source,
@@ -1868,6 +1978,10 @@ def definition_sections(et: EntityType, norm_keys: Mapping[str, str]) -> dict[st
         "views": {v.name: {"only_confirmed": v.only_confirmed} for v in et.views},
         LAYOUT: sql.record_columns(et),
     }
+    # sections that only a definition using them has, so that a store made before them opens
+    if et.typed_attributes:
+        out["datatypes"] = {a.name: a.datatype for a in et.typed_attributes}
+    return out
 
 
 def _canon(x: Any) -> str:

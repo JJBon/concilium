@@ -129,7 +129,7 @@ ex:decision-1 a mdm:StewardDecision ; mdm:deciderKind mdm:byPerson ; mdm:decided
 
 # View values
 ex:value-1-current-founded a mdm:ViewValue ; mdm:aboutEntity ex:entity-1 ; mdm:inView ex:view-current ;
-    mdm:attribute "founded_year" ; rdf:value "1998" ; prov:wasDerivedFrom ex:rec-1 ;
+    mdm:attribute "founded_year" ; rdf:value "1998" ; mdm:typedValue 1998 ; prov:wasDerivedFrom ex:rec-1 ;
     mdm:selectedBy ex:decision-1 ; prov:generatedAtTime "2026-03-02T10:00:00Z"^^xsd:dateTime .
 ex:value-1-current-name a mdm:ViewValue ; mdm:aboutEntity ex:entity-1 ; mdm:inView ex:view-current ;
     mdm:attribute "name" ; rdf:value "Alder Bakery Limited" ; prov:wasDerivedFrom ex:rec-3 ;

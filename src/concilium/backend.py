@@ -120,6 +120,8 @@ class Backend(Protocol):
     def delete_where(self, name: str, where_sql: str) -> None: ...
     def insert_rows(self, name: str, columns: Sequence[str], rows: Iterable[Sequence]) -> None: ...
     def has_table(self, name: str) -> bool: ...
+    def columns(self, name: str) -> list[str]: ...
+    def add_column(self, name: str, column: str, sql_type: str) -> None: ...
     def drop_table(self, name: str) -> None: ...
     def source_relation(self, source: str | Path, name: str = "tmp_source") -> str: ...
 
@@ -272,6 +274,25 @@ class DuckDBBackend:
             self.con.execute(
                 "SELECT count(*) FROM information_schema.tables WHERE table_name = ?", [name]
             ).fetchone()[0]
+        )
+
+    def columns(self, name: str) -> list[str]:
+        """A table's columns, in order."""
+        return [
+            r[0]
+            for r in self.con.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_name = ? "
+                "ORDER BY ordinal_position",
+                [name],
+            ).fetchall()
+        ]
+
+    def add_column(self, name: str, column: str, sql_type: str) -> None:
+        """A new column, NULL in every row (a store made before the column existed)."""
+        if not re.match(r"^[A-Z]+(\(\d+(, ?\d+)?\))?(\[\])?$", sql_type):
+            raise ValueError(f"not a plain column type: {sql_type!r}")
+        self.con.execute(
+            f"ALTER TABLE {_check_table(name)} ADD COLUMN {quote_ident(column)} {sql_type}"
         )
 
     def drop_table(self, name: str) -> None:

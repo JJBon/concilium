@@ -149,6 +149,10 @@ CASES = {
             )
         ],
     ),
+    "CQ17": (
+        {"entity": ex("entity-1"), "viewLabel": Literal("current")},
+        [("founded_year", "1998", "1998", str(XSD.integer))],
+    ),
 }
 
 

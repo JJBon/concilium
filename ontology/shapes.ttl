@@ -161,6 +161,11 @@ mdmsh:ViewValueShape
     sh:property [ sh:path rdf:value ; sh:minCount 1 ; sh:maxCount 1 ] ;
     sh:property [ sh:path prov:wasDerivedFrom ; sh:minCount 1 ; sh:class mdm:SourceRecord ;
                   sh:message "A view value has lineage to at least one source record." ] ;
+    sh:property [ sh:path mdm:typedValue ; sh:maxCount 1 ;
+                  sh:or ( [ sh:datatype xsd:integer ] [ sh:datatype xsd:decimal ]
+                          [ sh:datatype xsd:date ] [ sh:datatype xsd:dateTime ]
+                          [ sh:datatype xsd:boolean ] ) ;
+                  sh:message "A view value has at most one typed value: an integer, a decimal, a date, a timestamp or a boolean." ] ;
     sh:property [ sh:path prov:generatedAtTime ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:dateTime ] ;
     sh:property [
         sh:path mdm:selectedBy ; sh:minCount 1 ; sh:maxCount 1 ;

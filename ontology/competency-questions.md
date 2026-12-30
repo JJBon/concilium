@@ -32,6 +32,7 @@ no domain content.
 | CQ14 | Which match decisions did a probabilistic match rule make, with which matcher and version, which model (its file's hash, where there is one), what probability and at which threshold? | `ex:match-5` (`rec-10`, `rec-7`) by `org-model`, matcher splink 5.0.0, model hash `0f3c5e5e…`, probability 0.987, threshold 0.95 | ProbabilisticMatchRule, matcher, matcherVersion, modelHash, matchProbability, mergeThreshold, MatchDecision, usedRule |
 | CQ15 | Which possible duplicates did a probabilistic match rule raise for a person, with what probability and why? | `ex:candidate-3` (`rec-10`, `rec-9`) by `org-model`, probability 0.71, with the comparison level of name, postcode and phone | MatchCandidate, raisedBy, matchProbability, explanation, ProbabilisticMatchRule |
 | CQ16 | Which person decisions were revised, by whom, with what question, and what did the earlier and the later decision say? | `ex:decision-4` by `ex:steward-2` ("Are rec-11 and rec-12 the same organisation after all? ...") says the same entity, superseding `ex:decision-3` by `ex:steward-2`, which said not the same | StewardDecision, supersedes, decidedBy, questionShown, sameEntity |
+| CQ17 | For entity E in view W, which attributes have a typed value (a number, a date, a timestamp, a boolean), and what is it next to its text? | `ex:entity-1` in `current`: `founded_year` "1998" is the integer 1998 | ViewValue, typedValue, attribute, inView |
 
 ## Scope left out on purpose
 

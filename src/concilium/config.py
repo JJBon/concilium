@@ -235,10 +235,46 @@ class ProbabilisticRule:
         return self.model is None
 
 
+DATATYPES = ("text", "integer", "decimal", "date", "timestamp", "boolean")
+_DECIMAL = re.compile(r"^decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)$")
+# the typed columns of the view values (one per kind of datatype, so one table holds them all):
+# a declared decimal(p, s) fits DECIMAL(38, 18) exactly, as s <= 18 and p - s <= 20 are required
+DECIMAL_SCALE_MAX, DECIMAL_DIGITS_MAX = 18, 20
+
+
+def parse_datatype(spec: object) -> str:
+    """A declared datatype in its canonical text: ``text``, ``integer``, ``decimal(p,s)``,
+    ``date``, ``timestamp`` or ``boolean``."""
+    if not isinstance(spec, str):
+        raise ConfigError(f"datatype: one of {DATATYPES} (decimal as decimal(p,s)), got {spec!r}")
+    s = spec.strip().lower()
+    m = _DECIMAL.match(s)
+    if m:
+        p, sc = int(m.group(1)), int(m.group(2))
+        if not (
+            1 <= p <= 38 and sc <= p and sc <= DECIMAL_SCALE_MAX and p - sc <= DECIMAL_DIGITS_MAX
+        ):
+            raise ConfigError(
+                f"datatype {spec!r}: decimal(p,s) with 1 <= p <= 38, s <= p, at most "
+                f"{DECIMAL_SCALE_MAX} digits after the point and {DECIMAL_DIGITS_MAX} before it"
+            )
+        return f"decimal({p},{sc})"
+    if s in DATATYPES and s != "decimal":
+        return s
+    raise ConfigError(f"datatype: one of {DATATYPES} (decimal as decimal(p,s)), got {spec!r}")
+
+
+def datatype_kind(datatype: str) -> str:
+    """``decimal(8,2)`` -> ``decimal``; the others are their own kind."""
+    return datatype.split("(", 1)[0]
+
+
 @dataclass(frozen=True)
 class Attribute:
     name: str
     survivorship: tuple[str, ...]
+    # the value's type next to its text (the text is what is matched, chosen and shown)
+    datatype: str = "text"
 
 
 @dataclass(frozen=True)
@@ -292,6 +328,14 @@ class EntityType:
     @property
     def attribute_names(self) -> tuple[str, ...]:
         return tuple(a.name for a in self.attributes)
+
+    def datatype_of(self, attribute: str) -> str:
+        return next(a.datatype for a in self.attributes if a.name == attribute)
+
+    @property
+    def typed_attributes(self) -> tuple[Attribute, ...]:
+        """The attributes with a datatype other than text."""
+        return tuple(a for a in self.attributes if a.datatype != "text")
 
     def table(self, what: str) -> str:
         """The name of one of this entity type's persistent tables: prefixed by the type's
@@ -423,6 +467,14 @@ class EntityType:
             _ident(name, "attribute name")
             if name in RESERVED:
                 raise ConfigError(f"attribute name {name!r} is reserved")
+            if "__" in name:
+                raise ConfigError(
+                    f"attribute name {name!r}: no double underscore (the golden satellites name "
+                    "their columns <attribute>__<what>)"
+                )
+            unknown = sorted(set(spec) - {"survivorship", "datatype"})
+            if unknown:
+                raise ConfigError(f"attribute {name}: unknown settings {unknown}")
             surv = tuple(spec.get("survivorship", []))
             for rule in surv:
                 if rule not in SURVIVORSHIP_RULES:
@@ -430,7 +482,7 @@ class EntityType:
                         f"attribute {name}: unknown survivorship rule {rule!r}; "
                         f"known: {SURVIVORSHIP_RULES}"
                     )
-            attributes.append(Attribute(name, surv))
+            attributes.append(Attribute(name, surv, parse_datatype(spec.get("datatype", "text"))))
         if not attributes:
             raise ConfigError("an entity type needs at least one attribute")
 

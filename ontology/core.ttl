@@ -357,6 +357,13 @@ mdm:inView
     rdfs:label "in view"@en ;
     mdm:answers "CQ03", "CQ06", "CQ09" .
 
+mdm:typedValue
+    a owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain mdm:ViewValue ;
+    rdfs:label "typed value"@en ;
+    rdfs:comment "The view value in its attribute's declared datatype (xsd:integer, xsd:decimal, xsd:date, xsd:dateTime or xsd:boolean), next to its text in rdf:value, which stays what is matched and chosen. Absent when the attribute is text or the text does not cast."@en ;
+    mdm:answers "CQ17" .
+
 mdm:selectedBy
     a owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain mdm:ViewValue ;
