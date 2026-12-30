@@ -63,14 +63,6 @@ CASES = {
         lambda d: d["satellites"][1].__setitem__("attributes", {}),
         "satellite 'member_events': has no attributes",
     ),
-    "an attribute with no datatype": (
-        lambda d: d["satellites"][0]["attributes"].__setitem__("phone", ""),
-        "attribute 'phone' of satellite 'member_members': has not exactly one datatype",
-    ),
-    "an attribute with an unknown datatype": (
-        lambda d: d["links"][0]["payload"].__setitem__("days", "int"),
-        "attribute 'days' of link 'loan': has a datatype the model does not know",
-    ),
     "a metric measuring an undeclared column": (
         lambda d: d["metrics"][2]["measure"].__setitem__("column", "fee"),
         "metric 'late_fees': measures a column that is not a declared attribute of a "

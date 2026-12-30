@@ -9,8 +9,9 @@ PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
 
 SELECT ?hub ?key (GROUP_CONCAT(?carrier; separator=", ") AS ?sources) WHERE {
-  ?h a mdl:Hub ; rdfs:label ?hub ; mdl:businessKey ?key .
-  OPTIONAL { ?h mdl:keyColumn ?c . ?c mdl:inSource/rdfs:label ?s ; rdfs:label ?col .
+  ?h a mdl:Hub ; rdfs:label ?hub ; mdl:hasKeyPart ?part .
+  ?part rdfs:label ?key .
+  OPTIONAL { ?part mdl:partColumn ?c . ?c mdl:inSource/rdfs:label ?s ; rdfs:label ?col .
              BIND (CONCAT(?s, ".", ?col) AS ?carrier) }
 }
 GROUP BY ?hub ?key

@@ -26,17 +26,20 @@ into an in-memory database with external access off), each into its own table.
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Any
 
-from .backend import DuckDBBackend, quote_ident
+from .backend import DuckDBBackend, quote_ident, quote_literal
+from .datatypes import NUMBER_RE, decimal_for, strict_sql
 from .profile import (
     _KEY_NAMES,
     CODE_DIGITS,
     CODE_SPACES,
     DATE_SHARE,
     DEFAULT_SAMPLE,
+    MAX_EXAMPLES,
     NAME_LETTERS,
     NAME_SPACES,
     _pct,
@@ -44,7 +47,7 @@ from .profile import (
     _v,
     _words,
     format_profile,
-    profile_file,
+    profile_table,
 )
 
 MAX_FILES = 20
@@ -55,6 +58,11 @@ MAX_ROW_ID_COLUMNS = 12  # columns tried in pairs for a unique row id
 SHAPES = ("date", "email", "decimal", "code", "integer", "name", "category", "text")
 # shapes compared with each other for inclusions (an id may be a code or a whole number)
 _COMPARABLE = {"code": "id", "integer": "id", "email": "email", "name": "name", "text": "text"}
+_KINDS = ("id", "email", "name", "text")
+MAX_COLUMN_PAIRS = 2000  # pairs of columns compared across all the files, the likeliest first
+MAX_TOGETHER = 4  # columns tried with a name, per pair of files
+# the phase 2 engine keeps at most this many digits after and before the point
+ENGINE_SCALE, ENGINE_DIGITS = 18, 20
 _PLAIN_NAME = re.compile(r"[^a-z0-9_]+")
 
 
@@ -71,17 +79,21 @@ def source_name(path: Path, taken: set[str]) -> str:
 
 
 def _extras(db: DuckDBBackend, table: str, col: str) -> dict[str, Any]:
+    """Shares under the strict casts of ``datatypes`` (a datatype is given only when every
+    filled value casts), and the digits of the numbers."""
     v = _v(col)
+    number = f"regexp_full_match(v, {quote_literal(NUMBER_RE)})"
     r = db.query(
         "SELECT count(v) AS filled, "
-        "count(v) FILTER (WHERE regexp_matches(v, '^[+-]?[0-9]+$')) AS integers, "
-        "count(v) FILTER (WHERE regexp_matches(v, '^[+-]?[0-9]*\\.[0-9]+$')) AS decimals, "
+        f"count(v) FILTER (WHERE {strict_sql('v', 'integer')} IS NOT NULL) AS integers, "
+        f"count(v) FILTER (WHERE {number}) AS numbers, "
+        f"count(v) FILTER (WHERE {number} AND contains(v, '.')) AS decimals, "
         "count(v) FILTER (WHERE regexp_matches(v, '^[^@\\s]+@[^@\\s]+$')) AS emails, "
-        "count(v) FILTER (WHERE regexp_matches(v, '[0-9]:[0-9]')) AS with_time, "
-        "max(length(regexp_extract(v, '^[+-]?([0-9]*)', 1))) FILTER "
-        "(WHERE regexp_matches(v, '^[+-]?[0-9]*\\.?[0-9]+$')) AS int_digits, "
-        "max(length(regexp_extract(v, '\\.([0-9]+)$', 1))) FILTER "
-        "(WHERE regexp_matches(v, '^[+-]?[0-9]*\\.[0-9]+$')) AS scale "
+        f"count(v) FILTER (WHERE {strict_sql('v', 'date')} IS NOT NULL) AS dates, "
+        f"count(v) FILTER (WHERE {strict_sql('v', 'timestamp')} IS NOT NULL) AS timestamps, "
+        "max(length(ltrim(regexp_extract(v, '^[+-]?([0-9]*)', 1), '0'))) FILTER "
+        f"(WHERE {number}) AS int_digits, "
+        f"max(length(regexp_extract(v, '\\.([0-9]*)$', 1))) FILTER (WHERE {number}) AS scale "
         f"FROM (SELECT {v} AS v FROM {quote_ident(table)})"
     )[0]
     f = r["filled"]
@@ -91,26 +103,34 @@ def _extras(db: DuckDBBackend, table: str, col: str) -> dict[str, Any]:
 
     return {
         "integer_share": share(r["integers"]),
+        "number_share": share(r["numbers"]),
         "decimal_share": share(r["decimals"]),
         "email_share": share(r["emails"]),
-        "time_share": share(r["with_time"]),
+        "iso_date_share": share(r["dates"]),
+        "iso_timestamp_share": share(r["timestamps"]),
         "integer_digits": int(r["int_digits"] or 0),
         "scale": int(r["scale"] or 0),
     }
 
 
 def _shape(c: dict[str, Any], x: dict[str, Any]) -> tuple[str, str]:
-    """The column's shape and the datatype a model would give it."""
+    """The column's shape and the datatype a model would give it: a datatype other than text
+    only when every filled value casts strictly to it (``datatypes``)."""
     if not c["filled"]:
         return "text", "text"
-    numeric = x["integer_share"] + x["decimal_share"]
+    iso = max(x["iso_date_share"], x["iso_timestamp_share"])
+    if iso >= DATE_SHARE:
+        if x["iso_date_share"] == 1:
+            return "date", "date"
+        return "date", ("timestamp" if x["iso_timestamp_share"] == 1 else "text")
     if c["date_share"] >= DATE_SHARE:
-        return "date", ("timestamp" if x["time_share"] >= 0.5 else "date")
+        return "text", "text"  # dates, but not ISO 8601 (2026-1-5): text until they are
     if x["email_share"] >= 0.9:
         return "email", "text"
-    if numeric >= NUMBER_SHARE and x["decimal_share"] > 0:
-        scale = x["scale"]
-        return "decimal", f"decimal({max(8, x['integer_digits'] + scale + 2)},{scale})"
+    if x["number_share"] >= NUMBER_SHARE and x["decimal_share"] > 0:
+        fits = x["scale"] <= ENGINE_SCALE and x["integer_digits"] <= ENGINE_DIGITS
+        dt = decimal_for(x["integer_digits"], x["scale"]) if fits else None
+        return "decimal", (dt if dt and x["number_share"] == 1 else "text")
     code = (
         c["digit_share"] >= CODE_DIGITS
         and c["space_share"] <= CODE_SPACES
@@ -119,7 +139,7 @@ def _shape(c: dict[str, Any], x: dict[str, Any]) -> tuple[str, str]:
     if code:
         return "code", "text"
     if x["integer_share"] >= NUMBER_SHARE:
-        return "integer", "integer"
+        return "integer", ("integer" if x["integer_share"] == 1 else "text")
     if (
         c["letter_share"] >= NAME_LETTERS
         and c["digit_share"] < 0.5
@@ -244,62 +264,147 @@ def _versions(db, table, cols, key, time) -> dict[str, Any]:
     }
 
 
-def _inclusion(db, a: dict, x: str, b: dict, y: str) -> dict[str, Any] | None:
-    ta, tb = quote_ident(a["table"]), quote_ident(b["table"])
-    r = db.query(
-        f"WITH ra AS (SELECT {_words(_v(x))} AS v, {_v(x)} AS raw FROM {ta}), "
-        f"rb AS (SELECT DISTINCT {_words(_v(y))} AS v FROM {tb}), "
-        f"rawb AS (SELECT DISTINCT {_v(y)} AS raw FROM {tb}) "
-        "SELECT (SELECT count(DISTINCT v) FROM ra) AS distinct_values, "
-        "(SELECT count(*) FROM (SELECT DISTINCT v FROM ra WHERE v IS NOT NULL) JOIN rb USING (v)) "
-        "AS found, "
-        "(SELECT count(*) FROM ra WHERE v IS NOT NULL) AS rows_filled, "
-        "(SELECT count(*) FROM ra JOIN rb USING (v)) AS rows_found, "
-        "(SELECT count(DISTINCT ra.v) FROM ra JOIN rawb ON ra.raw = rawb.raw) AS exact"
-    )[0]
-    found = int(r["found"])
-    if found < MIN_FOUND:
-        return None
-    distinct, filled = int(r["distinct_values"]), int(r["rows_filled"])
-    return {
-        "from": {"file": a["name"], "column": x},
-        "to": {"file": b["name"], "column": y},
-        "distinct": distinct,
-        "found": found,
-        "share": round(found / distinct, 3) if distinct else 0.0,
-        "rows": filled,
-        "rows_found": int(r["rows_found"]),
-        "rows_share": round(int(r["rows_found"]) / filled, 3) if filled else 0.0,
-        "found_only_normalised": found - int(r["exact"]),
-    }
+def _candidates(f: dict[str, Any]) -> list[str]:
+    return [c for c, i in f["columns"].items() if _comparable(c, i)]
 
 
-def _found_in_any(db, a: dict, x: str, targets: list[tuple[dict, str]]) -> dict[str, Any]:
-    ta = quote_ident(a["table"])
-    union = " UNION ".join(
-        f"SELECT {_words(_v(y))} AS v FROM {quote_ident(b['table'])}" for b, y in targets
+def _values(db: DuckDBBackend, i: int, table: str, cols: list[str]) -> dict[str, dict]:
+    """The distinct values of ``cols`` over all of a file's rows, normalised (``v``{i}: column,
+    normal form, rows) and as written (``r``{i}: column, normal form, raw value); per column,
+    its distinct normal forms and filled rows."""
+    t = quote_ident(table)
+    if not cols:
+        parts = "SELECT CAST(NULL AS VARCHAR) AS c, CAST(NULL AS VARCHAR) AS v, " + (
+            "CAST(NULL AS VARCHAR) AS raw WHERE FALSE"
+        )
+    else:
+        parts = " UNION ALL ".join(
+            f"SELECT {quote_literal(c)} AS c, {_words(_v(c))} AS v, {_v(c)} AS raw FROM {t}"
+            for c in cols
+        )
+    db.con.execute(
+        f"CREATE TABLE r{i} AS SELECT c, v, raw, count(*) AS n FROM ({parts}) "
+        "WHERE v IS NOT NULL GROUP BY c, v, raw"
     )
-    r = db.query(
-        f"WITH ra AS (SELECT {_words(_v(x))} AS v FROM {ta} WHERE {_words(_v(x))} IS NOT NULL), "
-        f"u AS (SELECT DISTINCT v FROM ({union}) WHERE v IS NOT NULL) "
-        "SELECT (SELECT count(DISTINCT v) FROM ra) AS distinct_values, "
-        "(SELECT count(*) FROM (SELECT DISTINCT v FROM ra) JOIN u USING (v)) AS found, "
-        "(SELECT count(*) FROM ra) AS rows_filled, "
-        "(SELECT count(*) FROM ra JOIN u USING (v)) AS rows_found"
-    )[0]
-    d, f = int(r["distinct_values"]), int(r["rows_filled"])
-    return {
-        "from": {"file": a["name"], "column": x},
-        "in": [{"file": b["name"], "column": y} for b, y in targets],
-        "found": int(r["found"]),
-        "share": round(int(r["found"]) / d, 3) if d else 0.0,
-        "rows_found": int(r["rows_found"]),
-        "rows_share": round(int(r["rows_found"]) / f, 3) if f else 0.0,
-    }
+    db.con.execute(f"CREATE TABLE v{i} AS SELECT c, v, sum(n) AS n FROM r{i} GROUP BY c, v")
+    rows = db.query(f"SELECT c, count(*) AS d, sum(n) AS n FROM v{i} GROUP BY c")
+    out = {c: {"distinct": 0, "rows": 0} for c in cols}
+    for r in rows:
+        out[r["c"]] = {"distinct": int(r["d"]), "rows": int(r["n"] or 0)}
+    return out
+
+
+def _pairs(files: list[dict[str, Any]], cands: dict[str, list[str]]) -> list[tuple]:
+    """Every candidate pair of columns (fa, x, fb, y): of two files, of the same kind of value;
+    the likeliest first (ids, then emails, names and other text; the same name or a key-like
+    name before the others)."""
+    out = []
+    for a in files:
+        for b in files:
+            if a is b:
+                continue
+            for x in cands[a["name"]]:
+                kx = _COMPARABLE[a["columns"][x]["shape"]]
+                for y in cands[b["name"]]:
+                    if _COMPARABLE[b["columns"][y]["shape"]] != kx:
+                        continue
+                    rank = (
+                        _KINDS.index(kx),
+                        x != y,
+                        not (_KEY_NAMES.search(x) or _KEY_NAMES.search(y)),
+                    )
+                    out.append((rank, a["name"], x, b["name"], y))
+    out.sort()
+    return [p[1:] for p in out]
+
+
+def _inclusions(db, files, pairs, totals) -> tuple[list[dict[str, Any]], int]:
+    """For each pair, the distinct values of x found among those of y, on all rows of both
+    files: one query for the found values and one for those found as written, per pair of
+    files."""
+    index = {f["name"]: k for k, f in enumerate(files)}
+    db.con.execute("CREATE TABLE pairs (fa VARCHAR, x VARCHAR, fb VARCHAR, y VARCHAR)")
+    db.insert_rows("pairs", ["fa", "x", "fb", "y"], pairs)
+    out, queries = [], 0
+    for fa, fb in sorted({(p[0], p[2]) for p in pairs}):
+        ia, ib = index[fa], index[fb]
+        on = f"p.fa = {quote_literal(fa)} AND p.fb = {quote_literal(fb)}"
+        found = db.query(
+            f"SELECT p.x, p.y, count(*) AS found, sum(a.n) AS rows_found FROM v{ia} a "
+            f"JOIN v{ib} b ON a.v = b.v JOIN pairs p ON {on} AND p.x = a.c AND p.y = b.c "
+            "GROUP BY p.x, p.y"
+        )
+        exact = db.query(
+            f"SELECT p.x, p.y, count(DISTINCT a.v) AS exact FROM r{ia} a JOIN "
+            f"(SELECT DISTINCT c, raw FROM r{ib}) b ON a.raw = b.raw "
+            f"JOIN pairs p ON {on} AND p.x = a.c AND p.y = b.c GROUP BY p.x, p.y"
+        )
+        queries += 2
+        same = {(r["x"], r["y"]): int(r["exact"]) for r in exact}
+        for r in found:
+            n = int(r["found"])
+            if n < MIN_FOUND:
+                continue
+            t = totals[fa][r["x"]]
+            rows_found = int(r["rows_found"])
+            out.append(
+                {
+                    "from": {"file": fa, "column": r["x"]},
+                    "to": {"file": fb, "column": r["y"]},
+                    "distinct": t["distinct"],
+                    "found": n,
+                    "share": round(n / t["distinct"], 3) if t["distinct"] else 0.0,
+                    "rows": t["rows"],
+                    "rows_found": rows_found,
+                    "rows_share": round(rows_found / t["rows"], 3) if t["rows"] else 0.0,
+                    "found_only_normalised": n - same.get((r["x"], r["y"]), 0),
+                }
+            )
+    return out, queries
+
+
+def _found_in_any(db, files, groups, totals) -> tuple[list[dict[str, Any]], int]:
+    """For each column found in several files, its values found in any of them: one query per
+    file the columns are in."""
+    index = {f["name"]: k for k, f in enumerate(files)}
+    rows = [(fa, x, fb, y) for (fa, x), targets in groups.items() for fb, y in targets]
+    db.con.execute("CREATE TABLE anyof (fa VARCHAR, x VARCHAR, fb VARCHAR, y VARCHAR)")
+    db.insert_rows("anyof", ["fa", "x", "fb", "y"], rows)
+    out, queries = [], 0
+    for fa in sorted({fa for fa, _ in groups}):
+        lit = quote_literal(fa)
+        union = " UNION ".join(
+            f"SELECT g.x, b.v FROM anyof g JOIN v{index[fb]} b ON g.fa = {lit} AND "
+            f"g.fb = {quote_literal(fb)} AND b.c = g.y"
+            for fb in sorted({fb for (a, _), ts in groups.items() if a == fa for fb, _ in ts})
+        )
+        found = db.query(
+            f"SELECT a.c AS x, count(*) AS found, sum(a.n) AS rows_found FROM v{index[fa]} a "
+            f"JOIN ({union}) u ON a.c = u.x AND a.v = u.v GROUP BY a.c"
+        )
+        queries += 1
+        got = {r["x"]: r for r in found}
+        for (a, x), targets in groups.items():
+            if a != fa:
+                continue
+            t = totals[fa][x]
+            n = int(got[x]["found"]) if x in got else 0
+            rows_found = int(got[x]["rows_found"] or 0) if x in got else 0
+            out.append(
+                {
+                    "from": {"file": fa, "column": x},
+                    "in": [{"file": b, "column": y} for b, y in targets],
+                    "found": n,
+                    "share": round(n / t["distinct"], 3) if t["distinct"] else 0.0,
+                    "rows_found": rows_found,
+                    "rows_share": round(rows_found / t["rows"], 3) if t["rows"] else 0.0,
+                }
+            )
+    return out, queries
 
 
 def _together(db, a, cols_a, b, cols_b) -> dict[str, Any]:
-    ta, tb = quote_ident(a["table"]), quote_ident(b["table"])
+    ta, tb = quote_ident(a["full_table"]), quote_ident(b["full_table"])
     ea = ", ".join(f"{_words(_v(c))} AS c{i}" for i, c in enumerate(cols_a))
     eb = ", ".join(f"{_words(_v(c))} AS c{i}" for i, c in enumerate(cols_b))
     present = " AND ".join(f"c{i} IS NOT NULL" for i in range(len(cols_a)))
@@ -330,21 +435,30 @@ def profile_files(
 ) -> dict[str, Any]:
     """Profile files one by one and across each other (see the module text). ``within`` and
     ``max_rows`` as for ``profile_file``."""
+    if not isinstance(sample, int) or sample < 1:
+        raise ValueError("sample: a whole number of rows, at least 1")
+    if not isinstance(examples, int) or not 0 <= examples <= MAX_EXAMPLES:
+        raise ValueError(f"examples: 0 to {MAX_EXAMPLES}")
     paths = [Path(p) for p in paths]
     if not paths:
         raise ValueError("no files to profile")
     if len(paths) > MAX_FILES:
         raise ValueError(f"at most {MAX_FILES} files at once")
+    check_distinct_files(paths)
     taken: set[str] = set()
     files: list[dict[str, Any]] = []
+    notes: list[str] = []
     db = DuckDBBackend(None)
     try:
         for i, path in enumerate(paths):
-            single = profile_file(
-                path, sample=sample, examples=examples, within=within, max_rows=max_rows
-            )
             table = f"f{i}"
-            _, _, cols, _, total, rows = _read(path, sample, within, max_rows, into=db, table=table)
+            renames: dict[str, str] = {}
+            _, fmt, cols, skipped, total, rows = _read(
+                path, sample, within, max_rows, into=db, table=table, renames=renames
+            )
+            single = profile_table(
+                db, table, path, fmt, cols, skipped, total, rows, examples, renames
+            )
             stats = {c["column"]: c for c in single["columns"]}
             info: dict[str, dict[str, Any]] = {}
             for c in cols:
@@ -357,6 +471,7 @@ def profile_files(
                     "fill_rate": stats[c]["fill_rate"],
                     "distinct": stats[c]["distinct"],
                     "distinct_ratio": stats[c]["distinct_ratio"],
+                    "date_share": stats[c]["date_share"],
                     **x,
                 }
             row_ids = _row_ids(db, table, cols, info, rows)
@@ -367,6 +482,7 @@ def profile_files(
                 "table": table,
                 "rows": total,
                 "profiled_rows": rows,
+                "renamed_columns": renames,
                 "row_ids": row_ids,
                 "record_key": key,
                 "version_time": time,
@@ -382,24 +498,44 @@ def profile_files(
                 info[c]["records_per_value"] = held
             f["versions"] = _versions(db, table, cols, key, time) if time else None
             f["records"] = f["versions"]["records"] if f["versions"] else rows
+            if renames:
+                named = ", ".join(f"{o!r} as {n}" for n, o in renames.items())
+                notes.append(f"{f['name']}: columns without a plain name, kept as {named}")
+            if rows < total:
+                notes.append(
+                    f"{f['name']}: the shapes and per-record counts are from a sample of {rows} "
+                    f"of {total} rows; the values compared across files are from all rows"
+                )
             files.append(f)
 
-        inclusions = []
-        for a in files:
-            for b in files:
-                if a is b:
-                    continue
-                for x, ix in a["columns"].items():
-                    if not _comparable(ix):
-                        continue
-                    for y, iy in b["columns"].items():
-                        if _COMPARABLE.get(iy["shape"]) != _COMPARABLE[ix["shape"]]:
-                            continue
-                        if not _comparable(iy):
-                            continue
-                        found = _inclusion(db, a, x, b, y)
-                        if found:
-                            inclusions.append(found)
+        # the values compared across files: all rows, the candidate columns only
+        cands = {f["name"]: _candidates(f) for f in files}
+        totals = {}
+        for i, (f, path) in enumerate(zip(files, paths, strict=True)):
+            full = f["table"]
+            if f["profiled_rows"] < f["rows"]:
+                full = f"all{i}"
+                _read(path, f["rows"], within, max_rows, into=db, table=full, renames={})
+            f["full_table"] = full
+            totals[f["name"]] = _values(db, i, full, cands[f["name"]])
+        pairs = _pairs(files, cands)
+        skipped_pairs = pairs[MAX_COLUMN_PAIRS:]
+        pairs = pairs[:MAX_COLUMN_PAIRS]
+        if skipped_pairs:
+            kinds: dict[str, int] = {}
+            for fa, x, _, _ in skipped_pairs:
+                k = _COMPARABLE[next(f for f in files if f["name"] == fa)["columns"][x]["shape"]]
+                kinds[k] = kinds.get(k, 0) + 1
+            notes.append(
+                f"{len(skipped_pairs)} of {len(pairs) + len(skipped_pairs)} pairs of columns "
+                f"were not compared (at most {MAX_COLUMN_PAIRS}; the likeliest, ids first, "
+                "were): "
+                + ", ".join(
+                    f"{n} of {k}"
+                    for k, n in sorted(kinds.items(), key=lambda kv: _KINDS.index(kv[0]))
+                )
+            )
+        inclusions, queries = _inclusions(db, files, pairs, totals)
         inclusions.sort(
             key=lambda i: (
                 i["from"]["file"],
@@ -409,16 +545,14 @@ def profile_files(
                 i["to"]["column"],
             )
         )
-        by_name = {f["name"]: f for f in files}
-        any_found = []
-        groups: dict[tuple[str, str], list[tuple[dict, str]]] = {}
+        groups: dict[tuple[str, str], list[tuple[str, str]]] = {}
         for i in inclusions:
             groups.setdefault((i["from"]["file"], i["from"]["column"]), []).append(
-                (by_name[i["to"]["file"]], i["to"]["column"])
+                (i["to"]["file"], i["to"]["column"])
             )
-        for (fa, x), targets in groups.items():
-            if len({t[0]["name"] for t in targets}) > 1:
-                any_found.append(_found_in_any(db, by_name[fa], x, targets))
+        groups = {k: ts for k, ts in groups.items() if len({t[0] for t in ts}) > 1}
+        any_found, n = _found_in_any(db, files, groups, totals)
+        queries += n
 
         together = []
         for a in files:
@@ -440,7 +574,7 @@ def profile_files(
                     and a["columns"][i["from"]["column"]]["shape"] != "name"
                 ]
                 for n in names[:1]:
-                    for o in others[:4]:
+                    for o in others[:MAX_TOGETHER]:
                         t = _together(
                             db,
                             a,
@@ -448,26 +582,49 @@ def profile_files(
                             b,
                             [n["to"]["column"], o["to"]["column"]],
                         )
+                        queries += 1
                         if t["found"]:
                             together.append(t)
     finally:
         db.con.close()
     for f in files:
         f.pop("table")
+        f.pop("full_table", None)
     return {
         "files": files,
         "inclusions": inclusions,
         "found_in_any": any_found,
         "together": together,
+        "comparisons": {
+            "column_pairs": len(pairs),
+            "max_column_pairs": MAX_COLUMN_PAIRS,
+            "skipped_column_pairs": len(skipped_pairs),
+            "queries": queries,
+        },
+        "notes": notes,
         "values_shown": bool(examples),
     }
 
 
-def _comparable(info: dict[str, Any]) -> bool:
+def check_distinct_files(paths) -> None:
+    """Refuse a file named twice (``a.csv`` and ``./a.csv``, or a link to it): it would be
+    compared with itself."""
+    seen: dict[str, Path] = {}
+    for p in paths:
+        real = os.path.realpath(p)
+        if real in seen:
+            raise ValueError(f"{p} is named twice (as {seen[real]} too): name each file once")
+        seen[real] = Path(p)
+
+
+def _comparable(col: str, info: dict[str, Any]) -> bool:
+    """A column worth comparing across files: an id, an email, a name or other text; a small
+    whole number only when its name says it is an id, or its values are unique (days and
+    counts match by chance)."""
     if info["shape"] not in _COMPARABLE or not info["filled"]:
         return False
     if info["shape"] == "integer" and info["integer_digits"] < 4:
-        return False  # small numbers (days, counts) match by chance
+        return bool(_KEY_NAMES.search(col)) or info["distinct"] == info["filled"]
     return True
 
 
@@ -518,4 +675,7 @@ def format_profiles(p: dict[str, Any]) -> str:
             f"{' + '.join(t['columns'][1])} in {t['files'][1]}: {t['found']} combinations "
             f"found in both; {t['shared_by_records']} shared by two records of {t['files'][0]}"
         )
+    if p.get("notes"):
+        out.append("  Notes:")
+        out += [f"    - {n}" for n in p["notes"]]
     return "\n".join(out)

@@ -15,16 +15,19 @@ instead of a silent choice. The rules (docs/design/modelling.md, section 6):
   records names the hub. Where the key is missing on some rows, a name-like column and another
   one found together in both files are suggested as the rule for a missing key;
 - **reference** of a transaction file: a repeating column whose values are found among a hub's
-  columns (its key, or a record id of one of its sources: then ``refers_to`` names them). Found
-  for 95% of rows or more is strong; between 50% and 95% the reference is kept with an ``ask``;
-  a code column found nowhere is a **hub of its own** (the thing the events point to);
+  columns (its key, or a record id of one of its sources: then ``refers_to`` names them), on
+  all rows of both files. Found for 95% of rows or more is strong; between 5% and 95% the
+  reference is kept with an ``ask``; a code column found nowhere (or for fewer than 5% of rows)
+  is a **hub of its own** (the thing the events point to), asked about when found at all;
 - **satellite**: the descriptive columns of one hub from one source; versions of a record show
   which columns change, and columns that change apart are asked about;
 - **point-in-time table**: a hub with more than one satellite, or with versions;
 - **metric** (only with ``questions``): a question asking for a count, sum or average, matched
   by its words to a measure of a transaction link; a draft for the person, since a question's
   meaning cannot be measured; a rate needs two measures and is asked about;
-- **checks**: each attribute's datatype and whether it is filled on every row today.
+- **checks**: each attribute's datatype and whether it is filled on every row today. A datatype
+  other than text only when every filled value casts strictly to it (``datatypes``: ISO 8601
+  dates and timestamps, plain whole numbers and decimals); the why gives the strict share.
 
 No record value is written: the evidence is counts, shares and column names.
 """
@@ -37,12 +40,13 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from .crossprofile import profile_files
-from .model import dump_model, parse_model, parse_questions
+from .crossprofile import _comparable, profile_files
+from .model import MAX_QUESTIONS_BYTES, dump_model, parse_model, read_questions
 from .profile import DEFAULT_SAMPLE, _pct
 
 STRONG = 0.95  # a reference found for this share of rows or more needs no question
-WEAK = 0.5  # below this share a column is not taken as a reference
+WEAK = 0.5  # below this share a reference is weak (kept, with a question)
+FLOOR = 0.05  # below this share a column is not taken as a reference (a hub of its own, asked)
 MIN_SHARED = 3  # values found in two files for a shared key
 REPEATS = 1.5  # rows per value, at least, for a column to point at something
 KEY_UNIQUE = 0.95  # of a key's values held by one record only
@@ -105,6 +109,7 @@ class _Suggester:
         self.relative_to = relative_to
         self.inclusions = cp["inclusions"]
         self.unanswered: list[str] = []
+        self.referenced: dict[str, list[str]] = {}  # hub: the references that point to it
 
     # ------------------------------------------------------------------ helpers
 
@@ -134,13 +139,18 @@ class _Suggester:
         rid = f["record_key"] or []
         if len(rid) != 1 or f["version_time"] or not f["dates"] or not f["numbers"]:
             return False, []
+        found = {
+            i["from"]["column"]
+            for i in self.inclusions
+            if i["from"]["file"] == f["name"] and i["found"] >= MIN_SHARED
+        }
         refs = [
             c
             for c, i in f["columns"].items()
             if c not in rid
             and i["shape"] in ("code", "integer")
-            and (i["shape"] != "integer" or i["integer_digits"] >= 4)
-            and i["records_per_value"] >= REPEATS
+            and _comparable(c, i)
+            and (i["records_per_value"] >= REPEATS or c in found)
         ]
         return bool(refs), refs
 
@@ -177,6 +187,20 @@ class _Suggester:
             link, new_hubs = self.transaction_link(t, refs, hubs, groups)
             hubs += new_hubs
             links.append(link)
+        for h in hubs:
+            outside = h.pop("_outside", None)
+            if outside and h["name"] in self.referenced:
+                rest = h["ask"].replace(outside, "").strip()
+                if rest:
+                    h["ask"] = rest
+                else:
+                    h.pop("ask")
+                h["why"] = h["why"].replace(
+                    f"; no other file shares a key with {g_main(h)}",
+                    f"; no other file shares a key with {g_main(h)}, but "
+                    + ", ".join(self.referenced[h["name"]])
+                    + " point to it",
+                )
         for g, h in zip(groups, hubs, strict=False):
             for fname in g["files"]:
                 sats.append(self.satellite(h, g, fname))
@@ -335,7 +359,8 @@ class _Suggester:
         else:
             why += f"; no other file shares a key with {main}"
             if len(self.files) > 1:
-                asks.append(f"Is {main}.{kname} known outside {main}, or only there?")
+                h["_outside"] = f"Is {main}.{kname} known outside {main}, or only there?"
+                asks.append(h["_outside"])
         missing = [f for f in g["files"] if key.get(f) and self.col(f, key[f])["fill_rate"] < 1]
         for f in missing:
             rule = self.missing_key_rule(f, g, key)
@@ -446,7 +471,7 @@ class _Suggester:
                     share = max(i["rows_share"] for i in incs)
                 if share > best_share:
                     best_hub, best_share, best = hname, share, incs
-            if best_hub and best_share >= WEAK:
+            if best_hub and best_share >= FLOOR:
                 h = next(x for x in hubs if x["name"] == best_hub)
                 hub_names.append(best_hub)
                 cols.append(c)
@@ -462,7 +487,13 @@ class _Suggester:
                 text = f"{c} points to {best_hub}: " + ", ".join(parts)
                 if len(best) > 1:
                     text += f", {_pct(best_share)} in any of them"
+                if best_share < WEAK:
+                    text += " (a weak reference: fewer than half its rows)"
                 notes.append(text)
+                if best_share >= STRONG:
+                    self.referenced.setdefault(best_hub, []).append(
+                        f"{_pct(best_share)} of the rows of {t}.{c}"
+                    )
                 weakest = min(i["rows_share"] for i in best)
                 if best_share < STRONG:
                     asks.append(
@@ -486,8 +517,8 @@ class _Suggester:
             if any(x["name"] == hname for x in hubs + new_hubs):
                 hname = f"{hname}_{t}"
             weak = (
-                f"; {_pct(best_share)} of its rows are found in a {best_hub} column, too few for "
-                "a reference"
+                f"; only {_pct(best_share)} of its rows are found in a {best_hub} column, too few "
+                "for a reference"
                 if best_hub
                 else ""
             )
@@ -617,15 +648,23 @@ class _Suggester:
             why = f"{f['rows']} rows; no column or pair of columns is unique on every row"
         if obs:
             i = self.col(f["name"], obs)
-            kind = "timestamps" if i["datatype"] == "timestamp" else "dates"
-            share = f["profile"]["columns"][self.idx(f, obs)]["date_share"]
-            why += f"; {obs} parses as {kind} on {_pct(share)} of its values"
+            ts = i["iso_timestamp_share"] > i["iso_date_share"]
+            kind = "ISO 8601 timestamps" if ts else "ISO 8601 dates"
+            share = i["iso_timestamp_share"] if ts else i["iso_date_share"]
+            why += f"; {obs} casts strictly as {kind} on {_pct(share)} of its values"
             if transaction and not f["version_time"]:
                 why += " (the time of each event)"
+        renamed = f["renamed_columns"]
+        if renamed:
+            why += "; columns without a plain name are kept under one: " + ", ".join(
+                f"{o!r} as {n}" for n, o in renamed.items()
+            )
         s: dict[str, Any] = {"name": f["name"], "file": self.path(f)}
         s["record_id"] = key[0] if len(key) == 1 else key
         if obs:
             s["observed_at"] = obs
+        if renamed:
+            s["columns"] = dict(renamed)
         s["why"] = why
         if not key:
             s["ask"] = f"Which column identifies a row of {f['name']}? None is unique."
@@ -803,16 +842,7 @@ class _Suggester:
             for a, dt in attrs.items():
                 i = self.col(fname, a)
                 required = i["fill_rate"] == 1
-                why = f"filled on {_pct(i['fill_rate'])} of {f['rows']} rows"
-                if dt in ("date", "timestamp"):
-                    why += f"; {_pct(f['profile']['columns'][self.idx(f, a)]['date_share'])} parse as {dt}s"
-                elif dt == "integer":
-                    why += f"; {_pct(i['integer_share'])} are whole numbers"
-                elif dt.startswith("decimal"):
-                    why += (
-                        f"; {_pct(i['integer_share'] + i['decimal_share'])} are numbers, at most "
-                        f"{i['scale']} decimals"
-                    )
+                why = f"filled on {_pct(i['fill_rate'])} of {f['rows']} rows; " + _cast_why(i, dt)
                 c: dict[str, Any] = {"target": f"{owner}.{a}", "datatype": dt, "required": required}
                 if f["record_key"] == [a] and not f["version_time"]:
                     c["unique"] = True
@@ -821,9 +851,44 @@ class _Suggester:
                 out.append(c)
         return out
 
-    @staticmethod
-    def idx(f: dict[str, Any], col: str) -> int:
-        return next(i for i, c in enumerate(f["profile"]["columns"]) if c["column"] == col)
+
+def g_main(h: dict[str, Any]) -> str:
+    return h["_group"]["files"][0]
+
+
+def _digits(n: int) -> str:
+    return "1 digit" if n == 1 else f"{n} digits"
+
+
+def _cast_why(i: dict[str, Any], dt: str) -> str:
+    """The strict share behind a datatype (``datatypes``), or why a column is kept as text."""
+    if dt == "date":
+        return f"{_pct(i['iso_date_share'])} cast strictly as ISO 8601 dates (YYYY-MM-DD)"
+    if dt == "timestamp":
+        return f"{_pct(i['iso_timestamp_share'])} cast strictly as ISO 8601 timestamps"
+    if dt == "integer":
+        return f"{_pct(i['integer_share'])} cast strictly as whole numbers"
+    if dt.startswith("decimal"):
+        return (
+            f"{_pct(i['number_share'])} cast strictly as {dt}: at most "
+            f"{_digits(i['integer_digits'])} before the point and {i['scale']} after it"
+        )
+    shape = i["shape"]
+    if shape == "date" or i.get("date_share", 0) >= 0.5:
+        iso = max(i["iso_date_share"], i["iso_timestamp_share"])
+        kind = "dates" if i["iso_date_share"] >= i["iso_timestamp_share"] else "timestamps"
+        return (
+            f"they look like dates, but {_pct(iso)} as ISO 8601 {kind} cast strictly: text "
+            "until every value does"
+        )
+    if shape in ("integer", "decimal"):
+        if i["scale"] > 18 or i["integer_digits"] > 20:
+            return (
+                f"numbers with up to {_digits(i['integer_digits'])} before the point and "
+                f"{i['scale']} after it, more than a decimal the engine keeps (20 and 18): text"
+            )
+        return f"{_pct(i['number_share'])} cast strictly as numbers: text until every value does"
+    return "text"
 
 
 def suggest_model(
@@ -836,6 +901,8 @@ def suggest_model(
     examples: int = 0,
     within=None,
     max_rows: int | None = None,
+    questions_max_bytes: int = MAX_QUESTIONS_BYTES,
+    questions_suffixes: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """A draft model for the files (see the module text): {"model": the TOML data, "toml": its
     text, "asks": the open questions, "unanswered": questions no metric answers, "profile":
@@ -846,10 +913,7 @@ def suggest_model(
     qfile = None
     if questions is not None:
         qp = Path(questions)
-        try:
-            qtext = parse_questions(qp.read_text(encoding="utf-8"))
-        except OSError as e:
-            raise ValueError(f"cannot read the questions file {qp.name}: {e.strerror}") from None
+        qtext = read_questions(qp, max_bytes=questions_max_bytes, suffixes=questions_suffixes)
         if not qtext:
             raise ValueError(f"{qp.name} has no numbered questions (lines like Q1: ...)")
         rel = Path(relative_to) if relative_to is not None else None

@@ -98,6 +98,12 @@ mdl:Reference
     rdfs:comment "One hub a link joins: the link source's column that holds the hub's key, or a record id of one of the hub's sources."@en ;
     mdm:answers "MQ02" .
 
+mdl:KeyPart
+    a owl:Class ;
+    rdfs:label "key part"@en ;
+    rdfs:comment "One part of a hub's business key (a composite key has several), with the column that holds it in each of the hub's sources."@en ;
+    mdm:answers "MQ01" .
+
 mdl:Question
     a owl:Class ;
     rdfs:label "question"@en ;
@@ -205,6 +211,22 @@ mdl:inSource
     rdfs:comment "The source a column belongs to."@en ;
     mdm:answers "MQ02", "MQ03" .
 
+mdl:hasKeyPart
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:Hub ;
+    rdfs:range mdl:KeyPart ;
+    rdfs:label "has key part"@en ;
+    rdfs:comment "One part of the hub's business key."@en ;
+    mdm:answers "MQ01" .
+
+mdl:partColumn
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:KeyPart ;
+    rdfs:range mdl:Column ;
+    rdfs:label "part column"@en ;
+    rdfs:comment "The column that holds this part of the key in one of the hub's sources."@en ;
+    mdm:answers "MQ01" .
+
 mdl:hasReference
     a owl:ObjectProperty ;
     rdfs:domain mdl:Link ;
@@ -219,10 +241,9 @@ mdl:hasReference
 
 mdl:position
     a owl:DatatypeProperty ;
-    rdfs:domain mdl:Reference ;
     rdfs:range xsd:integer ;
     rdfs:label "position"@en ;
-    rdfs:comment "The place of a reference among its link's hubs (1, 2, ...)."@en ;
+    rdfs:comment "The place of a reference among its link's hubs, or of a key part in its hub's business key (1, 2, ...)."@en ;
     mdm:answers "MQ02" .
 
 #################################################################

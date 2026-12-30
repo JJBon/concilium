@@ -25,7 +25,9 @@ Two layers of checks:
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,11 +38,12 @@ from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, RDFS, SKOS, XSD
 
 from .config import IDENT, ConfigError
+from .datatypes import parse_datatype
 from .ontology import MDL, MDM, PROV
 
-DATATYPE = re.compile(
-    r"^(text|integer|bigint|double|boolean|date|timestamp|decimal\([1-9][0-9]?,[0-9][0-9]?\))$"
-)
+# an absolute IRI, with nothing that would end it in Turtle or N-Triples
+_ABSOLUTE_IRI = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:[^\s<>\"{}|\\^`]+$")
+MAX_QUESTIONS_BYTES = 64 * 1024
 AGGREGATIONS = ("count", "count_distinct", "sum", "average", "min", "max", "median", "sum_boolean")
 LINK_KINDS = ("relationship", "transaction")
 GRAINS = ("day", "week", "month", "quarter", "year")
@@ -77,6 +80,8 @@ class Source(Element):
     file: str
     record_id: tuple[str, ...]
     observed_at: str | None = None
+    # plain name: the file's own column name, for a column whose name is not plain
+    columns: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -155,6 +160,13 @@ class Model:
     metrics: tuple[Metric, ...]
     checks: tuple[Check, ...]
     path: Path | None = None
+    base_dir: Path | None = None  # where the model's relative file paths start
+
+    def source_path(self, source: Source) -> Path:
+        p = Path(source.file)
+        if p.is_absolute():
+            return p
+        return (self.base_dir or (self.path.parent if self.path else Path.cwd())) / p
 
     def elements(self) -> list[tuple[str, Element]]:
         out: list[tuple[str, Element]] = []
@@ -187,6 +199,40 @@ def parse_questions(text: str) -> dict[str, str]:
     return out
 
 
+def read_questions(
+    path: str | Path,
+    *,
+    max_bytes: int = MAX_QUESTIONS_BYTES,
+    suffixes: tuple[str, ...] | None = None,
+) -> dict[str, str]:
+    """The numbered questions of a questions file, read once (``ValueError`` if it cannot be):
+    the file is opened at its real path (a link at the end refused), then its kind and size are
+    checked on what was opened, and at most ``max_bytes`` are read."""
+    name = Path(path).name
+    real = os.path.realpath(path)
+    if suffixes is not None and Path(real).suffix.lower() not in suffixes:
+        raise ValueError(f"{name}: only {', '.join(suffixes)} files are read")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(real, flags)
+    except OSError as e:
+        raise ValueError(f"cannot read the questions file {name}: {e.strerror}") from None
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        raise ValueError(f"{name} is not a regular file")
+    with os.fdopen(fd, "rb") as f:
+        if st.st_size > max_bytes:
+            raise ValueError(f"{name} is larger than {max_bytes // 1024} kB")
+        data = f.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"{name} is larger than {max_bytes // 1024} kB")
+    try:
+        return parse_questions(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise ValueError(f"{name} is not UTF-8 text") from None
+
+
 # ---------------------------------------------------------------------------- the form
 
 
@@ -217,6 +263,11 @@ def parse_model(data: dict[str, Any], *, base_dir: Path | None = None, path=None
     _keys(m, "[model]", {"name"}, {"questions", "base"})
     name = _name(m["name"], "[model] name")
     base = _str(m.get("base", f"urn:concilium:model:{name}/"), "[model] base")
+    if not _ABSOLUTE_IRI.match(base):
+        raise ConfigError(
+            f"[model] base: {base!r} is not an absolute IRI (a scheme, a colon, and no spaces "
+            'or <>"{}|\\^` characters), like "https://example.org/model/"'
+        )
     if not base.endswith(("/", "#", ":")):
         base += "/"
     qfile = m.get("questions")
@@ -227,9 +278,9 @@ def parse_model(data: dict[str, Any], *, base_dir: Path | None = None, path=None
         if not qp.is_absolute() and base_dir is not None:
             qp = base_dir / qp
         try:
-            questions = parse_questions(qp.read_text(encoding="utf-8"))
-        except OSError:
-            raise ConfigError(f"[model] questions: cannot read {qfile!r}") from None
+            questions = read_questions(qp)
+        except ValueError as e:
+            raise ConfigError(f"[model] questions: {e}") from None
         if not questions:
             raise ConfigError(f"[model] questions: {qfile!r} has no numbered questions (Q1: ...)")
 
@@ -294,6 +345,7 @@ def parse_model(data: dict[str, Any], *, base_dir: Path | None = None, path=None
         metrics=metrics,
         checks=checks,
         path=Path(path) if path else None,
+        base_dir=base_dir,
     )
 
 
@@ -373,11 +425,18 @@ def _where(section: str, d: dict, i: int) -> str:
 
 def _source(d: dict, i: int) -> Source:
     w = _where("sources", d, i)
-    _keys(d, w, {"name", "file", "record_id"}, {"observed_at"} | _COMMON)
+    _keys(d, w, {"name", "file", "record_id"}, {"observed_at", "columns"} | _COMMON)
+    cols = d.get("columns", {})
+    if not isinstance(cols, dict):
+        raise ConfigError(f'{w} columns: a table, plain_name = "the file\'s column name"')
+    columns = {_name(k, f"{w} columns"): _str(v, f"{w} columns.{k}") for k, v in cols.items()}
+    if len(set(columns.values())) != len(columns):
+        raise ConfigError(f"{w} columns: two plain names for one column of the file")
     return Source(
         file=_str(d["file"], f"{w} file"),
         record_id=_names(d["record_id"], f"{w} record_id"),
         observed_at=_name(d["observed_at"], f"{w} observed_at") if "observed_at" in d else None,
+        columns=columns,
         **_common(d, w),
     )
 
@@ -393,12 +452,20 @@ def _hub(d: dict, i: int) -> Hub:
     kc = d.get("key_columns", {})
     if not isinstance(kc, dict):
         raise ConfigError(f"{w} key_columns: a table, source = [columns]")
+    business_key = _names(d["business_key"], f"{w} business_key")
+    key_columns = {
+        _name(k, f"{w} key_columns"): _names(v, f"{w} key_columns.{k}") for k, v in kc.items()
+    }
+    for src, cols in key_columns.items():
+        if len(cols) != len(business_key):
+            raise ConfigError(
+                f"{w} key_columns.{src}: {len(cols)} column(s) for a business key of "
+                f"{len(business_key)}; one column per part, in the key's order"
+            )
     return Hub(
-        business_key=_names(d["business_key"], f"{w} business_key"),
+        business_key=business_key,
         sources=_names(d.get("sources", []), f"{w} sources"),
-        key_columns={
-            _name(k, f"{w} key_columns"): _names(v, f"{w} key_columns.{k}") for k, v in kc.items()
-        },
+        key_columns=key_columns,
         when_key_missing=_names(d.get("when_key_missing", []), f"{w} when_key_missing"),
         entity=_str(d["entity"], f"{w} entity") if "entity" in d else None,
         **_common(d, w),
@@ -408,7 +475,13 @@ def _hub(d: dict, i: int) -> Hub:
 def _datatypes(v: Any, where: str) -> dict[str, str]:
     if not isinstance(v, dict):
         raise ConfigError(f'{where}: a table, column = "datatype"')
-    return {_name(k, where): _str(t, f"{where}.{k}").strip() for k, t in v.items()}
+    out = {}
+    for k, t in v.items():
+        try:
+            out[_name(k, where)] = parse_datatype(_str(t, f"{where}.{k}"))
+        except ConfigError as e:
+            raise ConfigError(f"{where}.{k}: {e}") from None
+    return out
 
 
 def _link(d: dict, i: int) -> Link:
@@ -492,6 +565,15 @@ def _metric(d: dict, i: int) -> Metric:
     )
 
 
+def _check_datatype(d: dict, w: str) -> str | None:
+    if "datatype" not in d:
+        return None
+    try:
+        return parse_datatype(_str(d["datatype"], f"{w} datatype"))
+    except ConfigError as e:
+        raise ConfigError(f"{w}: {e}") from None
+
+
 def _check(d: dict, i: int) -> Check:
     w = f"[[checks]] {d['target']!r}" if isinstance(d.get("target"), str) else f"[[checks]] {i + 1}"
     _keys(d, w, {"target"}, {"datatype", "required", "unique", "values"} | _COMMON - {"name"})
@@ -503,7 +585,7 @@ def _check(d: dict, i: int) -> Check:
     return Check(
         name=target,
         target=target,
-        datatype=_str(d["datatype"], f"{w} datatype").strip() if "datatype" in d else None,
+        datatype=_check_datatype(d, w),
         required=d.get("required"),
         unique=d.get("unique"),
         values=tuple(_str(x, f"{w} values") for x in _list(d.get("values", []), w)),
@@ -663,12 +745,22 @@ def model_graph(model: Model) -> Graph:
         n = iri.hub(h.name)
         g.add((n, RDF.type, MDL.Hub))
         common(n, h)
-        for k in h.business_key:
+        parts = []
+        for i, k in enumerate(h.business_key, start=1):
             g.add((n, MDL.businessKey, Literal(k)))
+            part = iri("hub", h.name, "key", k)
+            g.add((part, RDF.type, MDL.KeyPart))
+            g.add((part, RDFS.label, Literal(k)))
+            g.add((part, MDL.position, Literal(i, datatype=XSD.integer)))
+            g.add((n, MDL.hasKeyPart, part))
+            parts.append(part)
         for s in h.sources:
             g.add((n, MDL.source, iri.source(s)))
-            for c in h.columns_in(s):
-                g.add((n, MDL.keyColumn, column(s, c)))
+            # the key's columns in this source, in the key's order: one per part
+            for part, c in zip(parts, h.columns_in(s), strict=False):
+                col = column(s, c)
+                g.add((n, MDL.keyColumn, col))
+                g.add((part, MDL.partColumn, col))
         for c in h.when_key_missing:
             g.add((n, MDL.whenKeyMissing, Literal(c)))
         if h.entity:
@@ -756,6 +848,7 @@ _KIND = {
     MDL.Check: "check",
     MDL.Attribute: "attribute",
     MDL.Reference: "reference",
+    MDL.KeyPart: "key part",
     MDL.Column: "column",
 }
 
@@ -768,6 +861,7 @@ class CheckResult:
     violations: list[str]
     open: list[str]
     not_accepted: list[str]
+    notes: list[str] = field(default_factory=list)  # what was not checked, and why
 
     @property
     def conforms(self) -> bool:
@@ -801,13 +895,12 @@ def _describe(g: Graph, node) -> str:
     return f"{kind} {str(label)!r}"
 
 
-def check_model(model: Model) -> CheckResult:
-    """Validate the model's RDF form against the model shapes (see the module text)."""
+def check_graph(g: Graph) -> list[str]:
+    """The model shapes' violations of a model's RDF form, in plain words."""
     from pyshacl import validate as shacl_validate
 
     from .ontology import model_shapes_graph, model_vocabulary_graph
 
-    g = model_graph(model)
     _, report, _ = shacl_validate(
         g,
         shacl_graph=model_shapes_graph(),
@@ -826,6 +919,105 @@ def check_model(model: Model) -> CheckResult:
         if value is not None and value != focus and not isinstance(value, BNode):
             text += f" ({_describe(g, value)})"
         found.add(text)
+    return sorted(found)
+
+
+def _used_columns(model: Model) -> dict[str, list[tuple[str, str]]]:
+    """Per source, the columns the model names in it: (column, what names it)."""
+    used: dict[str, list[tuple[str, str]]] = {s.name: [] for s in model.sources}
+
+    def add(src: str, col: str, what: str) -> None:
+        used.setdefault(src, []).append((col, what))
+
+    for s in model.sources:
+        for c in s.record_id:
+            add(s.name, c, f"source {s.name!r}: has a record id that is not a column of its file")
+        if s.observed_at:
+            add(
+                s.name,
+                s.observed_at,
+                f"source {s.name!r}: has an observed_at that is not a column of its file",
+            )
+    for h in model.hubs:
+        for src in h.sources:
+            for c in h.columns_in(src):
+                add(src, c, f"hub {h.name!r}: names a key column that is not a column of its file")
+            for c in h.when_key_missing:
+                add(
+                    src,
+                    c,
+                    f"hub {h.name!r}: names a column for a missing key that is not a column of "
+                    "its file",
+                )
+    for lk in model.links:
+        for c in lk.columns:
+            add(lk.source, c, f"link {lk.name!r}: names a column that is not a column of its file")
+        for c in lk.payload:
+            add(
+                lk.source,
+                c,
+                f"attribute {c!r} of link {lk.name!r}: is not a column of its source's file",
+            )
+        for targets in lk.refers_to.values():
+            for t in targets:
+                src, _, c = t.partition(".")
+                add(src, c, f"link {lk.name!r}: refers to a column that is not in its file")
+    for sat in model.satellites:
+        for c in sat.attributes:
+            add(
+                sat.source,
+                c,
+                f"attribute {c!r} of satellite {sat.name!r}: is not a column of its source's file",
+            )
+    return used
+
+
+def check_columns(model: Model, data_dir: str | Path | None = None) -> tuple[list[str], list[str]]:
+    """The columns the model names that its source files do not have (only their headers are
+    read: no value), and notes on the files that could not be read. Each source's file is its
+    path in the model (relative to the model file), or, with ``data_dir``, the file of that
+    name in ``data_dir``. A column whose name is not plain is named through the source's
+    ``columns`` table."""
+    from .profile import _PLAIN, header_names
+
+    used = _used_columns(model)
+    violations, notes = [], []
+    for s in model.sources:
+        path = Path(data_dir) / Path(s.file).name if data_dir else model.source_path(s)
+        try:
+            headers = header_names(path)
+        except (ValueError, OSError):
+            notes.append(
+                f"source {s.name!r}: its file {path} was not found, so its columns were not "
+                "checked" + ("" if data_dir else " (--data DIR names where the files are)")
+            )
+            continue
+        have = {h for h in headers if _PLAIN.match(h)}
+        for plain, original in s.columns.items():
+            if original in headers:
+                have.add(plain)
+            else:
+                violations.append(
+                    f"source {s.name!r}: maps {plain} to {original!r}, which its file does not have"
+                )
+        for col, what in used.get(s.name, []):
+            if col not in have:
+                violations.append(f"{what} ({col!r} in {Path(s.file).name})")
+    return sorted(set(violations)), notes
+
+
+def check_model(
+    model: Model, *, data: bool | str | Path | None = None, graph: Graph | None = None
+) -> CheckResult:
+    """Validate the model's RDF form against the model shapes (see the module text). With
+    ``data`` (True: the files at the model's paths; a directory: the files of those names in
+    it), also the columns it names against the files' headers (``check_columns``)."""
+    g = graph if graph is not None else model_graph(model)
+    found = set(check_graph(g))
+    notes: list[str] = []
+    if data:
+        bad, notes = check_columns(model, None if data is True else data)
+        found |= set(bad)
     open_: list[str] = []
     not_accepted: list[str] = []
     for kind, e in model.elements():
@@ -838,7 +1030,7 @@ def check_model(model: Model) -> CheckResult:
             )
         if not e.accepted_by:
             not_accepted.append(f"{kind} {e.name!r}")
-    return CheckResult(sorted(found), open_, not_accepted)
+    return CheckResult(sorted(found), open_, not_accepted, notes)
 
 
 def format_check(model: Model, result: CheckResult) -> str:
@@ -848,6 +1040,8 @@ def format_check(model: Model, result: CheckResult) -> str:
         lines += [f"  - {v}" for v in result.violations]
     else:
         lines.append(f"The model {model.name!r} is well formed (the model shapes hold).")
+    if result.notes:
+        lines += [f"Note: {n}" for n in result.notes]
     if result.open:
         lines.append(f"Open questions for the person ({len(result.open)}):")
         lines += [f"  - {o}" for o in result.open]

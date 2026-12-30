@@ -13,11 +13,15 @@
 # - every hub has a business key, found in a column of each of its sources;
 # - every link joins two or more hubs that exist, each through a column of the link's source;
 # - every satellite has exactly one parent, a hub or link that exists, and one source;
-# - every attribute has a datatype the model knows;
+# - every attribute and check has a datatype the model knows: text, integer, decimal(p,s) with
+#   1 <= p <= 38 and 0 <= s <= p, date, timestamp or boolean (concilium.datatypes);
 # - every metric has one measure, a declared column of a transaction link or a satellite, and
 #   answers a question of the questions file;
 # - every name refers to something declared: a name that refers to nothing becomes an IRI with
 #   no type, which these shapes refuse.
+#
+# Whether the columns a model names are in its files is not in the RDF form: `concilium model
+# check` reads the files' headers for that (concilium.model.check_columns).
 #
 # Messages are plain words; `concilium model check` prefixes the element they are about.
 
@@ -50,7 +54,13 @@ mdlsh:HubShape
                   sh:message "has no source carrying its business key (sources = [...])" ] ;
     sh:property [ sh:path mdl:source ; sh:class mdm:Source ;
                   sh:message "names a source that is not in the model" ] ;
-    sh:property [ sh:path mdl:keyColumn ; sh:class mdl:Column ] .
+    sh:property [ sh:path mdl:keyColumn ; sh:class mdl:Column ] ;
+    sh:property [ sh:path mdl:hasKeyPart ; sh:minCount 1 ; sh:class mdl:KeyPart ] .
+
+mdlsh:KeyPartShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:KeyPart ;
+    sh:property [ sh:path mdl:partColumn ; sh:class mdl:Column ] .
 
 mdlsh:LinkShape
     a sh:NodeShape ;
@@ -96,8 +106,9 @@ mdlsh:AttributeShape
     sh:property [ sh:path mdl:datatype ; sh:minCount 1 ; sh:maxCount 1 ;
                   sh:message "has not exactly one datatype" ] ;
     sh:property [ sh:path mdl:datatype ; sh:datatype xsd:string ;
-                  sh:pattern "^(text|integer|bigint|double|boolean|date|timestamp|decimal\\([1-9][0-9]?,[0-9][0-9]?\\))$" ;
-                  sh:message "has a datatype the model does not know (text, integer, bigint, double, boolean, date, timestamp, decimal(p,s))" ] .
+                  sh:pattern "^(text|integer|date|timestamp|boolean|decimal\\(([1-9]|[12][0-9]|3[0-8]),([0-9]|[12][0-9]|3[0-8])\\))$" ;
+                  sh:message "has a datatype the model does not know (text, integer, decimal(p,s) with 1 <= p <= 38 and s <= p, date, timestamp, boolean)" ] ;
+    sh:sparql mdlsh:DecimalScale .
 
 mdlsh:ColumnShape
     a sh:NodeShape ;
@@ -167,8 +178,21 @@ mdlsh:CheckShape
     sh:property [ sh:path mdl:target ; sh:minCount 1 ; sh:maxCount 1 ; sh:class mdl:Attribute ;
                   sh:message "tests an attribute that is not declared in the model" ] ;
     sh:property [ sh:path mdl:datatype ; sh:maxCount 1 ;
-                  sh:pattern "^(text|integer|bigint|double|boolean|date|timestamp|decimal\\([1-9][0-9]?,[0-9][0-9]?\\))$" ;
-                  sh:message "has a datatype the model does not know" ] .
+                  sh:pattern "^(text|integer|date|timestamp|boolean|decimal\\(([1-9]|[12][0-9]|3[0-8]),([0-9]|[12][0-9]|3[0-8])\\))$" ;
+                  sh:message "has a datatype the model does not know (text, integer, decimal(p,s) with 1 <= p <= 38 and s <= p, date, timestamp, boolean)" ] ;
+    sh:sparql mdlsh:DecimalScale .
+
+# decimal(p,s) needs s <= p, which a pattern cannot say
+mdlsh:DecimalScale
+    a sh:SPARQLConstraint ;
+    sh:message "has a datatype the model does not know: decimal(p,s) needs s <= p" ;
+    sh:select """
+        SELECT $this ?value WHERE {
+            $this <https://w3id.org/concilium/model#datatype> ?value .
+            FILTER (STRSTARTS(?value, "decimal(") &&
+                <http://www.w3.org/2001/XMLSchema#integer>(STRBEFORE(STRAFTER(?value, ","), ")"))
+                > <http://www.w3.org/2001/XMLSchema#integer>(STRBEFORE(STRAFTER(?value, "("), ",")))
+        }""" .
 
 # Who accepted an element is a person.
 mdlsh:AcceptedShape

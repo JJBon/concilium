@@ -14,21 +14,21 @@ name = "members"
 file = "members.csv"
 record_id = "member_no"
 observed_at = "updated_at"
-why = "60 rows; member_no + updated_at is unique on every row: member_no names a record (57 records, 3 with more than one version); updated_at parses as timestamps on 100% of its values"
+why = "60 rows; member_no + updated_at is unique on every row: member_no names a record (57 records, 3 with more than one version); updated_at casts strictly as ISO 8601 timestamps on 100% of its values"
 
 [[sources]]
 name = "events"
 file = "events.csv"
 record_id = "attendee_id"
 observed_at = "updated_at"
-why = "40 rows; attendee_id is unique on every row; updated_at parses as timestamps on 100% of its values"
+why = "40 rows; attendee_id is unique on every row; updated_at casts strictly as ISO 8601 timestamps on 100% of its values"
 
 [[sources]]
 name = "loans"
 file = "loans.csv"
 record_id = "loan_id"
 observed_at = "loaned_on"
-why = "300 rows; loan_id is unique on every row; loaned_on parses as dates on 100% of its values (the time of each event)"
+why = "300 rows; loan_id is unique on every row; loaned_on casts strictly as ISO 8601 dates on 100% of its values (the time of each event)"
 
 [[hubs]]
 name = "member"
@@ -104,59 +104,59 @@ why = "Q4 asks “How much do we charge in late fees, by member?”: “how much
 target = "member_members.name"
 datatype = "text"
 required = true
-why = "filled on 100% of 60 rows"
+why = "filled on 100% of 60 rows; text"
 
 [[checks]]
 target = "member_members.phone"
 datatype = "text"
 required = true
-why = "filled on 100% of 60 rows"
+why = "filled on 100% of 60 rows; text"
 
 [[checks]]
 target = "member_members.joined_on"
 datatype = "date"
 required = true
-why = "filled on 100% of 60 rows; 100% parse as dates"
+why = "filled on 100% of 60 rows; 100% cast strictly as ISO 8601 dates (YYYY-MM-DD)"
 
 [[checks]]
 target = "member_events.name"
 datatype = "text"
 required = true
-why = "filled on 100% of 40 rows"
+why = "filled on 100% of 40 rows; text"
 
 [[checks]]
 target = "member_events.phone"
 datatype = "text"
 required = true
-why = "filled on 100% of 40 rows"
+why = "filled on 100% of 40 rows; text"
 
 [[checks]]
 target = "member_events.signed_up_on"
 datatype = "date"
 required = true
-why = "filled on 100% of 40 rows; 100% parse as dates"
+why = "filled on 100% of 40 rows; 100% cast strictly as ISO 8601 dates (YYYY-MM-DD)"
 
 [[checks]]
 target = "loan.loan_id"
 datatype = "text"
 required = true
 unique = true
-why = "filled on 100% of 300 rows; unique on every row"
+why = "filled on 100% of 300 rows; text; unique on every row"
 
 [[checks]]
 target = "loan.loaned_on"
 datatype = "date"
 required = true
-why = "filled on 100% of 300 rows; 100% parse as dates"
+why = "filled on 100% of 300 rows; 100% cast strictly as ISO 8601 dates (YYYY-MM-DD)"
 
 [[checks]]
 target = "loan.days"
 datatype = "integer"
 required = true
-why = "filled on 100% of 300 rows; 100% are whole numbers"
+why = "filled on 100% of 300 rows; 100% cast strictly as whole numbers"
 
 [[checks]]
 target = "loan.late_fee"
 datatype = "decimal(8,2)"
 required = true
-why = "filled on 100% of 300 rows; 100% are numbers, at most 2 decimals"
+why = "filled on 100% of 300 rows; 100% cast strictly as decimal(8,2): at most 1 digit before the point and 2 after it"

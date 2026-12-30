@@ -166,6 +166,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     mk.add_argument("model", help="the model file (TOML)")
     mk.add_argument("--rdf", help="also write the model's RDF form as Turtle to this file")
+    mk.add_argument(
+        "--data",
+        help="the directory with the source files (default: the paths in the model, relative "
+        "to it); their headers are checked against the columns the model names",
+    )
     ig = sub.add_parser(
         "ingest",
         help="add JSON-lines records from a stream (or a file) in micro-batches, one "
@@ -393,22 +398,45 @@ def _profile(args) -> int:
     return 0
 
 
+def _write_whole(path, write) -> None:
+    """Write a file whole or not at all: ``write(tmp)`` writes a file next to it, which then
+    replaces it; on an error the file is as it was, and the temporary one is removed."""
+    import os
+    import tempfile
+    from pathlib import Path
+
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent or ".", prefix=f".{path.name}.", suffix=".tmp")
+    os.close(fd)
+    try:
+        write(Path(tmp))
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 def _model(args) -> int:
     from pathlib import Path
 
+    from . import model as mdl
     from .config import ConfigError
-    from .model import check_model, format_check, load_model, model_graph
 
     if args.model_cmd == "check":
         try:
-            m = load_model(args.model)
+            m = mdl.load_model(args.model)
         except ConfigError as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
-        result = check_model(m)
-        print(format_check(m, result))
+        g = mdl.model_graph(m)
+        result = mdl.check_model(m, data=args.data or True, graph=g)
+        print(mdl.format_check(m, result))
         if args.rdf:
-            model_graph(m).serialize(args.rdf, format="turtle")
+            try:
+                _write_whole(Path(args.rdf), lambda tmp: g.serialize(str(tmp), format="turtle"))
+            except Exception as e:  # nothing half-written is left
+                print(f"error: cannot write {args.rdf}: {e}", file=sys.stderr)
+                return 2
         return 0 if result.conforms else 1
 
     from .model_suggest import format_suggestion, suggest_model

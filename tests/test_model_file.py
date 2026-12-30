@@ -59,7 +59,10 @@ def test_questions_file_format():
         (lambda d: d.pop("model"), r"\[model\] is required"),
         (lambda d: d.__setitem__("hub", []), "unknown section"),
         (lambda d: d["model"].__setitem__("name", "my model"), "not a plain name"),
-        (lambda d: d["model"].__setitem__("questions", "nope.md"), "cannot read 'nope.md'"),
+        (
+            lambda d: d["model"].__setitem__("questions", "nope.md"),
+            "cannot read the questions file nope.md",
+        ),
         (lambda d: d["hubs"][0].__setitem__("bussiness_key", ["x"]), "unknown key.*bussiness_key"),
         (lambda d: d["hubs"][0].pop("business_key"), r"'member': missing business_key"),
         (lambda d: d["links"][0].__setitem__("kind", "event"), "kind: 'event'; one of"),
