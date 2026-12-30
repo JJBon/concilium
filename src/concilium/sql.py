@@ -64,8 +64,9 @@ def _clean(col: str) -> str:
 clean = _clean
 
 
-def staged_raw(et: EntityType, relation: str) -> str:
-    """Source rows in the engine's record layout, before normal forms are added."""
+def staged_raw(et: EntityType, relation: str, extra: tuple[str, ...] = ()) -> str:
+    """Source rows in the engine's record layout, before normal forms are added (and the
+    ``extra`` columns of the relation, as they are)."""
     src = "s"
     key_parts = [_clean(f"{src}.{qi(k)}") for k in et.key_fields]
     all_present = " AND ".join(f"{p} IS NOT NULL" for p in key_parts)
@@ -85,6 +86,7 @@ def staged_raw(et: EntityType, relation: str) -> str:
         f"CASE WHEN {all_present} THEN {key_raw} END AS key_raw",
     ]
     cols += [f"{_clean(src + '.' + qi(c))} AS {qi(c)}" for c in et.compared_fields()]
+    cols += [f"{src}.{qi(c)}" for c in extra]
     return f"SELECT {', '.join(cols)} FROM {relation} AS {src}"
 
 

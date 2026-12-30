@@ -17,7 +17,8 @@ example ``kcat -C -b BROKER -t TOPIC -e | concilium ingest ...`` (see docs/inges
 null), that has no record id or no source, whose record id appeared earlier in the stream or is
 stored already (records are immutable), is reported on standard error with its line number and
 the reason, never its content. With ``[intake] versions = true`` a repeated or stored record id
-is a new version of that record instead (see docs/state.md). With ``on_error="stop"`` (the default) the records before it are
+is a new version of that record instead (see docs/state.md): a line that cannot be ordered among
+the record's versions is a bad line, and a replay of a stored version is counted apart. With ``on_error="stop"`` (the default) the records before it are
 added and nothing from that line on: the report says where to resume. With ``"skip"`` the line
 is counted and left out, and the rest goes on. Blank lines are ignored, and a UTF-8
 byte-order mark on the first line. Record ids are compared as the engine stores them (trimmed).
@@ -69,6 +70,9 @@ class Counts:
     added: int = 0
     batches: int = 0
     bad: int = 0
+    versions: int = 0  # [intake] versions: of the records added, later versions of stored ones
+    late: int = 0  # and earlier ones (kept, changing nothing else)
+    replays: int = 0  # lines equal to a stored version: not added
     pending_from: int | None = None  # the first line read but not added yet
     in_flight: tuple[int, int] | None = None  # the lines of the batch being added
     seen: set[str] = field(default_factory=set)  # record ids of this run
@@ -266,12 +270,23 @@ def _stopped_at(n: int) -> str:
     )
 
 
+def _versions(versions: int, late: int, replays: int) -> str:
+    """How many of the records added were versions, and how many lines were replays."""
+    out = []
+    if versions or late:
+        out.append(f"of them {versions} later and {late} earlier version{'s' if late != 1 else ''}")
+    if replays:
+        out.append(f"{replays} replay{'s' if replays != 1 else ''} of a stored version not added")
+    return "".join(f", {x}" for x in out)
+
+
 def _summary(c: Counts, say: Callable[[str], None]) -> None:
     skipped = f", {c.bad} bad line{'s' if c.bad != 1 else ''}" if c.bad else ""
     say(
         f"done: {c.lines} line{'s' if c.lines != 1 else ''} read, {c.added} "
         f"record{'s' if c.added != 1 else ''} added in {c.batches} "
-        f"batch{'es' if c.batches != 1 else ''}{skipped}"
+        f"batch{'es' if c.batches != 1 else ''}"
+        f"{_versions(c.versions, c.late, c.replays)}{skipped}"
     )
 
 
@@ -323,16 +338,27 @@ def _add(et, db, batch, c: Counts, on_error, busy, clock, say, warn) -> None:
             return {r["record_id"] for r in rows}
 
         ids = e.clean_ids([r[rid] for _, r in batch])  # as the engine stores them
-        # [intake] versions: a stored or repeated record id is a version of that record (the
-        # engine orders them by observed_at, and refuses the batch if it cannot)
+        # [intake] versions: a stored or repeated record id is a version of that record; the
+        # engine says, line by line, which it could not order and which are replays
         exists = set() if et.versions else stored(sorted(set(ids)))
+        kinds = e.check_versions([r for _, r in batch]) if et.versions else None
         keep, stop_at = [], None
-        for (n, r), i in zip(batch, ids, strict=True):
+        versions = late = replays = 0
+        for k, ((n, r), i) in enumerate(zip(batch, ids, strict=True)):
             problem = None
-            if i in exists:
+            if kinds is not None:
+                kind, why = kinds[k]
+                if kind == "replay":
+                    replays += 1
+                    continue
+                if kind == "refused":
+                    problem = f"record {i!r} cannot be ordered among its versions: {why}"
+                versions += kind == "version"
+                late += kind == "late"
+            elif i in exists:
                 problem = "this record id is stored already (records are immutable: send a "
                 problem += "correction record instead)"
-            elif i in c.seen and not et.versions:
+            elif i in c.seen:
                 problem = "this record id appeared earlier in the input"
             if problem:
                 c.bad += 1
@@ -361,14 +387,18 @@ def _add(et, db, batch, c: Counts, on_error, busy, clock, say, warn) -> None:
             )[0]["n"]
             after = _queue(e)
             c.added += len(keep)
+            c.versions += versions
+            c.late += late
             c.batches += 1
             change = sum(after) - sum(before)
             say(
                 f"batch {c.batches} ({lines}): {len(keep)} record"
-                f"{'s' if len(keep) != 1 else ''} added, {touched} "
+                f"{'s' if len(keep) != 1 else ''} added"
+                f"{_versions(versions, late, replays)}, {touched} "
                 f"entit{'ies' if touched != 1 else 'y'} touched, queue {sum(after)} "
                 f"({change:+d}): {after[0]} conflict{'s' if after[0] != 1 else ''}, "
                 f"{after[1]} possible duplicate{'s' if after[1] != 1 else ''}"
             )
+    c.replays += replays
     if stop_at is not None:
         raise Stop(1, _stopped_at(stop_at))

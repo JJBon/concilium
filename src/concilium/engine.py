@@ -1013,6 +1013,67 @@ class Engine:
             "b.record_id = a.record_id AND b.observed_at IS NOT DISTINCT FROM a.observed_at)",
         )
 
+    UNORDERED_SAME_TIME = "two versions with the same observed_at differ"
+    UNORDERED_NO_TIME = "several versions, and one has no observed_at (or one that does not parse)"
+
+    @_writes
+    def check_versions(self, records: Iterable[Mapping[str, Any]]) -> list[tuple[str, str | None]]:
+        """``[intake] versions``: what each record would be if they were added in this order,
+        each after the ones before it that are not refused, changing nothing: ``("new", None)``
+        (a record id not stored), ``("version", None)`` (later than the record's latest: it
+        replaces it), ``("late", None)`` (earlier: kept, changing nothing else), ``("replay",
+        None)`` (equal to a stored or earlier version: taken once) or ``("refused", reason)``
+        (it cannot be ordered). Records are compared as the engine stages them (trimmed, times
+        in UTC), so this says what ``add_records`` would do with each (``concilium ingest``
+        uses it to refuse one line, not the batch)."""
+        if not self.et.versions:
+            raise ValueError("check_versions is for an entity type with [intake] versions = true")
+        cols = self.et.input_columns()
+        rows = [[_text(r.get(c)) for c in cols] + [i] for i, r in enumerate(records)]
+        if not rows:
+            return []
+        self._table(
+            "tmp_vc_in",
+            f"SELECT *, CAST(NULL AS BIGINT) AS _ord FROM {self._empty_input()} t WHERE FALSE",
+        )
+        self.db.insert_rows("tmp_vc_in", [*cols, "_ord"], rows)
+        raw = sql.record_columns(self.et)[: 6 + len(self.et.compared_fields())]
+        staged = self.db.query(
+            f"SELECT * FROM ({sql.staged_raw(self.et, 'tmp_vc_in', ('_ord',))}) x ORDER BY _ord"
+        )
+        ids = sorted({r["record_id"] for r in staged if r["record_id"] is not None})
+        known: dict[str, list[tuple[Any, tuple]]] = {}
+        if ids:
+            lits = ", ".join(quote_literal(i) for i in ids)
+            for r in self.db.query(
+                f"SELECT {', '.join(quote_ident(c) for c in raw)} FROM {self.t.record_versions} "
+                f"WHERE record_id IN ({lits})"
+            ):
+                known.setdefault(r["record_id"], []).append(
+                    (r["observed_at"], tuple(r[c] for c in raw))
+                )
+        out: list[tuple[str, str | None]] = []
+        for r in staged:
+            rid, t, row = r["record_id"], r["observed_at"], tuple(r[c] for c in raw)
+            if rid is None or r["source"] is None:
+                out.append(("refused", "no record id or no source"))
+                continue
+            seen = known.setdefault(rid, [])
+            if any(row == v for _, v in seen):
+                out.append(("replay", None))
+            elif not seen:
+                seen.append((t, row))
+                out.append(("new", None))
+            elif t is None or any(w is None for w, _ in seen):
+                out.append(("refused", self.UNORDERED_NO_TIME))
+            elif any(w == t for w, _ in seen):
+                out.append(("refused", self.UNORDERED_SAME_TIME))
+            else:
+                late = t < max(w for w, _ in seen)
+                seen.append((t, row))
+                out.append(("late" if late else "version", None))
+        return out
+
     def record_versions(self, record_id: str | None = None) -> list[dict[str, Any]]:
         """``[intake] versions``: every version kept (of one record), oldest first, with when
         it was received; the latest by observed_at is the record."""

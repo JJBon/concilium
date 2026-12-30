@@ -188,6 +188,58 @@ def test_random_versions_in_any_order_give_the_batch_result(seed, tmp_path):
     assert i.snapshot(canonical=True) == b.snapshot(canonical=True)
 
 
+MEMBER_TOML = (
+    '[entity]\nname = "member"\n[fields]\nrecord_id = "member_no"\nsource = "system"\n'
+    'observed_at = "updated_at"\n[key]\nfields = ["email"]\n[intake]\nversions = true\n'
+    '[[match_rules]]\nname = "exact-email"\nkind = "normalised"\nfields = ["email"]\n'
+    '[attributes.name]\nsurvivorship = ["most_recent"]\n'
+    '[attributes.phone]\nsurvivorship = ["most_recent"]\n[[views]]\nname = "current"\n'
+)
+
+
+def ingested(tmp_path, lines, **kw):
+    import io
+    import json
+
+    from concilium.ingest import ingest
+
+    toml = tmp_path / "member.toml"
+    toml.write_text(MEMBER_TOML)
+    out, err = io.StringIO(), io.StringIO()
+    text = "".join(json.dumps(r) + "\n" for r in lines)
+    code = ingest(toml, tmp_path / "s.duckdb", io.StringIO(text), out=out, err=err, **kw)
+    return code, out.getvalue(), err.getvalue()
+
+
+def test_ingest_skips_only_the_line_it_cannot_order(tmp_path):
+    """Review 3 (p12): with --on-error skip, one unorderable line refused the whole batch and
+    stopped the stream; a replay was counted as added."""
+    warnings.simplefilter("ignore")
+    lines = [v("1", "ann@x.org", "Ann", "1"), v("2", "bo@x.org", "Bo", "2"),
+             v("1", "ann@x.org", "Ann", "9"),  # same time as line 1, other phone
+             v("3", "cy@x.org", "Cy", "3"),
+             v("1", "ann@x.org", "Ann", "1"),  # a replay of line 1
+             v("1", "ann@x.org", "Ann", "7", when="2026-02-01"),  # a later version
+             v("1", "ann@x.org", "Ann", "5", when="2025-12-01")]  # an earlier one  # fmt: skip
+    code, out, err = ingested(tmp_path, lines, on_error="skip")
+    assert code == 0, err
+    assert "line 3: record '1' cannot be ordered" in err and "line 5" not in err
+    assert "done: 7 lines read, 5 records added in 1 batch, of them 1 later and 1 earlier " \
+        "version, 1 replay of a stored version not added, 1 bad line" in out  # fmt: skip
+    from concilium import EntityType
+
+    e = Engine(EntityType.from_toml(tmp_path / "member.toml"), DuckDBBackend(tmp_path / "s.duckdb"))
+    assert e.stats()["records"] == 3
+    assert [r["phone"] for r in e.record_versions("1")] == ["5", "1", "7"]
+    # stop: the lines before the unorderable one are added, none from it on
+    (tmp_path / "x").mkdir()
+    code, out, err = ingested(tmp_path / "x", lines, on_error="stop")
+    assert code == 1 and "stopped at line 3" in err
+    # a replay of stored versions, one line per batch: nothing added
+    code, out, err = ingested(tmp_path, lines[:2], batch_size=1)
+    assert code == 0 and "0 records added in 0 batches, 2 replays" in out
+
+
 def test_ingest_passes_versions_to_the_engine(tmp_path):
     import io
     import json

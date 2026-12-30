@@ -184,7 +184,10 @@ that is matched, clustered and claims values, is its latest version by `observed
 - A block's size counts every record that ever had the block's value in any version, so that a
   block never shrinks and batch and incremental runs agree on which blocks are too big.
 - `reload` rebuilds from every version; `Engine.record_versions(record_id)` lists them.
-- `concilium ingest` passes a repeated or stored record id to the engine as a version.
+- `concilium ingest` passes a repeated or stored record id to the engine as a version. It asks
+  the engine first, line by line (`Engine.check_versions`, which changes nothing), so a line
+  that cannot be ordered is one bad line (skipped with `--on-error skip`), and a replay is
+  counted apart, not as added.
 - The setting is part of the definition's fingerprint (only when true). It is refused with a
   probabilistic matcher for now: a new version would need its pairs scored again.
 - The randomised differential test runs with versions arriving in any order, with the guards,
