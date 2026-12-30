@@ -216,3 +216,22 @@ def test_ingest_passes_versions_to_the_engine(tmp_path):
 
     e = Engine(EntityType.from_toml(toml), DuckDBBackend(db))
     assert [r["phone"] for r in e.record_versions("1")] == ["555 0101", "555 0102"]
+
+
+def test_versions_are_ordered_on_the_utc_instant():
+    """Review 3 (p16): 12:00+05:00 is 07:00Z, earlier than 09:00Z, whatever the wall times say."""
+    warnings.simplefilter("ignore")
+    e = Engine(versioned(attributes={"name": {"survivorship": ["most_recent"]},
+                                     "phone": {"survivorship": ["most_recent"]},
+                                     "seen": {"survivorship": ["most_recent"],
+                                              "datatype": "timestamp"}}))  # fmt: skip
+    a = {**v("1", "ann@x.org", "Ann", "phone A", when="2026-03-01T12:00:00+05:00"),
+         "seen": "2026-03-01T12:00:00+05:00"}  # fmt: skip
+    b = {**v("1", "ann@x.org", "Ann", "phone B", when="2026-03-01T09:00:00+00:00"),
+         "seen": "2026-03-01T09:00:00+00:00"}  # fmt: skip
+    e.add_records([a])
+    e.add_records([b])
+    assert [r["phone"] for r in e.record_versions("1")] == ["phone A", "phone B"]
+    (g,) = e.golden("current")
+    assert g["phone"] == "phone B" and str(g["seen"]) == "2026-03-01 09:00:00"
+    assert g["seen__text"] == "2026-03-01T09:00:00+00:00"

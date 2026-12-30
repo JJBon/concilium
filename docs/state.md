@@ -251,12 +251,20 @@ attribute; the golden satellites below have one column per attribute, in its own
 A text casts only when it is written plainly in that type, with no rounding and no guessing:
 `-12` for an integer (not `12.0`); for `decimal(p,s)` at most s digits after the point and p - s
 before it (`1.234` is no `decimal(8,2)`); `2026-01-31` for a date (no other order, no 30
-February); a timestamp as DuckDB reads one; true/false, t/f, yes/no, y/n, 1/0 for a boolean. A
+February); a timestamp as below; true/false, t/f, yes/no, y/n, 1/0 for a boolean. A
 text that does not cast keeps its text and has no typed form. Such texts are counted per
 attribute and view (`Engine.cast_failures()`, `stats()["uncast_values"]`) and their records
 listed by id (`Engine.uncast_records(attribute)`), never shown. A decimal is declared with
 `s <= 18` and `p - s <= 20`, so that it fits the values table's column exactly. Datatypes are
 part of the definition's fingerprint (only when one is declared: older stores open unchanged).
+
+**Timestamps**, typed values and `observed_at` alike, are ISO 8601 and kept in UTC: a date
+(`2026-01-31`, its midnight) or a date-time (`2026-01-31T10:00`, a space for the `T`, with
+optional seconds and up to 6 fractional digits), with an optional offset (`Z`, `+05:00`, `+0500`,
+`-08`). A value with an offset is converted to UTC (`2026-01-31T10:00+05:00` is 05:00); **a value
+without an offset is taken as UTC**. Anything else does not parse: `infinity`, `epoch`, `24:00`,
+a leap second, a 7th fractional digit (it would be cut off), a zone name (`10:00 UTC`), a month
+or day of one digit, other orders. Versions are ordered on the UTC instant.
 
 The intake keeps an `observed_at` that does not parse as a timestamp empty, as before (that
 record never wins `most_recent`), but records it: `<type>__intake_issues` (record id, field,

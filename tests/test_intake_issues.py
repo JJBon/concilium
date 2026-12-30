@@ -67,3 +67,22 @@ def test_a_store_made_before_the_list_opens_read_only(tmp_path):
     e.db.con.close()
     ro = Engine(org(), DuckDBBackend(path, read_only=True))
     assert ro.intake_issues() == [] and ro.stats()["records"] == 1
+
+
+def test_observed_at_is_iso_8601_converted_to_utc():
+    """An offset is converted to UTC, no offset is UTC; infinity, epoch, 24:00 and other forms
+    do not parse: counted and listed, as any unparseable time."""
+    warnings.simplefilter("ignore")
+    e = Engine(org())
+    times = {"b1": "2026-03-01T12:00:00+05:00", "b2": "2026-03-01 09:00", "b3": "infinity",
+             "b4": "epoch", "b5": "2026-03-01 24:00:00", "b6": "2026-03-01 10:00 UTC"}  # fmt: skip
+    e.add_records(
+        [
+            {"id": i, "src": "s", "reg": f"R{i}", "name": "x", "updated_at": t}
+            for i, t in times.items()
+        ]
+    )
+    got = {r["record_id"]: r["observed_at"] for r in e.db.query("SELECT * FROM org__records")}
+    assert str(got["b1"]) == "2026-03-01 07:00:00" and str(got["b2"]) == "2026-03-01 09:00:00"
+    assert [i["record_id"] for i in e.intake_issues()] == ["b3", "b4", "b5", "b6"]
+    assert all(got[i] is None for i in ("b3", "b4", "b5", "b6"))

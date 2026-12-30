@@ -77,7 +77,7 @@ def staged_raw(et: EntityType, relation: str) -> str:
     cols = [
         f"{_clean(src + '.' + qi(et.record_id))} AS record_id",
         f"{_clean(src + '.' + qi(et.source))} AS source",
-        f"TRY_CAST({_clean(src + '.' + qi(et.observed_at))} AS TIMESTAMP) AS observed_at",
+        f"{instant(_clean(src + '.' + qi(et.observed_at)))} AS observed_at",
         f"{confirmed} AS confirmed",
         f"{corrects} AS corrects",
         f"CASE WHEN {all_present} THEN {key_raw} END AS key_raw",
@@ -88,6 +88,32 @@ def staged_raw(et: EntityType, relation: str) -> str:
 
 UNPARSED_TIME = "does not parse as a timestamp"
 
+# An ISO 8601 date or date-time: YYYY-MM-DD, then optionally T (or a space) and hh:mm, :ss and
+# up to 6 fractional digits (microseconds: no rounding), then optionally an offset (Z, +05:00,
+# +0500, -08). Hours 00 to 23 (no 24:00), no leap second, nothing else (infinity, epoch, names
+# of zones, a day or month of one digit).
+ISO_INSTANT = (
+    "[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\\.[0-9]"
+    "{1,6})?)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3])(?::?[0-5][0-9])?)?)?"
+)
+
+
+def instant(t: str) -> str:
+    """The UTC TIMESTAMP of a trimmed text ``t`` written as ISO 8601 (``ISO_INSTANT``), NULL for
+    anything else: a value with an offset is converted to UTC, one without is taken as UTC."""
+    base = f"REGEXP_EXTRACT({t}, '^([0-9-]{{10}}(?:[Tt ][0-9:.]+)?)', 1)"
+    off = f"REGEXP_EXTRACT({t}, '[Tt ][0-9:.]+([Zz]|[+-][0-9:]+)$', 1)"
+    hours = f"TRY_CAST(SUBSTRING({off}, 2, 2) AS BIGINT)"
+    mins = f"COALESCE(TRY_CAST(NULLIF(REGEXP_EXTRACT({off}, '^[+-][0-9]{{2}}:?([0-9]{{2}})$', 1), '') AS BIGINT), 0)"
+    shift = (
+        f"CASE WHEN {off} IN ('', 'Z', 'z') THEN 0 WHEN {off} LIKE '-%' THEN -({hours} * 60 + "
+        f"{mins}) ELSE {hours} * 60 + {mins} END"
+    )
+    return (
+        f"CASE WHEN REGEXP_FULL_MATCH({t}, {q(ISO_INSTANT)}) THEN TRY_CAST(REPLACE(REPLACE("
+        f"{base}, 'T', ' '), 't', ' ') AS TIMESTAMP) - TO_MINUTES({shift}) END"
+    )
+
 
 def unparsed_times(et: EntityType, relation: str, now) -> str:
     """The source rows whose observed_at is given but does not parse as a timestamp (staging
@@ -97,7 +123,7 @@ def unparsed_times(et: EntityType, relation: str, now) -> str:
     return (
         f"SELECT {_clean('s.' + qi(et.record_id))} AS record_id, {q(et.observed_at)} AS field, "
         f"{q(UNPARSED_TIME)} AS issue, {stamp} AS first_seen FROM {relation} s WHERE {t} IS NOT "
-        f"NULL AND TRY_CAST({t} AS TIMESTAMP) IS NULL"
+        f"NULL AND {instant(t)} IS NULL"
     )
 
 
@@ -1121,7 +1147,7 @@ def typed(expr: str, datatype: str) -> str:
             f"TRY_CAST({t} AS DATE) END"
         )
     if kind == "timestamp":
-        return f"TRY_CAST({t} AS TIMESTAMP)"
+        return instant(t)
     if kind == "boolean":
         return (
             f"CASE WHEN LOWER({t}) IN ('true', 't', 'yes', 'y', '1') THEN TRUE WHEN LOWER({t}) IN "
