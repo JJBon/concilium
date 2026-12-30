@@ -11,7 +11,7 @@ text casts to one only plainly, never by guessing:
 - **date**: ISO 8601 ``YYYY-MM-DD``, a real day (not ``2026-1-5``, ``2026-02-30``, ``infinity``);
 - **timestamp**: ISO 8601 ``YYYY-MM-DDThh:mm[:ss[.ffffff]]`` (``T`` or a space), hours 00-23,
   with an optional offset ``Z``, ``+hh``, ``+hhmm`` or ``+hh:mm``: a time with an offset is
-  converted to UTC; one without is taken as written. Refused: ``24:00``, seconds 60, more than 6
+  converted to UTC; one without is taken as UTC. Refused: ``24:00``, seconds 60, more than 6
   fractional digits, ``epoch``, ``infinity``, a zone name (``UTC``);
 - **boolean**: ``true``/``false``, ``t``/``f``, ``yes``/``no``, ``y``/``n``, ``1``/``0``, in any
   case.

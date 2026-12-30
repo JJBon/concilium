@@ -40,6 +40,18 @@ Phase 1 of [docs/design/modelling.md](docs/design/modelling.md); user guide in
 - **MQ01-MQ05** as SPARQL (`ontology/queries/mq0*.rq`), tested against the answer key.
 - **The `mdm-model` skill** goes through a multi-file draft one element at a time; the person
   sets `accepted_by`, never the agent.
+- **Fixes from the third review** (each probe a regression test in
+  `tests/test_model_regressions.py`): cross-file profiling compares only candidate pairs of
+  columns, at most 2000, and says what it left out (3 files of 40 columns: 80 s before, about
+  2.7 s now); inclusions are measured on every distinct value, not the sample, and a weak
+  reference keeps an `ask`; columns named like `Member No` are kept under a plain name
+  (`[[sources]] columns`); small whole-number ids are compared; datatypes are only `text`,
+  `integer`, `decimal(p,s)`, `date`, `timestamp`, `boolean`, suggested only when every value casts
+  strictly (`concilium.datatypes`: ISO 8601, offsets to UTC), and refused otherwise by the loader
+  and the shapes; `model check` reads the source files' headers (`--data DIR`); MQ01 pairs each
+  part of a composite key with its own columns; `[model] base` must be an absolute IRI; `--rdf`
+  is written whole or not at all; a file named twice is refused; the questions file is read once,
+  bounded, as opened.
 
 ## 2026-12-30: fixes from the second review, before 0.1.0a1
 

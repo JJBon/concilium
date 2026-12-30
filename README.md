@@ -215,7 +215,8 @@ draft metrics for the questions that ask for a count, sum or average. Every elem
 from the measured evidence; weak evidence becomes an `ask` for the person instead of a choice.
 `concilium model check model.toml` maps the model onto RDF (the `mdl:` vocabulary) and checks it
 with SHACL shapes (every hub has a key, every link joins hubs that exist, every metric measures a
-declared column and answers a question, every element has evidence), in plain words. The person
+declared column and answers a question, every element has evidence), then the columns it names
+against the source files' headers, in plain words. The person
 accepts each element; the `mdm-model` skill goes through them one at a time. The worked example
 is a made-up library in `examples/library/`. See
 [docs/modelling.md](https://github.com/JJBon/concilium/blob/main/docs/modelling.md); generating a
