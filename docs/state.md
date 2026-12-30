@@ -153,6 +153,43 @@ asked: the record says what it corrects.
   arrives (batch and incremental runs agree in any order). It is listed by
   `Engine.dangling_corrections()` and announced with a `DanglingCorrectionWarning`.
 
+## New versions of a record
+
+Records are immutable by default: a record id that is stored already is refused, and a source
+that changes a record is taken with a full `load_batch`. With
+
+```toml
+[intake]
+versions = true
+```
+
+a record with a stored record id is a **version** of that record. Every version is kept in
+`<type>__record_versions` (the staged record, and when it was received); the record, the one
+that is matched, clustered and claims values, is its latest version by `observed_at`.
+
+- A version **later** than the record's latest replaces it: the record's entity and every entity
+  its old or new values touch are recomputed, as for a new record. A version that changes the
+  key may move the record to another entity (a split, with the rules of stable ids above).
+- A version **earlier** than the latest (it arrived late) is kept and changes nothing else.
+- A version **equal** to a stored one (every field) is a replay: taken once, changing nothing.
+- Two versions of one record with the **same `observed_at`** that differ, or a record with
+  several versions one of which has **no `observed_at`** (or one that does not parse), cannot be
+  ordered: the operation is refused and rolled back, naming the record id.
+- `load_batch` takes a table with several rows per record id in the same way (the latest is the
+  record), and replaces every stored version.
+- **Decisions** behave as when a reload changes a value: a decision holds while the claims it
+  was made on stand (record and value); a new version that changes a value the person decided
+  on reopens the question, with the earlier decision beside it; a decision whose value no record
+  still claims lapses.
+- A block's size counts every record that ever had the block's value in any version, so that a
+  block never shrinks and batch and incremental runs agree on which blocks are too big.
+- `reload` rebuilds from every version; `Engine.record_versions(record_id)` lists them.
+- `concilium ingest` passes a repeated or stored record id to the engine as a version.
+- The setting is part of the definition's fingerprint (only when true). It is refused with a
+  probabilistic matcher for now: a new version would need its pairs scored again.
+- The randomised differential test runs with versions arriving in any order, with the guards,
+  corrections and references on.
+
 ## Several entity types, and references between them
 
 A store holds any number of entity types, each with its own `Engine` over the same database

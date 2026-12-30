@@ -16,7 +16,8 @@ example ``kcat -C -b BROKER -t TOPIC -e | concilium ingest ...`` (see docs/inges
 **Bad lines.** A line that is not a JSON object of plain values (text, numbers, true, false,
 null), that has no record id or no source, whose record id appeared earlier in the stream or is
 stored already (records are immutable), is reported on standard error with its line number and
-the reason, never its content. With ``on_error="stop"`` (the default) the records before it are
+the reason, never its content. With ``[intake] versions = true`` a repeated or stored record id
+is a new version of that record instead (see docs/state.md). With ``on_error="stop"`` (the default) the records before it are
 added and nothing from that line on: the report says where to resume. With ``"skip"`` the line
 is counted and left out, and the rest goes on. Blank lines are ignored, and a UTF-8
 byte-order mark on the first line. Record ids are compared as the engine stores them (trimmed).
@@ -322,14 +323,16 @@ def _add(et, db, batch, c: Counts, on_error, busy, clock, say, warn) -> None:
             return {r["record_id"] for r in rows}
 
         ids = e.clean_ids([r[rid] for _, r in batch])  # as the engine stores them
-        exists = stored(sorted(set(ids)))
+        # [intake] versions: a stored or repeated record id is a version of that record (the
+        # engine orders them by observed_at, and refuses the batch if it cannot)
+        exists = set() if et.versions else stored(sorted(set(ids)))
         keep, stop_at = [], None
         for (n, r), i in zip(batch, ids, strict=True):
             problem = None
             if i in exists:
                 problem = "this record id is stored already (records are immutable: send a "
                 problem += "correction record instead)"
-            elif i in c.seen:
+            elif i in c.seen and not et.versions:
                 problem = "this record id appeared earlier in the input"
             if problem:
                 c.bad += 1

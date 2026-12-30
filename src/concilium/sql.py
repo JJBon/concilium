@@ -204,12 +204,13 @@ def oversized_blocks(et: EntityType, records: str, new: str, known: str, now: st
     parts = []
     for bid, (cols, rules) in blocks(et).items():
         blk = _block("x", cols)
-        parts.append(
-            f"SELECT {q(bid)} AS block_id, blk AS block, COUNT(*) AS size, "
-            f"{q(', '.join(rules))} AS rules, {now} AS first_seen FROM (SELECT {blk} AS blk "
-            f"FROM {records} x) b WHERE blk IS NOT NULL AND blk IN (SELECT {_block('n', cols)} "
-            f"FROM {new} n) AND blk NOT IN (SELECT block FROM {known} WHERE block_id = "
-            f"{q(bid)}) GROUP BY blk HAVING COUNT(*) > {int(et.max_block_size)}"
+        parts.append(  # distinct records: the versions of one record count once
+            f"SELECT {q(bid)} AS block_id, blk AS block, COUNT(DISTINCT record_id) AS size, "
+            f"{q(', '.join(rules))} AS rules, {now} AS first_seen FROM (SELECT x.record_id, "
+            f"{blk} AS blk FROM {records} x) b WHERE blk IS NOT NULL AND blk IN (SELECT "
+            f"{_block('n', cols)} FROM {new} n) AND blk NOT IN (SELECT block FROM {known} WHERE "
+            f"block_id = {q(bid)}) GROUP BY blk HAVING COUNT(DISTINCT record_id) > "
+            f"{int(et.max_block_size)}"
         )
     if not parts:
         v = "CAST(NULL AS VARCHAR)"
@@ -218,6 +219,16 @@ def oversized_blocks(et: EntityType, records: str, new: str, known: str, now: st
             "CAST(NULL AS TIMESTAMP) AS first_seen WHERE FALSE"
         )
     return " UNION ALL ".join(parts)
+
+
+def in_blocks(et: EntityType, records: str, oversized: str) -> str:
+    """The records whose values put them in one of the blocks listed in ``oversized``."""
+    parts = [
+        f"SELECT x.record_id FROM {records} x WHERE {_block('x', cols)} IN (SELECT block FROM "
+        f"{oversized} WHERE block_id = {q(bid)})"
+        for bid, (cols, _) in blocks(et).items()
+    ]
+    return " UNION ".join(parts) or "SELECT CAST(NULL AS VARCHAR) AS record_id WHERE FALSE"
 
 
 def _rule_join(

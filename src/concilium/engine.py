@@ -58,6 +58,7 @@ class Tables:
     definition: str  # the fingerprint of the definition the store was built with
     intake_issues: str  # records whose observed_at did not parse, by record id
     references: str  # a view: each reference field resolved to the referenced entity id
+    record_versions: str  # every version of every record ([intake] versions = true only)
 
     @classmethod
     def of(cls, et: EntityType) -> Tables:
@@ -270,6 +271,13 @@ class Engine:
                     self.db.create_table(name, select, temp=True)
                 else:
                     self._table(name, select)
+        if self.et.versions and not self.db.has_table(self.t.record_versions):
+            cols = ", ".join(quote_ident(c) for c in self.db.columns(self.t.records))
+            select = f"SELECT {cols}, {ts} AS received_at FROM {self.t.records} {empty}"
+            if read_only:
+                self.db.create_table(self.t.record_versions, select, temp=True)
+            else:
+                self._table(self.t.record_versions, select)
         self._ensure_golden(read_only)
         if not read_only:  # a store made before the typed columns
             have = set(self.db.columns(self.t.values))
@@ -479,13 +487,19 @@ class Engine:
                 "definition reads"
             )
         self._stage(relation)
-        self._check_new("tmp_new", check_existing=False)
+        if self.et.versions:
+            self._take_versions(now, batch=True)  # tmp_new: the latest version of each record
+        else:
+            self._check_new("tmp_new", check_existing=False)
         self._table(self.t.records, "SELECT * FROM tmp_new")
         self.db.delete_where(self.t.intake_issues, "TRUE")
         self._note_intake(relation, now)
         self._evidence(pairs, new=None)
         self.db.delete_where(self.t.oversized_blocks, "TRUE")
-        self._note_oversized(self.t.records, now)
+        if self.et.versions:  # a block counts every record that ever had its value
+            self._note_oversized(self.t.record_versions, now, self.t.record_versions)
+        else:
+            self._note_oversized(self.t.records, now)
         self._note_dangling("tmp_new")
         self._table("tmp_scope_ids", f"SELECT record_id FROM {self.t.records}")
         self._recompute(now, full=True)
@@ -493,12 +507,15 @@ class Engine:
             self._store_definition()  # every entity is rebuilt with this definition now
         return self.stats()
 
-    def _note_oversized(self, new: str, now: datetime) -> None:
-        """Record the blocks the new records made too big to compare, and warn about them."""
+    def _note_oversized(self, new: str, now: datetime, records: str | None = None) -> None:
+        """Record the blocks the new records made too big to compare, and warn about them.
+        ``records``: what a block's records are counted over (the records; every version)."""
         now_sql = f"CAST({quote_literal(now.isoformat(sep=' '))} AS TIMESTAMP)"
         self._table(
             "tmp_oversized",
-            sql.oversized_blocks(self.et, self.t.records, new, self.t.oversized_blocks, now_sql),
+            sql.oversized_blocks(
+                self.et, records or self.t.records, new, self.t.oversized_blocks, now_sql
+            ),
         )
         found = self.db.query("SELECT block_id, block, size, rules FROM tmp_oversized")
         if not found:
@@ -521,7 +538,9 @@ class Engine:
         (it is kept empty), and warn about them, by record id only."""
         self.db.insert_select(
             self.t.intake_issues,
-            sql.unparsed_times(self.et, relation, now),
+            f"SELECT DISTINCT * FROM ({sql.unparsed_times(self.et, relation, now)}) u WHERE NOT "
+            f"EXISTS (SELECT 1 FROM {self.t.intake_issues} i WHERE i.record_id = u.record_id "
+            "AND i.field = u.field)",
             columns=["record_id", "field", "issue", "first_seen"],
         )
         n = self.db.query(
@@ -607,13 +626,18 @@ class Engine:
         self._table("tmp_input", f"SELECT * FROM {self._empty_input()} t WHERE FALSE")
         self.db.insert_rows("tmp_input", cols, rows)
         self._stage("tmp_input")
-        self._check_new("tmp_new", check_existing=True)
+        if self.et.versions:  # tmp_new: the new versions that are now their record's latest
+            self._take_versions(now, batch=False)
+        else:
+            self._check_new("tmp_new", check_existing=True)
         self._note_intake("tmp_input", now)
         self._evidence(pairs, new="tmp_new")
         self._table(
             "tmp_touch", sql.touching_records(self.et, "tmp_new", self.t.records)
         )  # before inserting, so the new records only touch existing ones and themselves
         layout = sql.record_columns(self.et)
+        if self.et.versions:  # a record's earlier version gives way to its latest
+            self.db.delete_where(self.t.records, "record_id IN (SELECT record_id FROM tmp_new)")
         self.db.insert_select(
             self.t.records,
             f"SELECT {', '.join(quote_ident(c) for c in layout)} FROM tmp_new",
@@ -621,7 +645,18 @@ class Engine:
         )  # by name: a store whose columns are in another order still gets each value right
         # a block that grows too big now: its old records (at most max_block_size, all touched
         # above) are recomputed without its pairs, as a batch run would have it
-        self._note_oversized("tmp_new", now)
+        if self.et.versions:
+            self._note_oversized("tmp_versions_new", now, self.t.record_versions)
+        else:
+            self._note_oversized("tmp_new", now)
+        if self.et.versions and self.db.query("SELECT 1 AS x FROM tmp_oversized LIMIT 1"):
+            # an earlier version arriving late may make a block too big: its records now
+            # come into scope, as the new records' would
+            self.db.insert_select(
+                "tmp_touch",
+                f"SELECT record_id FROM ({sql.in_blocks(self.et, self.t.records, 'tmp_oversized')}) "
+                "x WHERE record_id NOT IN (SELECT record_id FROM tmp_touch)",
+            )
         if self.db.query("SELECT 1 AS x FROM tmp_oversized LIMIT 1"):
             # the records that lost a block's pairs are linked anew, as new records are: the
             # records their other rules link them to come into scope (a keyless record kept
@@ -766,7 +801,10 @@ class Engine:
         if et.corrects:
             cols.append(f"corrects AS {qi(et.corrects)}")
         cols += [qi(c) for c in et.compared_fields()]
-        self._table("tmp_reload", f"SELECT {', '.join(cols)} FROM {self.t.records}")
+        src = self.t.records
+        if et.versions and self.db.query(f"SELECT 1 AS x FROM {self.t.record_versions} LIMIT 1"):
+            src = self.t.record_versions  # every version, so that none is lost
+        self._table("tmp_reload", f"SELECT {', '.join(cols)} FROM {src}")
         return self.load_batch("tmp_reload", pairs=pairs, now=now)
 
     def _read_pairs(self, pairs: Any, new: str | None) -> list[tuple[str, str, float, str | None]]:
@@ -862,6 +900,83 @@ class Engine:
                 e = "; ".join(bf_text(c[3:], r[c]) for c in bfs)
             out.append((r["a"], r["b"], float(r["p"]), e))
         return out
+
+    def _take_versions(self, now: datetime, *, batch: bool) -> None:
+        """``[intake] versions``: keep the staged rows in tmp_new as versions of their records,
+        and leave in tmp_new the versions that are now their record's latest (by observed_at).
+
+        A row equal to a stored version (or to another row) is a replay, taken once. Two
+        versions of one record with the same observed_at, or a record with several versions one
+        of which has no observed_at, cannot be ordered: refused. A version older than the
+        record's latest is kept as a version and changes nothing else (batch and incremental
+        runs agree whatever the order of arrival)."""
+        db, v = self.db, self.t.record_versions
+        cols = sql.record_columns(self.et)
+        qcols = ", ".join(quote_ident(c) for c in cols)
+        same = " AND ".join(
+            f"a.{quote_ident(c)} IS NOT DISTINCT FROM b.{quote_ident(c)}" for c in cols
+        )
+        bad = db.query(
+            "SELECT COUNT(*) AS n FROM tmp_new WHERE record_id IS NULL OR source IS NULL"
+        )
+        if bad[0]["n"]:
+            raise ValueError(f"{bad[0]['n']} record(s) have no record id or no source")
+        self._table("tmp_vin", f"SELECT DISTINCT {qcols} FROM tmp_new")
+        if not batch:  # replays of stored versions are taken once
+            self._table(
+                "tmp_vin",
+                f"SELECT * FROM tmp_vin a WHERE NOT EXISTS (SELECT 1 FROM {v} b WHERE {same})",
+            )
+        others = (
+            ""
+            if batch
+            else f" UNION ALL SELECT record_id, observed_at FROM {v} WHERE record_id IN (SELECT record_id FROM tmp_vin)"
+        )
+        every = f"(SELECT record_id, observed_at FROM tmp_vin{others}) x"
+        dup = db.query(
+            f"SELECT record_id FROM {every} GROUP BY record_id, observed_at HAVING COUNT(*) > 1 "
+            "ORDER BY record_id LIMIT 1"
+        )
+        if dup:
+            raise ValueError(
+                f"record {dup[0]['record_id']!r}: two versions with the same observed_at differ; "
+                "a version needs a later observed_at"
+            )
+        untimed = db.query(
+            f"SELECT record_id FROM {every} GROUP BY record_id HAVING COUNT(*) > 1 AND "
+            "COUNT(observed_at) < COUNT(*) ORDER BY record_id LIMIT 1"
+        )
+        if untimed:
+            raise ValueError(
+                f"record {untimed[0]['record_id']!r} has several versions and one has no "
+                "observed_at (or one that does not parse): its versions cannot be ordered"
+            )
+        if batch:
+            db.delete_where(v, "TRUE")
+        stamp = f"CAST({quote_literal(now.isoformat(sep=' '))} AS TIMESTAMP)"
+        db.insert_select(v, f"SELECT {qcols}, {stamp} FROM tmp_vin", columns=[*cols, "received_at"])
+        self._table("tmp_versions_new", "SELECT * FROM tmp_vin")
+        latest = (
+            f"SELECT {qcols} FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY record_id ORDER BY "
+            f"observed_at DESC NULLS LAST) AS rn FROM {v} WHERE record_id IN (SELECT record_id "
+            "FROM tmp_vin)) x WHERE rn = 1"
+        )
+        self._table(
+            "tmp_new",
+            f"SELECT * FROM ({latest}) a WHERE EXISTS (SELECT 1 FROM tmp_vin b WHERE "
+            "b.record_id = a.record_id AND b.observed_at IS NOT DISTINCT FROM a.observed_at)",
+        )
+
+    def record_versions(self, record_id: str | None = None) -> list[dict[str, Any]]:
+        """``[intake] versions``: every version kept (of one record), oldest first, with when
+        it was received; the latest by observed_at is the record."""
+        if not self.et.versions:
+            return []
+        where = f"WHERE record_id = {quote_literal(record_id)}" if record_id is not None else ""
+        return self.db.query(
+            f"SELECT * FROM {self.t.record_versions} {where} ORDER BY record_id, observed_at "
+            "NULLS FIRST"
+        )
 
     def _check_new(self, table: str, *, check_existing: bool) -> None:
         bad = self.db.query(
@@ -2057,6 +2172,13 @@ class Engine:
             out[table] = [tuple(r.values()) for r in rows]
         if self.et.references:
             out[self.t.references] = [tuple(r.values()) for r in self.references()]
+        if self.et.versions:
+            out[self.t.record_versions] = [
+                tuple(r.values())
+                for r in self.db.query(
+                    f"SELECT record_id, observed_at FROM {self.t.record_versions}"
+                )
+            ]
         for table in self.golden_tables.values():  # the current rows, without their times
             out[table] = [
                 tuple(tuple(x) if isinstance(x, list) else x for x in r.values())
@@ -2173,6 +2295,8 @@ def definition_sections(et: EntityType, norm_keys: Mapping[str, str]) -> dict[st
     # sections that only a definition using them has, so that a store made before them opens
     if et.typed_attributes:
         out["datatypes"] = {a.name: a.datatype for a in et.typed_attributes}
+    if et.versions:
+        out["intake"] = {"versions": True}
     if et.references:  # what <type>__references is made from (also by the referenced type)
         out["references"] = {
             r.field: {

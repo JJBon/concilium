@@ -339,6 +339,9 @@ class EntityType:
     vocab_files: tuple[tuple[str, str], ...] = ()  # extra vocabulary name -> file path
     views: tuple[View, ...] = (View("current"), View("confirmed_only", only_confirmed=True))
     references: tuple[Reference, ...] = ()
+    # [intake] versions: a record with a stored record id and a later observed_at is a new
+    # version of it (kept in <type>__record_versions; the latest is the record), not refused
+    versions: bool = False
     extra: dict = field(default_factory=dict, compare=False)
     definition_path: str | None = field(default=None, compare=False)  # the TOML file, if any
 
@@ -554,6 +557,7 @@ class EntityType:
             vocab_files=vocab_files,
             views=views,
             references=_references(d.get("references", {})),
+            versions=_intake(d.get("intake", {})),
         )
         if any(c.startswith(NORM_PREFIX) for c in et.input_columns()):
             raise ConfigError(f"field names may not start with {NORM_PREFIX!r}")
@@ -583,6 +587,11 @@ class EntityType:
                 raise ConfigError(f"probabilistic: unknown normaliser {n!r}")
             if f not in et.model_fields:
                 raise ConfigError(f"probabilistic.normalise: the model does not read {f!r}")
+        if et.versions and et.probabilistic:
+            raise ConfigError(
+                "intake.versions with a probabilistic matcher is not supported yet: a new "
+                "version would need the matcher's pairs of the record scored again"
+            )
         if lookalike and not lookalike.rules and not (lookalike.models and et.probabilistic):
             raise ConfigError("lookalike_guard: no match rule to hold, and no model")
         if et.probabilistic:
@@ -604,6 +613,15 @@ def _entity_name(name) -> str:
             "entity name: no double underscore, not starting with tmp_, at most 40 characters"
         )
     return name
+
+
+def _intake(spec) -> bool:
+    if not isinstance(spec, dict) or set(spec) - {"versions"}:
+        raise ConfigError("intake: a table with one setting, versions")
+    v = spec.get("versions", False)
+    if not isinstance(v, bool):
+        raise ConfigError("intake.versions is true or false")
+    return v
 
 
 def _references(spec) -> tuple[Reference, ...]:
