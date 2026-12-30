@@ -983,6 +983,10 @@ def test_model_suggest_drafts_a_model_and_writes_nothing(tmp_path):
         ({"paths": ["data/library/members.csv", "{outside}/x.csv"]}, "not in a directory"),
         ({"paths": ["data/library/members.csv"], "questions": "data/entity.toml"}, "only .md"),
         ({"paths": ["data/library/members.csv"] * 2}, "named twice"),
+        # review 3, m6: the same file by two spellings
+        ({"paths": ["data/library/members.csv", "data/./library/members.csv"]}, "named twice"),
+        # review 3, m7: the size is checked on the file as read
+        ({"paths": ["data/library/members.csv"], "questions": "data/library/big.md"}, "64 kB"),
         ({"paths": ["data/library/members.csv"], "person": "Mallory"}, "Refused"),
     ],
 )
@@ -992,6 +996,7 @@ def test_model_suggest_reads_only_allowed_files(tmp_path, args, message):
     outside = tmp_path / "outside"
     outside.mkdir()
     shutil.copy(LIBRARY / "members.csv", outside / "x.csv")
+    (tmp_path / "data" / "library" / "big.md").write_text("Q1: x\n" + "y" * 70_000)
     args = {
         k: ([p.format(outside=outside) for p in v] if isinstance(v, list) else v)
         for k, v in args.items()

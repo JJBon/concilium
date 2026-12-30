@@ -649,9 +649,8 @@ def build_server(settings: Settings) -> MCPServer:
         files = [state.allowed_file(p) for p in paths]
         qfile = None
         if questions:
+            # size, kind and suffix are checked again on the file as opened, when it is read
             qfile = state.allowed_file(questions, QUESTION_SUFFIXES)
-            if qfile.stat().st_size > MAX_QUESTIONS_BYTES:
-                raise ToolError(f"{questions!r} is larger than {MAX_QUESTIONS_BYTES // 1024} kB")
         try:
             out = suggest_model(
                 files,
@@ -660,6 +659,8 @@ def build_server(settings: Settings) -> MCPServer:
                 sample=sample,
                 within=state.settings.allow_dirs,
                 max_rows=state.settings.max_file_rows,
+                questions_max_bytes=MAX_QUESTIONS_BYTES,
+                questions_suffixes=QUESTION_SUFFIXES,
             )
         except (ValueError, OSError, ConfigError) as e:
             raise _error(e) from None
