@@ -75,6 +75,17 @@ def main(argv: list[str] | None = None) -> int:
     rl.add_argument("entity_type", help="entity type definition (TOML)")
     rl.add_argument("--db", required=True, help="the DuckDB file that keeps the state")
     rl.add_argument("--pairs", help="a matcher whose pairs are passed in: pairs of every record")
+    ex = sub.add_parser(
+        "export",
+        help="write the store's outputs (golden satellites, references, the id registry) to a "
+        "separate DuckDB file or Parquet files, for a warehouse such as dbt to read",
+    )
+    ex.add_argument("--db", required=True, help="the DuckDB file that keeps the state")
+    ex.add_argument(
+        "--out", required=True, help="a .duckdb file (replaced whole), or a directory for Parquet"
+    )
+    ex.add_argument("--type", action="append", dest="types", help="only this entity type")
+    ex.add_argument("--format", choices=["duckdb", "parquet"], help="default: from --out")
     dc = sub.add_parser(
         "decide",
         help="a person answers one steward question (or revises a decision) in the terminal; "
@@ -213,6 +224,20 @@ def main(argv: list[str] | None = None) -> int:
         return _ingest(args)
 
     from .backend import DuckDBBackend
+
+    if args.cmd == "export":
+        from .export import export
+
+        db = DuckDBBackend(args.db, read_only=True)
+        try:
+            counts = export(db, args.out, types=args.types, format=args.format)
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        finally:
+            db.con.close()
+        print(json.dumps(counts))
+        return 0
 
     if args.cmd == "splink-train":
         import tomllib

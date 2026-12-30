@@ -1158,3 +1158,57 @@ def conflict_claims(surv: str, grp: str) -> str:
         f"{surv} s JOIN {grp} g ON g.view = s.view AND g.entity_id = s.entity_id "
         "AND g.attribute = s.attribute WHERE g.conflict_id IS NOT NULL"
     )
+
+
+# ------------------------------------------------------------------ golden satellites
+#
+# <type>__golden_<view>: one row per stable entity id per change of the view, the documented
+# output that a warehouse (dbt) reads. A row holds every attribute's value in its datatype, its
+# text (for a typed attribute), its status, the rule or the person's decision behind it, and
+# the records behind it (lineage). A row is valid from the operation that made it until the one
+# that changed any of these (valid_to NULL while current); a merged-away or retired entity's
+# last row ends. The times are the engine's (when the view changed), not the sources'.
+
+GOLDEN_TIMES = ("valid_from", "valid_to")
+
+
+def golden_layout(et: EntityType) -> list[tuple[str, str]]:
+    """The columns of a golden satellite and their SQL types, in order."""
+    cols = [("entity_id", "VARCHAR"), ("valid_from", "TIMESTAMP"), ("valid_to", "TIMESTAMP")]
+    for a in et.attributes:
+        cols.append((a.name, sql_type(a.datatype)))
+        if a.datatype != "text":
+            cols.append((f"{a.name}__text", "VARCHAR"))
+        cols += [
+            (f"{a.name}__status", "VARCHAR"),
+            (f"{a.name}__rule", "VARCHAR"),
+            (f"{a.name}__decision_id", "VARCHAR"),
+            (f"{a.name}__records", "VARCHAR[]"),
+        ]
+    return cols
+
+
+def golden_rows(et: EntityType, view: str, values: str, lineage: str, ents: str) -> str:
+    """One row per entity in ``ents``: the view's values, typed, with what is behind each (no
+    valid_from and valid_to)."""
+    lin = (
+        "(SELECT entity_id, attribute, LIST(record_id ORDER BY record_id) AS recs FROM "
+        f"{lineage} WHERE view = {q(view)} GROUP BY entity_id, attribute)"
+    )
+    cols = ["e.entity_id"]
+    for a in et.attributes:
+        w = f"v.attribute = {q(a.name)}"
+        cols.append(
+            f"MAX(CASE WHEN {w} THEN CAST({typed('v.value', a.datatype)} AS "
+            f"{sql_type(a.datatype)}) END) AS {qi(a.name)}"
+        )
+        if a.datatype != "text":
+            cols.append(f"MAX(CASE WHEN {w} THEN v.value END) AS {qi(a.name + '__text')}")
+        for what, expr in (("status", "v.status"), ("rule", "v.rule"),
+                           ("decision_id", "v.decision_id"), ("records", "l.recs")):  # fmt: skip
+            cols.append(f"MAX(CASE WHEN {w} THEN {expr} END) AS {qi(a.name + '__' + what)}")
+    return (
+        f"SELECT {', '.join(cols)} FROM (SELECT DISTINCT entity_id FROM {ents}) e LEFT JOIN "
+        f"{values} v ON v.entity_id = e.entity_id AND v.view = {q(view)} LEFT JOIN {lin} l ON "
+        "l.entity_id = v.entity_id AND l.attribute = v.attribute GROUP BY e.entity_id"
+    )

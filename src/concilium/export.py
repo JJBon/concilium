@@ -1,0 +1,147 @@
+"""Export the engine's outputs for a warehouse: a separate DuckDB file, or Parquet files.
+
+dbt (with dbt-duckdb) reads the golden satellites, the references and the id registry as
+sources. It reads them from an export, not from the engine's own file, because DuckDB lets one
+process open a database file for writing and then no other process may open it at all, not
+even to read: dbt would fail while an engine process (``concilium mcp``, ``concilium ingest``)
+holds the store, and a dbt run would stop the engine. The export is taken under the store's
+writer lock, in one transaction, so it is one consistent state; it holds only the documented
+outputs (no claims, questions or decisions' texts), and the warehouse owns the file it reads.
+
+The engine's own connection cannot write files (its external access is off, see
+``concilium.backend``). The rows are read through it and written by a separate, short-lived
+connection that runs only the statements below, on the path given.
+
+Tables, per entity type ``T`` in the store (each only if the store has it):
+
+- ``T__golden_<view>``: every row (history), as in the store (see ``sql.golden_layout``);
+- ``T__references``: the references as resolved at the export (a table, not a view);
+- ``T__entities`` (record_id, entity_id), ``T__aliases`` (alias_id, entity_id, since) and
+  ``T__entity_ids`` (the registry: entity_id, seq, first_record, origin, parent, created_at);
+- ``T__record_versions``, for a type that keeps versions of its records;
+
+and ``concilium_export``: one row per table (table_name, entity_type, rows, exported_at).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from .backend import DuckDBBackend, quote_ident, quote_literal
+
+_PLAIN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+REGISTRY = ("entities", "aliases", "entity_ids", "record_versions")
+MANIFEST = "concilium_export"
+_CHUNK = 50_000
+
+
+def tables_to_export(db: DuckDBBackend, types: Sequence[str] | None = None) -> list[tuple]:
+    """(entity type, table) for every output table of the store, in a stable order."""
+    rows = db.query(
+        "SELECT DISTINCT table_name FROM information_schema.tables WHERE table_schema = 'main' "
+        "ORDER BY table_name"
+    )
+    names = {r["table_name"] for r in rows}
+    found = sorted(n[: -len("__definition")] for n in names if n.endswith("__definition"))
+    if types is not None:
+        unknown = sorted(set(types) - set(found))
+        if unknown:
+            raise ValueError(f"the store has no entity type {', '.join(unknown)}")
+        found = [t for t in found if t in types]
+    out = []
+    for t in found:
+        out += [(t, n) for n in sorted(names) if n.startswith(f"{t}__golden_")]
+        out += [(t, f"{t}__{x}") for x in ("references", *REGISTRY) if f"{t}__{x}" in names]
+    return out
+
+
+def export(
+    db: DuckDBBackend,
+    out: str | Path,
+    *,
+    types: Sequence[str] | None = None,
+    format: str | None = None,
+    now: datetime | None = None,
+) -> dict[str, int]:
+    """Write the store's outputs to ``out``: a DuckDB file (``.duckdb``, ``.db``; replaced
+    whole, atomically) or a directory of Parquet files (``format="parquet"``, or a path with
+    no suffix; one ``<table>.parquet`` each, each replaced atomically). Returns the rows per
+    table."""
+    import duckdb
+
+    out = Path(out)
+    fmt = format or ("duckdb" if out.suffix.lower() in (".duckdb", ".db") else "parquet")
+    if fmt not in ("duckdb", "parquet"):
+        raise ValueError('format is "duckdb" or "parquet"')
+    if db.path and out.resolve() == Path(db.path).resolve():
+        raise ValueError("the export is a separate file, not the store itself")
+    stamp = (now or datetime.now(UTC).replace(tzinfo=None)).replace(microsecond=0)
+    if fmt == "duckdb":
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_name(f".{out.name}.part")
+        tmp.unlink(missing_ok=True)
+        target = duckdb.connect(str(tmp))
+    else:
+        out.mkdir(parents=True, exist_ok=True)
+        target = duckdb.connect(":memory:")
+    counts: dict[str, int] = {}
+    try:
+        target.execute(
+            f"CREATE TABLE {MANIFEST} (table_name VARCHAR, entity_type VARCHAR, rows BIGINT, "
+            "exported_at TIMESTAMP)"
+        )
+        with db.writer(), db.transaction():  # one consistent state of the store
+            for etype, table in tables_to_export(db, types):
+                counts[table] = _copy(db, table, target)
+                target.execute(
+                    f"INSERT INTO {MANIFEST} VALUES (?, ?, ?, ?)",
+                    [table, etype, counts[table], stamp],
+                )
+        if fmt == "duckdb":
+            target.execute("CHECKPOINT")
+            target.close()
+            os.replace(tmp, out)
+        else:
+            for table in [*counts, MANIFEST]:
+                dest = out / f"{table}.parquet"
+                part = out / f".{table}.parquet.part"
+                target.execute(
+                    f"COPY {quote_ident(table)} TO {quote_literal(str(part))} (FORMAT PARQUET)"
+                )
+                os.replace(part, dest)
+            target.close()
+    except BaseException:
+        target.close()
+        if fmt == "duckdb":
+            tmp.unlink(missing_ok=True)
+        raise
+    return counts
+
+
+def _copy(db: DuckDBBackend, table: str, target: Any) -> int:
+    """One table (or view) of the store into the target, with its column types."""
+    if not _PLAIN.match(table):
+        raise ValueError(f"not a plain table name: {table!r}")
+    described = db.con.execute(f"DESCRIBE SELECT * FROM {table}").fetchall()
+    cols = [(r[0], r[1]) for r in described]
+    target.execute(
+        f"CREATE OR REPLACE TABLE {quote_ident(table)} ("
+        + ", ".join(f"{quote_ident(c)} {t}" for c, t in cols)
+        + ")"
+    )
+    cur = db.con.execute(f"SELECT * FROM {table}")
+    n = 0
+    names = ", ".join(quote_ident(c) for c, _ in cols)
+    unnest = ", ".join(f"UNNEST(${i + 1})" for i in range(len(cols)))
+    while rows := cur.fetchmany(_CHUNK):
+        target.execute(
+            f"INSERT INTO {quote_ident(table)} ({names}) SELECT {unnest}",
+            [list(c) for c in zip(*rows, strict=True)],
+        )
+        n += len(rows)
+    return n

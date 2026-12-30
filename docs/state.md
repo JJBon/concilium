@@ -202,6 +202,77 @@ follows its alias to the id that kept its records. `Engine.references()` gives t
   file; when it is stored again (a new store, a rebuild), every view that refers to it is made
   again.
 
+## Typed values
+
+An attribute may declare a datatype (`datatype = "integer"`, `"decimal(8,2)"`, `"date"`,
+`"timestamp"`, `"boolean"`; `"text"` by default). The text claim is unchanged: it is what is
+matched, chosen, shown, traced and decided on. The view values (`<type>__values`) carry the
+typed form next to it, in one column per kind (`value_integer`, `value_decimal` as
+DECIMAL(38, 18), `value_date`, `value_timestamp`, `value_boolean`), so that one table holds every
+attribute; the golden satellites below have one column per attribute, in its own type.
+
+A text casts only when it is written plainly in that type, with no rounding and no guessing:
+`-12` for an integer (not `12.0`); for `decimal(p,s)` at most s digits after the point and p - s
+before it (`1.234` is no `decimal(8,2)`); `2026-01-31` for a date (no other order, no 30
+February); a timestamp as DuckDB reads one; true/false, t/f, yes/no, y/n, 1/0 for a boolean. A
+text that does not cast keeps its text and has no typed form. Such texts are counted per
+attribute and view (`Engine.cast_failures()`, `stats()["uncast_values"]`) and their records
+listed by id (`Engine.uncast_records(attribute)`), never shown. A decimal is declared with
+`s <= 18` and `p - s <= 20`, so that it fits the values table's column exactly. Datatypes are
+part of the definition's fingerprint (only when one is declared: older stores open unchanged).
+
+The intake keeps an `observed_at` that does not parse as a timestamp empty, as before (that
+record never wins `most_recent`), but records it: `<type>__intake_issues` (record id, field,
+issue), `Engine.intake_issues()`, `stats()["unparsed_observed_at"]` and an `IntakeWarning`, by
+record id only.
+
+## Golden satellites
+
+`<type>__golden_<view>` is the documented output of each view, and the table a warehouse reads
+(dbt declares it as a source in phase 3). It has **one row per stable entity id per change**:
+
+| Column | |
+|---|---|
+| `entity_id` | the stable id |
+| `valid_from`, `valid_to` | the engine's time of the operation that made the row, and of the one that ended it (NULL while current) |
+| `<attribute>` | the view's value, in the attribute's datatype (text for text; NULL when it is in conflict, or its text does not cast) |
+| `<attribute>__text` | the text, for an attribute with a datatype |
+| `<attribute>__status` | `settled`, `decided` or `conflict` (NULL: no record gives a value) |
+| `<attribute>__rule` | the survivorship rule that chose it (`agreement` when the sources agree) |
+| `<attribute>__decision_id` | the person's decision that chose it, a pointer into `<type>__decisions` |
+| `<attribute>__records` | the records behind it (its lineage then), sorted |
+
+A row ends, and the entity's next row starts, at the operation that changed anything in it: a
+value, its status, the rule or decision behind it, or the records behind it (MQ07 asks which
+value held on a date and from which records). An operation that changes nothing for an entity
+(a reload of the same records, a record of another entity) adds no row for it. When entities
+merge, the absorbed id's last row ends and the surviving id's next row starts at that operation
+(`<type>__aliases` maps the old id); after a split the id that keeps the larger part starts a
+new row (its records changed) and each new id its first; an entity a batch load no longer holds
+ends.
+
+- The times are **transaction time** (when the engine's view changed), not the sources'
+  `observed_at`.
+- `Engine.golden(view)` gives the current rows; `as_of=` the rows valid at a time;
+  `history=True` every row. The current row of an old id finds the entity that absorbed it.
+- A store made before the satellites gets one row per entity, valid from when it is opened. A
+  definition rebuilt with other attributes, datatypes or views keeps the history in the columns
+  both layouts have (a type changed by `TRY_CAST`); a view that is no longer declared keeps its
+  table, unchanged.
+- Batch and incremental runs agree on the current rows (the canonical snapshot compares them);
+  their histories differ, as their operations do.
+
+**The export.** `concilium export --db DB --out warehouse.duckdb` (or a directory for Parquet;
+`concilium.export.export`) writes every type's golden satellites (all rows), its references (as
+resolved at the export, as a table), entities, aliases and id registry, and a `concilium_export`
+manifest, to a separate file. dbt reads that file, not the store, because DuckDB lets one
+process open a file for writing and then no other process may open it at all, not even to read:
+dbt would fail while an engine process (`concilium mcp`, `concilium ingest`) holds the store,
+and a dbt run would stop the engine. The export is taken under the writer lock in one
+transaction (one consistent state), replaces its file atomically, and holds only these outputs:
+no claims, questions or texts of decisions. The engine's own connection cannot write files; a
+separate connection writes the export.
+
 ## Transactions and one writer
 
 Every public operation that writes (`load_batch`, `add_record`, `add_records`, `resolve`,

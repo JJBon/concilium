@@ -93,7 +93,11 @@ def test_the_text_form_matches_and_chooses_as_before(tmp_path):
     typed, plain = Engine(loan_type()), Engine(loan_type(types=False))
     typed.add_records(RECORDS)
     plain.add_records(RECORDS)
-    assert typed.snapshot() == plain.snapshot()
+
+    def text_only(snap):  # the golden satellites differ: typed columns and their texts
+        return {t: rows for t, rows in snap.items() if "__golden_" not in t}
+
+    assert text_only(typed.snapshot()) == text_only(plain.snapshot())
     assert "uncast_values" not in plain.stats()
 
 

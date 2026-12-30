@@ -168,6 +168,10 @@ class Engine:
             raise ValueError('definition_changed is "refuse" or "rebuild"')
         self.et = entity_type
         self.t = Tables.of(entity_type)
+        # the golden satellites, one per view (see sql.golden_layout)
+        self.golden_tables = {
+            v.name: entity_type.table(f"golden_{v.name}") for v in entity_type.views
+        }
         self.db = backend or DuckDBBackend()
         self._work: set[str] = set()  # the working (TEMP) tables of the current operation
         self._in_op = False
@@ -266,12 +270,52 @@ class Engine:
                     self.db.create_table(name, select, temp=True)
                 else:
                     self._table(name, select)
+        self._ensure_golden(read_only)
         if not read_only:  # a store made before the typed columns
             have = set(self.db.columns(self.t.values))
             for c, t in sql.TYPED_COLUMNS.values():
                 if c not in have:
                     self.db.add_column(self.t.values, c, t)
         self._check_definition(existed, definition_changed)
+
+    def _ensure_golden(self, read_only: bool) -> None:
+        """Each view's golden satellite. A store that has entities but no satellite yet (made
+        before them) gets one row per entity, valid from now; one whose columns differ (a
+        changed definition, being rebuilt) keeps its history in the columns both have."""
+        layout = sql.golden_layout(self.et)
+        empty = "SELECT " + ", ".join(f"CAST(NULL AS {t}) AS {quote_ident(c)}" for c, t in layout)
+        for view, table in self.golden_tables.items():
+            if not self.db.has_table(table):
+                if read_only:
+                    self.db.create_table(table, empty + " WHERE FALSE", temp=True)
+                    continue
+                self._table(table, empty + " WHERE FALSE")
+                if self.db.query(f"SELECT 1 AS x FROM {self.t.entities} LIMIT 1"):
+                    self._open_golden(view, sql.golden_rows(
+                        self.et, view, self.t.values, self.t.lineage, self.t.entities
+                    ), _now())  # fmt: skip
+                continue
+            have = self.db.columns(table)
+            if read_only or have == [c for c, _ in layout]:
+                continue
+            keep = ", ".join(
+                f"TRY_CAST({quote_ident(c)} AS {t}) AS {quote_ident(c)}"
+                if c in have
+                else f"CAST(NULL AS {t}) AS {quote_ident(c)}"
+                for c, t in layout
+            )
+            self._table(table, f"SELECT {keep} FROM {table}")
+
+    def _open_golden(self, view: str, rows_sql: str, now: datetime) -> None:
+        cols = [c for c, _ in sql.golden_layout(self.et)]
+        stamp = f"CAST({quote_literal(now.isoformat(sep=' '))} AS TIMESTAMP)"
+        pick = ", ".join(
+            stamp if c == "valid_from" else "CAST(NULL AS TIMESTAMP)" if c == "valid_to"
+            else f"n.{quote_ident(c)}"
+            for c in cols
+        )  # fmt: skip
+        self.db.insert_select(self.golden_tables[view], f"SELECT {pick} FROM ({rows_sql}) n",
+                              columns=cols)  # fmt: skip
 
     # ------------------------------------------------------------------ the definition
 
@@ -939,6 +983,48 @@ class Engine:
             self.t.candidates,
             sql.candidates(et, self.t.records, self.t.entities, ids, bridge, "tmp_held", amb),
         )
+        self._golden(now, full=full)
+
+    def _golden(self, now: datetime, *, full: bool) -> None:
+        """Move each view's golden satellite on: the current row of an entity in scope ends
+        now if the entity is gone (merged away, or not reloaded) or anything in it changed,
+        and the entity's new row starts now."""
+        db = self.db
+        cols = [c for c, _ in sql.golden_layout(self.et)]
+        data = [c for c in cols if c not in sql.GOLDEN_TIMES]
+        same = " AND ".join(
+            f"c.{quote_ident(x)} IS NOT DISTINCT FROM n.{quote_ident(x)}" for x in data
+        )
+        stamp = f"CAST({quote_literal(now.isoformat(sep=' '))} AS TIMESTAMP)"
+        scope = (
+            "TRUE"
+            if full
+            else "entity_id IN (SELECT entity_id FROM tmp_old_entities UNION SELECT entity_id "
+            "FROM tmp_entities)"
+        )
+        for view, table in self.golden_tables.items():
+            self._table(
+                "tmp_gold_new",
+                sql.golden_rows(self.et, view, "tmp_values", "tmp_lineage", "tmp_entities"),
+            )
+            self._table("tmp_gold_cur", f"SELECT * FROM {table} WHERE valid_to IS NULL AND {scope}")
+            self._table(
+                "tmp_gold_end",
+                f"SELECT * FROM tmp_gold_cur c WHERE NOT EXISTS (SELECT 1 FROM tmp_gold_new n "
+                f"WHERE {same})",
+            )
+            db.delete_where(
+                table,
+                "valid_to IS NULL AND entity_id IN (SELECT entity_id FROM tmp_gold_end)",
+            )
+            ended = ", ".join(stamp if c == "valid_to" else quote_ident(c) for c in cols)
+            db.insert_select(table, f"SELECT {ended} FROM tmp_gold_end", columns=cols)
+            self._open_golden(
+                view,
+                f"SELECT * FROM tmp_gold_new n WHERE NOT EXISTS (SELECT 1 FROM tmp_gold_cur c "
+                f"WHERE {same})",
+                now,
+            )
 
     def _cluster(self, now: datetime, *, full: bool) -> None:
         """Cluster the scope (union-find over the edges) and give each cluster its stable id
@@ -1258,6 +1344,34 @@ class Engine:
         return self.db.query(
             "SELECT entity_id, attribute, value, rule, decision_id, status, conflict_id, "
             f"changed_at FROM {self.t.values} WHERE {where} ORDER BY entity_id, attribute"
+        )
+
+    def golden(
+        self,
+        view: str,
+        entity_id: str | None = None,
+        *,
+        as_of: datetime | None = None,
+        history: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Rows of the view's golden satellite (``<type>__golden_<view>``): by default each
+        entity's current row; ``as_of``: the rows valid at that time (the engine's time);
+        ``history``: every row. With ``entity_id``, that entity only: for the current row an
+        old id (an alias) finds the entity that absorbed it; for history, its own rows."""
+        table = self.golden_tables[view]
+        where = []
+        if as_of is not None:
+            t = f"CAST({quote_literal(as_of.isoformat(sep=' '))} AS TIMESTAMP)"
+            where.append(f"valid_from <= {t} AND (valid_to IS NULL OR valid_to > {t})")
+        elif not history:
+            where.append("valid_to IS NULL")
+        if entity_id is not None:
+            if as_of is None and not history:
+                entity_id = self.current_id(entity_id) or entity_id
+            where.append(f"entity_id = {quote_literal(entity_id)}")
+        return self.db.query(
+            f"SELECT * FROM {table} WHERE {' AND '.join(where) or 'TRUE'} "
+            "ORDER BY entity_id, valid_from"
         )
 
     def lineage(self, view: str, entity_id: str, attribute: str) -> list[str]:
@@ -1943,6 +2057,13 @@ class Engine:
             out[table] = [tuple(r.values()) for r in rows]
         if self.et.references:
             out[self.t.references] = [tuple(r.values()) for r in self.references()]
+        for table in self.golden_tables.values():  # the current rows, without their times
+            out[table] = [
+                tuple(tuple(x) if isinstance(x, list) else x for x in r.values())
+                for r in self.db.query(
+                    f"SELECT * EXCLUDE (valid_from, valid_to) FROM {table} WHERE valid_to IS NULL"
+                )
+            ]
         if canonical:
             out = self._canonical(out)
         return {t: sorted(rows, key=_sort_key) for t, rows in out.items()}
@@ -1969,6 +2090,8 @@ class Engine:
             (conf[c], v, m(e, ent), a, d) for c, v, e, a, d in snap[self.t.conflicts]
         ]
         out[self.t.claims] = [(m(c, conf), *rest) for c, *rest in snap[self.t.claims]]
+        for table in self.golden_tables.values():
+            out[table] = [(m(e, ent), *rest) for e, *rest in snap[table]]
         if self.t.references in snap:  # a reference to this type's own entities is renamed too
             out[self.t.references] = [
                 (r, f, t, m(e, ent) if t == self.et.name else e, *rest)
