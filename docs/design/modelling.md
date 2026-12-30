@@ -17,7 +17,7 @@ What Concilium does and does not become:
 |---|---|
 | suggests a model from profiled files, with a reason for each element | guess silently, or apply a model nobody accepted |
 | keeps the model as code (a model file, its RDF form, SHACL shapes) | keep the model inside a UI |
-| generates SQL: vault tables, load statements, data checks, dimension and fact views | run a warehouse or a scheduler; DuckDB or Spark runs the SQL |
+| generates a **dbt** project: vault models, data tests, dimension and fact models, all checked back against the ontology | run a warehouse or a scheduler; dbt runs the models on DuckDB or Spark |
 | reconciles hubs (matching, survivorship, decisions, lineage) | replace a matcher (Splink scores pairs) or a BI tool |
 | suggests stewardship: which source to trust, what reaches a person | decide for the person |
 
@@ -43,6 +43,7 @@ worked example (section 9). They extend CQ01-CQ16 in
 | MQ08 | When two entities merge or one splits, which fact rows follow, and through which stable id? |
 | MQ09 | For attribute A, which survivorship order was suggested, on what evidence, and how many queue items were expected and seen? |
 | MQ10 | Who may steward hub H or attribute A (the person, a delegate, nobody but a rule)? |
+| MQ11 | Which dbt model and which dbt test implement each element and constraint of the model, and does every dbt model trace back to one? |
 
 An element of the model that answers none of them is left out.
 
@@ -57,24 +58,28 @@ An element of the model that answers none of them is left out.
         |                                          |
         |                                    3 model as RDF  --  4 SHACL: is the MODEL well formed?
         |                                          |
-        |                                    5 generate SQL: vault DDL + loads, data checks,
-        |                                      entity definitions, dimension and fact views
+        |                                    5 generate a dbt project: vault models, data tests,
+        |                                      entity definitions, dimension and fact models
+        |                                          |
+        |                                    5b dbt parse -> manifest as RDF -> SHACL:
+        |                                       does the dbt project still match the MODEL?
         v                                          |
-  6 raw vault (insert-only)  --  data checks as SQL: do the ROWS fit? (counts only)
+  6 raw vault (dbt, insert-only)  --  dbt tests: do the ROWS fit? (counts only)
         |
   7 business vault = Concilium per hub (matching, survivorship, decisions, lineage)
         |
-  8 marts: type 2 dimensions from golden records, facts through stable entity ids
+  8 marts (dbt): type 2 dimensions from golden records, facts through stable entity ids
         |
   9 proof: PROV-O export of decisions and lineage, competency questions as tests
 ```
 
-Two kinds of validation, at two sizes:
+Three kinds of validation:
 
 | Check | On | Size | How |
 |---|---|---|---|
 | Is the model well formed? | the model's RDF graph | tens to hundreds of statements, whatever the data size | SHACL shapes over the model (step 4) |
-| Do the rows fit the model? | the vault tables | every row | SQL generated from the same constraints, run by DuckDB or Spark (step 6) |
+| Does the dbt project match the model? | dbt's manifest (models, columns, tests, refs), mapped to RDF | one node per model, column and test | SHACL shapes over the manifest graph joined with the model graph (step 5b) |
+| Do the rows fit the model? | the vault tables | every row | dbt tests generated from the same constraints, run by dbt on DuckDB or Spark (step 6) |
 
 SHACL checks under closed-world rules (a missing key is an error), which is what data quality needs;
 OWL's open-world reasoning would only call a missing key unknown (pp. 196-197, 324). No OWL reasoning
@@ -174,21 +179,52 @@ words, and the person accepts, edits or drops it, one at a time (as the `mdm-mod
 When the evidence is weak (for example a link found for only 60% of rows), the suggestion says so and
 asks the person, instead of choosing.
 
-## 7. Generation
+## 7. Generation: a dbt project, checked against the ontology
 
-From an accepted model, Concilium writes plain SQL files (DuckDB dialect; transpiled to Spark with
-SQLGlot, as the engine's SQL is today; dbt models later):
+From an accepted model, Concilium writes a **dbt Core** project (Apache-2.0; `dbt-duckdb` first,
+`dbt-spark` later). Nothing in it is written by hand at first, and every file names the model element
+it comes from (`meta: {concilium: <element IRI>}` on each model, column and test).
 
-- **Raw vault**: hub, link and satellite tables with a hash of the normalised business key, a load
-  time and the record source; loads are insert-only, so a changed source row is a new satellite row.
-  This also gives the engine a way to take updated records without a full reload.
-- **Data checks**: one query per constraint, returning counts of broken rows, never their values:
-  `required` → nulls; `datatype` → values that do not cast; `unique` → keys seen twice; allowed values
-  → values outside the list; pattern → values that do not match.
-- **Entity definitions**: one `entity.toml` per hub, for the engine (today's format).
-- **Marts**: dimension views from a hub's view values and their history (`valid_from`, `valid_to`
-  from when a golden value changed), and fact views that join links to **stable entity ids**, so a
-  merge or a split moves fact rows through the id's aliases (MQ08).
+| dbt artifact | From | Notes |
+|---|---|---|
+| `sources.yml` | `[[sources]]` | raw files or tables, with the record source and load time |
+| raw vault models (`hub_*`, `link_*`, `sat_*`) | hubs, links, satellites | incremental, insert-only: a hash of the normalised business key, a load time, the record source; a changed source row is a new satellite row, which also gives the engine updates without a full reload |
+| model **contracts** (`contract: {enforced: true}`) | attribute datatypes | dbt refuses to build a model whose columns or types differ from the contract |
+| data **tests** | `[[checks]]` and the SHACL constraints | `required` -> `not_null`; `unique` -> `unique`; allowed values -> `accepted_values`; a link -> `relationships`; datatype and pattern -> a small generic test shipped with the project; each test returns broken rows' count, and Concilium records counts only, never values |
+| business vault sources | Concilium's tables per hub | Concilium reconciles between the vault and the marts; its view values, decisions and aliases are declared as dbt sources in the same DuckDB file |
+| marts (`dim_*`, `fct_*`) | dimensions, facts | type 2 dimensions from view values and their history (`valid_from`, `valid_to`); facts join links to **stable entity ids**, so a merge or a split moves fact rows through the aliases (MQ08) |
+| `entity.toml` per hub | hubs | today's engine format |
+
+The order of a build is `dbt build --select vault` (raw vault and its tests), then `concilium
+reconcile` (each hub), then `dbt build --select marts`. `concilium build` runs the three in order and
+stops at the first failure.
+
+### Validated through the ontology
+
+Generation alone is not enough: people will edit the dbt project, and dbt will change. So the dbt
+project is checked against the model **every time**, locally and in CI (`concilium model check`):
+
+1. **Only a valid model is generated.** The model's RDF graph must pass the model shapes (step 4)
+   before any dbt file is written.
+2. **The dbt project is read back as RDF.** `dbt parse` writes `target/manifest.json`; Concilium maps
+   its models, columns, tests, contracts and `ref()` edges onto RDF (a small `dbt:` vocabulary: model,
+   column, test, dependsOn) and joins it with the model graph through the `meta.concilium` IRIs.
+3. **SHACL shapes check that the two agree**, for example:
+   - every hub has exactly one `hub_*` model, with `unique` and `not_null` tests on its hash key;
+   - every link model depends on the hub models of the hubs it joins, and has a `relationships`
+     test to each;
+   - every satellite model depends on its parent hub or link model, and is incremental;
+   - every attribute's column exists with the contract datatype the model declares;
+   - every fact model depends on the dimension models its dimensions name, at the declared grain
+     (a `unique` test on the grain columns);
+   - every constraint in the model has a dbt test (MQ11), and no dbt test or model lacks a
+     `meta.concilium` element (an element with no model behind it is drift, refused with its name).
+4. **A failure names what drifted** (the model element, the dbt file, the missing test or column),
+   and changes nothing. The person either updates the model and regenerates, or accepts the dbt edit
+   into the model; both go through review like code.
+
+The same shapes run on every pull request, so a hand edit to the dbt project cannot leave the
+ontology behind.
 
 ## 8. Stewardship suggestions
 
@@ -237,25 +273,30 @@ point to a member who exists only in the events system (a link found for most, n
 |---|---|---|
 | 1 | `concilium model suggest` on several files; the model file; the `mdl:` module; SHACL shapes for the model; the worked example | MQ01-MQ05 answer correctly on the example; a malformed model is refused by the shapes |
 | 2 | several types and links in one store; typed values | the example loads into one store; CQ01-CQ16 still pass |
-| 3 | generated raw vault and data checks; updates as new rows | checks report counts only; a changed row becomes a new satellite row; MQ06 |
-| 4 | generated marts | MQ07, MQ08 on the example, including a merge and a split |
+| 3 | generated dbt project for the raw vault and its tests; `concilium model check` (manifest as RDF, SHACL against the model); updates as new rows | `dbt build` passes on the example; a hand edit that drops a test or a column is refused by name; tests report counts only; a changed row becomes a new satellite row; MQ06, MQ11 |
+| 4 | generated dbt marts; `concilium build` (vault, reconcile, marts) | MQ07, MQ08 on the example, including a merge and a split; the model check passes on the whole project |
 | 5 | stewardship dry run; tolerance match kinds | MQ09; the hook gives MQ10 |
 
 A review after phases 2 and 4.
 
 ## 12. Open questions for the maintainer
 
+Decided: generation targets dbt Core, and the dbt project is checked against the ontology on every
+change (section 7).
+
 1. TOML as the edited form and RDF as the canonical export (proposed), or RDF (Turtle) as the edited
    form?
-2. Generated SQL only, or dbt models from phase 3?
-3. Is a type 2 dimension per hub the default, or opt-in?
-4. Should data checks block a load, or only report?
-5. Which mapping standard, if any, to emit for interoperability: R2RML (so tools such as Ontop can
+2. Is a type 2 dimension per hub the default, or opt-in?
+3. Should data checks block a load, or only report?
+4. Which mapping standard, if any, to emit for interoperability: R2RML (so tools such as Ontop can
    read the vault as a graph), or none for now?
+5. For the raw vault models: an existing dbt package (AutomateDV or datavault4dbt, both open source)
+   or Concilium's own small macros? A package is tested and familiar to Data Vault users; own macros
+   keep the shapes simpler.
 
 ## 13. Related work
 
-The pieces exist separately: Data Vault generated from metadata (AutomateDV, datavault4dbt), ontologies
+The pieces exist separately: Data Vault generated from metadata as dbt packages (AutomateDV, datavault4dbt; the generated project may use one of them instead of its own vault macros), ontologies
 mapped onto SQL (R2RML, Ontop), matching at scale (Splink), and SHACL for validation. What this design
 adds is putting them in one loop with reconciliation and stewardship, and an agent that proposes the
 model with its evidence while a person decides.
