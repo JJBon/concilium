@@ -1,0 +1,13 @@
+# CQ04 Which source records does a view value derive from?
+# Parameters: ?value
+PREFIX mdm: <https://w3id.org/concilium/core#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+SELECT ?record WHERE {
+  ?value a mdm:ViewValue ; prov:wasDerivedFrom ?record .
+  ?record a mdm:SourceRecord .
+}
+ORDER BY ?record

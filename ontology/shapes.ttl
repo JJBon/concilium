@@ -1,0 +1,208 @@
+@prefix mdm:  <https://w3id.org/concilium/core#> .
+@prefix mdmsh: <https://w3id.org/concilium/shapes#> .
+@prefix owl:  <http://www.w3.org/2002/07/owl#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix sh:   <http://www.w3.org/ns/shacl#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+
+# SHACL shapes for the core ontology. They are the closed-world checks that RDFS domain and
+# range cannot give, and they run on every export (see concilium.rdf). A change to core.ttl is not
+# done until these shapes and their tests change with it.
+
+mdmsh:SourceRecordShape
+    a sh:NodeShape ;
+    sh:targetClass mdm:SourceRecord ;
+    sh:property [ sh:path mdm:fromSource ; sh:minCount 1 ; sh:maxCount 1 ; sh:class mdm:Source ] ;
+    sh:property [ sh:path mdm:resolvesTo ; sh:maxCount 1 ; sh:class mdm:Entity ] ;
+    sh:property [ sh:path mdm:businessKey ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path mdm:corrects ; sh:class mdm:SourceRecord ] .
+
+# Every decision has exactly one decider kind.
+mdmsh:DecisionShape
+    a sh:NodeShape ;
+    sh:targetClass mdm:Decision, mdm:MatchDecision, mdm:StewardDecision ;
+    sh:property [
+        sh:path mdm:deciderKind ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:in ( mdm:byRule mdm:byModel mdm:byPerson ) ;
+        sh:message "A decision has exactly one decider kind: rule, model or person." ;
+    ] .
+
+# A match decision is made by a rule (naming it) or by a person (with the question shown).
+# A model may only propose.
+mdmsh:MatchDecisionShape
+    a sh:NodeShape ;
+    sh:targetClass mdm:MatchDecision ;
+    sh:property [ sh:path mdm:aboutRecord ; sh:minCount 2 ; sh:maxCount 2 ; sh:class mdm:SourceRecord ] ;
+    sh:property [ sh:path mdm:sameEntity ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:boolean ] ;
+    sh:or (
+        [ sh:property [ sh:path mdm:deciderKind ; sh:hasValue mdm:byRule ] ;
+          sh:property [ sh:path mdm:usedRule ; sh:minCount 1 ; sh:class mdm:MatchRule ] ]
+        [ sh:node mdmsh:PersonDecisionShape ]
+    ) ;
+    sh:message "A match decision is made by a match rule or by a person, never by a model." .
+
+# A probabilistic match rule names its matcher, and the SHA-256 of its model file if it has one.
+mdmsh:ProbabilisticMatchRuleShape
+    a sh:NodeShape ;
+    sh:targetClass mdm:ProbabilisticMatchRule ;
+    sh:property [ sh:path mdm:modelHash ; sh:maxCount 1 ; sh:datatype xsd:string ;
+                  sh:pattern "^[0-9a-f]{64}$" ;
+                  sh:message "A probabilistic match rule names at most one model hash, a SHA-256." ] ;
+    sh:property [ sh:path mdm:matcher ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ;
+                  sh:message "A probabilistic match rule names its matcher." ] .
+
+# A match decision by a probabilistic match rule carries the probability and the hash of the
+# model that gave it, equal to the rule's; any other match decision carries neither.
+mdmsh:ProbabilisticDecisionShape
+    a sh:NodeShape ;
+    sh:targetClass mdm:MatchDecision ;
+    sh:property [ sh:path ( mdm:usedRule mdm:modelHash ) ; sh:equals mdm:modelHash ;
+                  sh:message "A match decision's model hash is its rule's model hash." ] ;
+    sh:property [ sh:path mdm:matchProbability ; sh:maxCount 1 ; sh:datatype xsd:double ;
+                  sh:minInclusive 0 ; sh:maxInclusive 1 ] ;
+    sh:or (
+        [ sh:property [ sh:path mdm:usedRule ; sh:not [ sh:class mdm:ProbabilisticMatchRule ] ] ;
+          sh:property [ sh:path mdm:matchProbability ; sh:maxCount 0 ] ;
+          sh:property [ sh:path mdm:mergeThreshold ; sh:maxCount 0 ] ]
+        [ sh:property [ sh:path mdm:usedRule ; sh:minCount 1 ; sh:class mdm:ProbabilisticMatchRule ] ;
+          sh:property [ sh:path mdm:matchProbability ; sh:minCount 1 ] ;
+          sh:property [ sh:path mdm:matcherVersion ; sh:minCount 1 ; sh:maxCount 1 ;
+                        sh:datatype xsd:string ] ;
+          sh:property [ sh:path mdm:mergeThreshold ; sh:minCount 1 ; sh:maxCount 1 ;
+                        sh:datatype xsd:double ; sh:minExclusive 0 ; sh:maxExclusive 1 ;
+                        sh:lessThanOrEquals mdm:matchProbability ] ]
+    ) ;
+    sh:message "A match decision by a probabilistic match rule carries the matcher's version, the probability and the threshold it merged at (at most the probability), and its rule's model hash if the rule has one; no other match decision has a probability or a threshold." .
+
+# A person's decision: decided by a person, with the question that person was shown.
+mdmsh:PersonDecisionShape
+    a sh:NodeShape ;
+    sh:property [ sh:path mdm:deciderKind ; sh:hasValue mdm:byPerson ;
+                  sh:message "Only a person can resolve an item in the steward queue." ] ;
+    sh:property [ sh:path mdm:decidedBy ; sh:minCount 1 ; sh:class prov:Person ;
+                  sh:message "A person's decision names the person who decided." ] ;
+    sh:property [ sh:path mdm:questionShown ; sh:minCount 1 ; sh:minLength 1 ;
+                  sh:message "A person's decision records the question the person was shown." ] .
+
+# Whatever resolves a conflict or a candidate must be a person's decision.
+mdmsh:ResolvingDecisionShape
+    a sh:NodeShape ;
+    sh:targetSubjectsOf mdm:resolves ;
+    sh:node mdmsh:PersonDecisionShape ;
+    sh:property [ sh:path mdm:proposesFor ; sh:maxCount 0 ] .
+
+# A proposal comes from a model, gives a reason, and resolves nothing.
+mdmsh:ProposalShape
+    a sh:NodeShape ;
+    sh:targetSubjectsOf mdm:proposesFor ;
+    sh:property [ sh:path mdm:deciderKind ; sh:hasValue mdm:byModel ] ;
+    sh:property [ sh:path mdm:decidedBy ; sh:minCount 1 ; sh:class prov:SoftwareAgent ] ;
+    sh:property [ sh:path mdm:reason ; sh:minCount 1 ; sh:minLength 1 ] ;
+    sh:property [ sh:path mdm:resolves ; sh:maxCount 0 ;
+                  sh:message "A model's proposal never resolves anything." ] .
+
+mdmsh:StewardDecisionShape
+    a sh:NodeShape ;
+    sh:targetClass mdm:StewardDecision ;
+    sh:xone (
+        [ sh:property [ sh:path mdm:resolves ; sh:minCount 1 ; sh:maxCount 1 ] ]
+        [ sh:property [ sh:path mdm:proposesFor ; sh:minCount 1 ; sh:maxCount 1 ] ]
+    ) ;
+    sh:property [ sh:path mdm:acceptsProposal ; sh:node mdmsh:ProposalShape ] .
+
+mdmsh:ConflictShape
+    a sh:NodeShape ;
+    sh:targetClass mdm:Conflict ;
+    sh:property [ sh:path mdm:aboutEntity ; sh:minCount 1 ; sh:maxCount 1 ; sh:class mdm:Entity ] ;
+    sh:property [ sh:path mdm:attribute ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path mdm:inView ; sh:minCount 1 ; sh:maxCount 1 ; sh:class mdm:View ] ;
+    sh:property [ sh:path mdm:hasClaim ; sh:minCount 2 ; sh:class mdm:Claim ] ;
+    sh:property [ sh:path [ sh:inversePath mdm:resolves ] ;
+                  sh:node mdmsh:PersonDecisionShape ;
+                  sh:message "A resolved conflict was resolved by a person's decision, with the question shown." ] ;
+    sh:sparql mdmsh:OneDecisionInForce .
+
+mdmsh:MatchCandidateShape
+    a sh:NodeShape ;
+    sh:targetClass mdm:MatchCandidate ;
+    sh:property [ sh:path mdm:aboutRecord ; sh:minCount 2 ; sh:maxCount 2 ; sh:class mdm:SourceRecord ] ;
+    sh:property [ sh:path mdm:raisedBy ; sh:maxCount 1 ; sh:class mdm:Rule ] ;
+    sh:property [ sh:path mdm:matchProbability ; sh:maxCount 1 ; sh:datatype xsd:double ;
+                  sh:minInclusive 0 ; sh:maxInclusive 1 ] ;
+    sh:or (
+        [ sh:property [ sh:path mdm:raisedBy ; sh:not [ sh:class mdm:ProbabilisticMatchRule ] ] ;
+          sh:property [ sh:path mdm:matchProbability ; sh:maxCount 0 ] ]
+        [ sh:property [ sh:path mdm:raisedBy ; sh:minCount 1 ] ;
+          sh:property [ sh:path mdm:matchProbability ; sh:minCount 1 ] ;
+          sh:property [ sh:path mdm:explanation ; sh:minCount 1 ; sh:minLength 1 ] ]
+    ) ;
+    sh:message "A candidate a probabilistic match rule raised carries the probability and an explanation for the person deciding." ;
+    sh:property [ sh:path [ sh:inversePath mdm:resolves ] ;
+                  sh:node mdmsh:PersonDecisionShape ] ;
+    sh:sparql mdmsh:OneDecisionInForce .
+
+mdmsh:ClaimShape
+    a sh:NodeShape ;
+    sh:targetClass mdm:Claim ;
+    sh:property [ sh:path prov:wasDerivedFrom ; sh:minCount 1 ; sh:maxCount 1 ; sh:class mdm:SourceRecord ] ;
+    sh:property [ sh:path mdm:attribute ; sh:minCount 1 ; sh:maxCount 1 ] ;
+    sh:property [ sh:path rdf:value ; sh:minCount 1 ; sh:maxCount 1 ] .
+
+# A view's value has lineage to at least one source record, and was selected by a survivorship
+# rule or by a person's decision (never by a proposal).
+mdmsh:ViewValueShape
+    a sh:NodeShape ;
+    sh:targetClass mdm:ViewValue ;
+    sh:property [ sh:path mdm:aboutEntity ; sh:minCount 1 ; sh:maxCount 1 ; sh:class mdm:Entity ] ;
+    sh:property [ sh:path mdm:inView ; sh:minCount 1 ; sh:maxCount 1 ; sh:class mdm:View ] ;
+    sh:property [ sh:path mdm:attribute ; sh:minCount 1 ; sh:maxCount 1 ] ;
+    sh:property [ sh:path rdf:value ; sh:minCount 1 ; sh:maxCount 1 ] ;
+    sh:property [ sh:path prov:wasDerivedFrom ; sh:minCount 1 ; sh:class mdm:SourceRecord ;
+                  sh:message "A view value has lineage to at least one source record." ] ;
+    sh:property [ sh:path prov:generatedAtTime ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:dateTime ] ;
+    sh:property [
+        sh:path mdm:selectedBy ; sh:minCount 1 ; sh:maxCount 1 ;
+        sh:or (
+            [ sh:class mdm:SurvivorshipRule ]
+            [ sh:class mdm:StewardDecision ; sh:node mdmsh:ResolvingDecisionShape ;
+              sh:property [ sh:path mdm:resolves ; sh:minCount 1 ] ]
+        ) ;
+        sh:message "A view value is selected by a survivorship rule or by a person's decision, never by a proposal." ;
+    ] .
+
+# An item is resolved by one decision, or by a chain of revisions: every two decisions that
+# resolve it are linked by mdm:supersedes, so one of them is in force.
+mdmsh:OneDecisionInForce
+    a sh:SPARQLConstraint ;
+    sh:message "Two decisions resolve the same item and neither supersedes the other." ;
+    sh:prefixes mdmsh:prefixes ;
+    sh:select """
+        SELECT $this WHERE {
+          ?d1 mdm:resolves $this . ?d2 mdm:resolves $this .
+          FILTER (STR(?d1) < STR(?d2))
+          FILTER NOT EXISTS { ?d1 mdm:supersedes+ ?d2 }
+          FILTER NOT EXISTS { ?d2 mdm:supersedes+ ?d1 }
+        }""" .
+
+mdmsh:prefixes
+    a owl:Ontology ;
+    sh:declare [ sh:prefix "mdm" ; sh:namespace "https://w3id.org/concilium/core#"^^xsd:anyURI ] .
+
+# A revision is a person's decision, and it supersedes a person's decision on the same item.
+mdmsh:RevisionShape
+    a sh:NodeShape ;
+    sh:targetSubjectsOf mdm:supersedes ;
+    sh:node mdmsh:PersonDecisionShape ;
+    sh:property [ sh:path mdm:supersedes ; sh:maxCount 1 ; sh:node mdmsh:PersonDecisionShape ;
+                  sh:message "Only a person's decision is revised, by a person's decision." ] ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "A revision resolves the same item as the decision it supersedes." ;
+        sh:prefixes mdmsh:prefixes ;
+        sh:select """
+            SELECT $this WHERE {
+              $this mdm:supersedes ?old .
+              FILTER NOT EXISTS { $this mdm:resolves ?item . ?old mdm:resolves ?item . }
+            }""" ] .

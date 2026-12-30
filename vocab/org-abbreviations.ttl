@@ -1,0 +1,32 @@
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix ab: <https://w3id.org/concilium/vocab/org-abbreviations#> .
+
+# Common abbreviations and spelling variants in organisation names: a short, generic list from
+# general public knowledge, not copied from any product. Preferred label: the spelled-out form;
+# alternative labels: abbreviations and variants (Ontology Pipeline, p. 106-107). For names of
+# organisations only: in addresses "st" is "street", not "saint".
+
+ab: a skos:ConceptScheme ;
+    skos:prefLabel "abbreviations in organisation names"@en ;
+    dcterms:license <https://www.apache.org/licenses/LICENSE-2.0> .
+
+ab:and a skos:Concept ; skos:inScheme ab: ; skos:prefLabel "and" ; skos:altLabel "&", "+" .
+ab:saint a skos:Concept ; skos:inScheme ab: ; skos:prefLabel "saint" ; skos:altLabel "st" .
+ab:brothers a skos:Concept ; skos:inScheme ab: ; skos:prefLabel "brothers" ; skos:altLabel "bros" .
+ab:company a skos:Concept ; skos:inScheme ab: ; skos:prefLabel "company" ; skos:altLabel "co" .
+ab:international a skos:Concept ; skos:inScheme ab: ;
+    skos:prefLabel "international" ; skos:altLabel "intl", "int" .
+ab:engineering a skos:Concept ; skos:inScheme ab: ;
+    skos:prefLabel "engineering" ; skos:altLabel "eng", "engg" .
+ab:manufacturing a skos:Concept ; skos:inScheme ab: ;
+    skos:prefLabel "manufacturing" ; skos:altLabel "mfg" .
+ab:services a skos:Concept ; skos:inScheme ab: ; skos:prefLabel "services" ; skos:altLabel "svcs" .
+ab:associates a skos:Concept ; skos:inScheme ab: ;
+    skos:prefLabel "associates" ; skos:altLabel "assoc", "assocs" .
+ab:department a skos:Concept ; skos:inScheme ab: ; skos:prefLabel "department" ; skos:altLabel "dept" .
+ab:mount a skos:Concept ; skos:inScheme ab: ; skos:prefLabel "mount" ; skos:altLabel "mt" .
+ab:centre a skos:Concept ; skos:inScheme ab: ; skos:prefLabel "centre" ; skos:altLabel "center" .
+ab:technology a skos:Concept ; skos:inScheme ab: ;
+    skos:prefLabel "technology" ; skos:altLabel "tech" .
+ab:industries a skos:Concept ; skos:inScheme ab: ; skos:prefLabel "industries" ; skos:altLabel "inds" .

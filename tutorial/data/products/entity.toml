@@ -1,0 +1,60 @@
+# Products of a made-up garden and home goods seller, described by three made-up systems: the
+# product catalogue, the warehouse stock system and the webshop. Lesson 13 writes this file with
+# the mdm-model skill. Every line says why it is there: a question from questions.md (Q1 to Q4)
+# or a fact from `concilium profile tutorial/data/products/records.csv`. Made-up data only.
+
+[entity]
+name = "product"            # Q1: one entity per product we sell
+
+[fields]
+record_id = "record_id"     # profile: filled and unique on every row
+source = "source"           # profile: 3 values on every row; Q1 and Q4 ask which system lists it
+observed_at = "updated_at"  # profile: every value parses as a timestamp
+
+[key]
+fields = ["part_no"]        # profile: a code found under two or more sources; Q1
+
+[[match_rules]]
+name = "part-no"            # profile: the same part numbers, typed TW-1001, tw1001 and TW 1001
+kind = "normalised"         # compared in the normal form below
+fields = ["part_no"]        # Q1: the part number names the product
+
+[[match_rules]]
+name = "name-brand-pack"    # profile: 14% of rows have no part number
+kind = "normalised"         # profile: names in capitals in the warehouse, with commas in the webshop
+fields = ["name", "brand", "pack_size"]  # profile: name + pack_size repeats within one source
+                                         # (a look-alike); Q1 says brand tells products apart
+when_key_missing = true     # only for rows with no part number; two part numbers are two products
+
+[[candidate_rules]]
+name = "same-name"          # profile: name is name-like; a person looks at the same name twice
+kind = "normalised"         # case and punctuation ignored, as in the rule above
+fields = ["name"]           # never merges: a possible duplicate for a person
+
+[normalise.fields]
+part_no = ["id"]            # profile: 3 formats of one code; letters and digits only, upper case
+pack_size = ["id"]          # profile: "500 ml" and "500ML"; letters and digits only
+
+[normalise.replace]
+and = ""                    # profile: brand typed "Moss & Pike" and "Moss and Pike"
+
+[sources]
+precedence = ["catalogue", "webshop", "warehouse"]  # Q2: the catalogue sets names and prices
+
+[attributes.name]
+survivorship = ["source_precedence", "most_recent"]       # Q1: the catalogue's name first
+
+[attributes.brand]
+survivorship = ["source_precedence", "most_recent"]       # Q1
+
+[attributes.pack_size]
+survivorship = ["source_precedence", "most_recent"]       # Q1
+
+[attributes.list_price]
+survivorship = ["source_precedence"]  # Q2: the catalogue's price; a webshop promotion loses
+
+[attributes.weight_g]
+survivorship = ["most_sources"]       # Q3: what most systems say; a tie goes to a person
+
+[[views]]
+name = "current"            # Q1 to Q4 need only the current values

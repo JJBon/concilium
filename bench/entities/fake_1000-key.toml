@@ -1,0 +1,67 @@
+# Splink's fake_1000 people. No field is a real business key; e-mail is the closest a user
+# would pick. Names and date of birth match only when a record has no e-mail; looser
+# agreements go to the steward queue.
+
+[entity]
+name = "person"
+
+[fields]
+record_id = "record_id"
+source = "source"
+observed_at = "observed_at"   # empty: no recency information
+
+[key]
+fields = ["email"]
+
+[[match_rules]]
+name = "exact-email"
+kind = "exact"
+fields = ["email"]
+
+[[match_rules]]
+name = "name-dob"
+kind = "normalised"
+fields = ["first_name", "surname", "dob"]
+when_key_missing = true
+
+[[candidate_rules]]
+name = "surname-dob"
+kind = "normalised"
+fields = ["surname", "dob"]
+
+[[candidate_rules]]
+name = "first-dob"
+kind = "normalised"
+fields = ["first_name", "dob"]
+
+[[candidate_rules]]
+name = "names-city"
+kind = "normalised"
+fields = ["first_name", "surname", "city"]
+
+[attributes.first_name]
+survivorship = ["most_recent"]
+
+[attributes.surname]
+survivorship = ["most_recent"]
+
+[attributes.dob]
+survivorship = ["most_recent"]
+
+[attributes.city]
+survivorship = ["most_recent"]
+
+[[views]]
+name = "current"
+
+# Named normalisers (step 2): names and places in Unicode NFKC, case and accents folded,
+# punctuation out; dates of birth read from any common written form.
+[normalisers]
+text = ["nfkc", "casefold", "fold_accents", "punctuation"]
+
+[normalise.fields]
+first_name = "text"
+surname = "text"
+city = "text"
+dob = ["date"]
+email = ["nfkc", "casefold"]

@@ -1,0 +1,15 @@
+# Lesson 11: the key guard. Laid over entity.toml with --add, e.g.:
+#   python tutorial/tour.py score --add tutorial/data/key-guard.toml
+#
+# A shared registry id alone does not merge two records whose other details strongly disagree:
+# no name words in common, a different street, a different postcode. The pair goes to a person
+# instead, with the question "same business, renamed or moved, or a reused id?".
+
+[key_guard]
+rules = ["exact-key", "normalised-key"]   # the rules that trust the key
+fields = ["name", "street", "postcode"]   # the other details compared
+agree_at = 0.5      # half the name words in common counts as agreeing
+chars_at = 0.8      # or nearly the same letters (one typo)
+min_compared = 2    # at least two of the details are on both records
+max_agreeing = 0    # and none of them agrees
+models = true       # the default: the guard also holds a matching model's merges

@@ -1,0 +1,273 @@
+# Concilium
+
+*Concilium* is Latin for an assembly or council: the place where the sources meet and agree.
+
+An embeddable, ontology-driven **master data management (MDM) engine**, as a Python library:
+something you import, point at your own tables and run on your own compute. It is a small
+research project, not a replacement for an MDM product or for a record-linkage library such as
+Splink; see the two independent reviews in
+[docs/reviews/](https://github.com/JJBon/concilium/tree/main/docs/reviews) (the findings and
+their fixes are in PROGRESS.md).
+
+> **Status: alpha (0.1.0a1).** The core ontology, a DuckDB engine, a CLI and an MCP server
+> exist. APIs will change. Known issues are listed below.
+> See [PROGRESS.md](https://github.com/JJBon/concilium/blob/main/PROGRESS.md).
+
+## What it does
+
+Given source records about the same kind of thing from several systems, the engine:
+
+1. **blocks** records on a business key (and on weaker keys when the business key is missing);
+2. **matches** them with declared rules (exact key, normalised comparison), comparing each field
+   in the normal form of its **named normaliser** (Unicode, accents, transliteration, legal
+   forms and abbreviations from SKOS vocabularies in [`vocab/`](https://github.com/JJBon/concilium/tree/main/vocab/), names, dates, phones,
+   identifiers, ISBNs); a field with no named normaliser is compared in the **built-in text
+   normal form**: Unicode NFC, lower case, and every run of characters that are not letters,
+   marks or digits (of any script: Latin, Greek, Cyrillic, CJK and others) to one space, so
+   "Ωμέγα" and "ΩΜΈΓΑ" agree while "Bäcker" and "Böcker" stay two names (accent folding is a
+   choice: the `fold_accents` step in a named normaliser); a **key guard** keeps a shared key from merging records whose other
+   details strongly disagree, a **look-alike guard** keeps a rule or a model from merging
+   records whose names strongly disagree while their address and phone agree (a business
+   centre, a parent and its subsidiary), and a record with no key that matches two different
+   keys is asked about, not merged;
+   optionally, a **probabilistic tier** that takes **match evidence from a matcher** instead of
+   scoring pairs itself: a **Splink** model trained once with `concilium splink-train`, kept in
+   git and pinned by its hash, which the engine runs through a thin adapter
+   (`pip install 'concilium[splink]'`: Splink's own `predict()`, and `predict_between` plus
+   `predict_within` for added records), or the pairs table of any other matcher
+   (`record_id_l, record_id_r, match_probability`, passed with `pairs=`); above one threshold
+   (0.99, unless a validation record on held-out labelled data, in the Splink model file or a
+   pinned sidecar from `concilium validate-matcher`, measured a lower one) a pair merges, with
+   the matcher, its version, the model's hash, the probability and the threshold in the
+   lineage, between the two a person is asked, with the comparison levels as the reason; a
+   Splink model's blocking is counted before it runs and refused above the definition's limits;
+   a matcher is a reviewed rule, never an agent's judgement;
+3. **clusters** matched records into entities, with **stable entity ids** (a merge keeps the
+   oldest id, the others become aliases) and a person's "different" enforced as a
+   **cannot-link** constraint (see [docs/state.md](https://github.com/JJBon/concilium/blob/main/docs/state.md));
+4. applies **survivorship rules per attribute** (a correction supersedes, confirmed beats proposed,
+   source precedence, most recent, the value **most sources** give (optionally weighted by
+   source trust), and **ranked sources** from a ranking estimated from agreement between sources
+   with `concilium rank-sources`, pinned by its hash); a tie is never broken silently: it stays a
+   conflict for a person;
+5. builds **several views** over one lineage (for example `current` and `confirmed_only`), instead
+   of one "golden record";
+6. records **lineage** for every value: which source records and which rule or decision produced it;
+7. puts what no rule settles (**conflicts**, possible duplicates) in a **steward queue**,
+   grouped and paged; a person's decision holds for the claims they decided on: a new or
+   changed value reopens the question (with the earlier decision beside it), and a survivorship
+   rule never overturns it silently.
+
+It runs in **batch** (a whole table) and **incrementally** (one new record: only the affected
+entity is recomputed), and both give the same result on the same data, up to the naming of
+entity ids (which depends on arrival order; see [docs/state.md](https://github.com/JJBon/concilium/blob/main/docs/state.md)); a randomised
+differential test checks it. Every public operation is one transaction, under one writer at a
+time.
+
+The vocabulary for all of this is a small OWL/RDFS ontology in [`ontology/`](https://github.com/JJBon/concilium/tree/main/ontology/), reusing
+W3C PROV-O for lineage, with SHACL shapes that check every export. Lineage can be exported as RDF.
+
+## Thesis: MDM as code
+
+- The ontology, entity definitions, match rules, survivorship rules and SHACL shapes are **files in
+  git**. A change is a pull request, and **CI runs the benchmark as a regression test**.
+- **Agents do the stewardship work; people make the decisions.** An agent may explain a conflict and
+  propose an answer, but resolving a conflict needs `decided_by` a person, and the question the
+  person was shown is recorded. A model's answer is stored as a proposal only.
+- Repeated decisions should become **proposed rule changes** (agent, then rule PR, then review,
+  then CI, then merge). What runs in production stays deterministic code.
+- Measured by accuracy against known answers, cost per reconciled record, and the time from "a new
+  kind of conflict" to "a rule in production".
+
+## Engine, not platform
+
+- **No connectors.** It reads whatever the backend reads (Parquet, CSV, database tables, object
+  storage). Bring your own pipelines.
+- **No steward console, no hosted service.** The interface is a Python API, a small CLI
+  (`concilium`) and an MCP server for agents (`concilium mcp`, with `concilium[mcp]`).
+- **Backends:** DuckDB (in-process), the only one that runs. Spark: planned; the SQL is
+  transpile-checked only (each SELECT is transpiled to Spark SQL with
+  [SQLGlot](https://github.com/tobymao/sqlglot) and parsed back in a test; nothing has run on
+  Spark). See [docs/backends.md](https://github.com/JJBon/concilium/blob/main/docs/backends.md).
+- **Domain-neutral core.** Domain knowledge (codes, mappings, example data) belongs in
+  configuration: entity definitions and SKOS vocabularies. The examples here use small generated
+  "organisation" and "product" records.
+
+## Quick start
+
+From PyPI (Python 3.11 or later):
+
+```bash
+pip install concilium              # the engine and the concilium command
+pip install 'concilium[mcp]'       # optional: the MCP server for agents (concilium mcp)
+pip install 'concilium[splink]'    # optional: the Splink adapter (the probabilistic tier)
+```
+
+```python
+from concilium import Engine, EntityType, Model, Person
+
+# An entity type: which column is what, the business key, the match rules, and how each
+# attribute's value is chosen. Usually a TOML file (EntityType.from_toml); see the example in
+# the repository, examples/organisations/entity.toml.
+organisation = EntityType.from_dict(
+    {
+        "entity": {"name": "organisation"},
+        "fields": {"record_id": "record_id", "source": "source", "observed_at": "updated_at"},
+        "key": {"fields": ["registry_id"]},
+        "match_rules": [
+            {"name": "exact-key", "kind": "exact", "fields": ["registry_id"]},
+            {"name": "normalised-key", "kind": "normalised", "fields": ["registry_id"]},
+        ],
+        "attributes": {
+            "name": {"survivorship": ["most_recent"]},
+            "founded_year": {"survivorship": ["source_precedence"]},
+        },
+    }
+)
+engine = Engine(organisation)  # in memory; a file: Engine(organisation, DuckDBBackend("s.duckdb"))
+engine.add_records(  # made-up records; engine.load_batch("records.csv") reads a file
+    [
+        {
+            "record_id": "r1",
+            "source": "registry",
+            "registry_id": "REG-001",
+            "name": "Alder Bakery",
+            "founded_year": "1998",
+            "updated_at": "2026-01-10",
+        },
+        {
+            "record_id": "r2",
+            "source": "crm",
+            "registry_id": "reg 001",
+            "name": "ALDER BAKERY LTD",
+            "founded_year": "1999",
+            "updated_at": "2026-02-01",
+        },
+    ]
+)
+
+# Open conflicts and possible duplicates, each with what the sources say
+item = next(i for i in engine.steward_queue() if i["kind"] == "conflict")
+# An agent may propose, with a reason. A proposal changes no view.
+proposal = engine.propose(
+    item["item_id"],
+    value="1998",
+    proposed_by=Model("my-agent"),
+    reason="The registry is the authoritative source for founding dates.",
+)
+# Only a person resolves, and the question they were shown is kept. Call this from the
+# application the person uses, for that person; an agent never calls it (see docs/mcp.md).
+engine.resolve(
+    item["item_id"],
+    value="1998",
+    accepts=proposal,
+    decided_by=Person("steward-1"),
+    question="The registry says 1998 and the CRM says 1999. Which founding year is right?",
+)
+engine.view("current")  # values, with the rule or decision behind each
+engine.lineage("current", engine.entity_of("r1"), "name")  # the records behind a value
+engine.to_rdf().serialize("lineage.ttl")  # PROV-O lineage, valid against the SHACL shapes
+```
+
+The command line: `concilium run entity.toml records.csv --db state.duckdb --queue` loads a
+file in batch and prints the queue; `concilium profile FILE`, `concilium ingest`,
+`concilium decide` and `concilium mcp` are described below and in
+[docs/](https://github.com/JJBon/concilium/tree/main/docs).
+
+The tutorial, the example data and the benchmark are in the repository, not in the package:
+
+```bash
+git clone https://github.com/JJBon/concilium && cd concilium
+uv venv && uv pip install -e '.[dev,splink]'   # splink: the Splink adapter (lesson 5)
+pytest
+concilium run examples/organisations/entity.toml examples/organisations/records.csv
+```
+
+## Agents: the MCP server
+
+`pip install 'concilium[mcp]'` adds `concilium mcp`, an MCP server for one database and one
+entity type: an agent such as Claude Code can load and add records, read the queue, explain
+items, values and entities, and propose answers with a reason. It **cannot decide**: `resolve`
+asks the person through the client's prompt (MCP elicitation), with the options from the
+claims, and only their answer is recorded, as the person the server was started for
+(`--person`), never a name from a tool call. A client that cannot ask gets the
+`concilium decide` command for the person to run. With `--strict` (recommended beyond the
+tutorial) no tool records at all: `resolve` returns that command for the person to type. See
+[docs/mcp.md](https://github.com/JJBon/concilium/blob/main/docs/mcp.md), with a `.mcp.json` example for the tutorial data.
+
+## New data and streams
+
+`concilium profile FILE` looks at a raw file before there is a definition for it: per column,
+how often it is filled, distinct values, lengths, dates and format patterns (`AA9 9AA`), then a
+suggested record id, source, time, business key and match pair, each with its reason. It shows
+no values unless asked (`--examples K`) and calls no model; the `mdm-model` skill and lesson 13
+use it to write a definition with a person. `concilium ingest --jsonl -` adds JSON lines from a
+stream in micro-batches, one transaction each; the engine connects to no broker, so pipe a
+consumer into it. See [docs/ingest.md](https://github.com/JJBon/concilium/blob/main/docs/ingest.md).
+
+## What the numbers mean
+
+- **Generated benchmark** (`bench/run.py`): data from this repository's own generator; the
+  rules were written knowing it.
+- **Trap set**: a trap set written by a separate agent; not blind (its README lists the
+  variants). The second trap set is a second seed from the same generator, not a held-out
+  set.
+- **Public datasets** (`bench/public.py`: Febrl, Splink's fake_1000, Book): the probabilistic
+  numbers come from a Splink-trained model, scored by Splink through the adapter, with the
+  engine's thresholds and guards after it; Splink's own reference result is shown beside them.
+
+## Known issues
+
+An alpha: these are known, and tracked for the next releases.
+
+- **One node, tens of thousands of records.** On a synthetic store of organisations (one machine,
+  DuckDB in memory), `load_batch` takes about 0.7 s for 5,000 records and 3 s for 80,000, and
+  incremental batches of 100 about 3 to 4 ms per record. The queue and explain calls read the
+  open candidates, conflicts and decisions into Python on each call. Millions of records, or a
+  busy live stream, are not tested.
+- **Records are immutable.** A source that updates a record in place is taken with a full
+  `load_batch` (decisions are kept, and reopened where a value they decided on changed); there is
+  no upsert or delete path yet.
+- **`Engine.resolve` (the Python API) accepts any text with the normal form of a claimed value**,
+  and the view then shows that text. The CLI and the MCP server offer only the claimed values.
+- **Intake is lenient in the Python API.** `Engine.add_records` ignores fields the definition does
+  not read (so a misspelt column name is not reported; `concilium ingest` names them), and a
+  timestamp that does not parse becomes empty, so that record never wins `most_recent`.
+- **Model, ranking and term-frequency files are read twice**, once to check their SHA-256 and once
+  to parse them.
+- **The person guard is a convention, not a security boundary**: a process that can write the
+  database, or run `concilium decide`, can record a decision (see docs/mcp.md).
+
+## Learn MDM with an agent
+
+New to master data management? [`tutorial/`](https://github.com/JJBon/concilium/tree/main/tutorial/) is a 13-lesson course on a small,
+made-up story dataset (40 records about the businesses of a fictional town, from three sources,
+with an answer key). Open [Claude Code](https://claude.com/claude-code) in this repository and
+say **"teach me MDM"**: the `mdm-tutor` skill teaches one step at a time, you run each command
+yourself, and it asks a question after each idea. Other skills in [`.claude/skills/`](https://github.com/JJBon/concilium/tree/main/.claude/skills/)
+explore your own (synthetic) data, walk the steward queue with you (the agent suggests, you
+decide), and change a rule and measure it. Without Claude, read
+[`tutorial/README.md`](https://github.com/JJBon/concilium/blob/main/tutorial/README.md) and follow the lessons in order.
+
+## A library, not a service
+
+This is a software library for reconciling records. It is **not offered as a hosted service**
+and gives no advice about the records it reconciles. Anyone who deploys it is responsible for
+their own use, data protection, security, and any regulatory obligations. Each deployment chooses
+its own models (if any) under its own data rules.
+
+## Threat model (short)
+
+| Asset | Threat | What the engine does | What the deployer must do |
+|---|---|---|---|
+| Source records (may be personal data) | Disclosure through logs, exports, issues | Never logs record values; no network calls; examples are synthetic | Protect the database file and exports; never post real data in issues |
+| Master views | Silent wrong merge or overwrite | Every value has lineage; conflicts are queued, never merged silently | Review the steward queue |
+| Steward decisions | An agent or model resolves a conflict on its own | `resolve` requires `decided_by` a person and the question shown; model output is a proposal only; the MCP server records only the person's answer to the client's prompt, as the person it was started for, and refuses a tool call naming a person | Authenticate the person behind `decided_by`; keep agent credentials apart from people's; never let a client answer prompts by itself; a remote MCP server must take the person from the authenticated session |
+| Rules and ontology | A malicious or careless rule change | Rules are files; shapes and tests run in CI | Require review on rule changes; run the benchmark in CI |
+| Configuration | SQL injection through entity definitions or model files | Field names are validated as identifiers; model files (Splink's settings, which hold SQL) are pinned by hash and run by Splink on a connection with external access, extension loading and configuration changes off, as every engine connection is; a pairs table is checked row by row | Treat entity definitions, models and matchers as code |
+| Models in the loop | Records sent to a third-party model | The engine calls no model | Choose models under your data rules |
+
+## Licence
+
+Apache-2.0. See [LICENSE](https://github.com/JJBon/concilium/blob/main/LICENSE) and [NOTICE](https://github.com/JJBon/concilium/blob/main/NOTICE). Contributions are accepted under the
+Developer Certificate of Origin; see [CONTRIBUTING.md](https://github.com/JJBon/concilium/blob/main/CONTRIBUTING.md).

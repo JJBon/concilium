@@ -1,0 +1,14 @@
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix nw: <https://w3id.org/concilium/vocab/noise-words#> .
+
+# Words that carry no identity in a name, for matching keys only (drop:noise-words): articles
+# and connectives. Short and generic on purpose.
+
+nw: a skos:ConceptScheme ;
+    skos:prefLabel "noise words in names"@en ;
+    dcterms:license <https://www.apache.org/licenses/LICENSE-2.0> .
+
+nw:the a skos:Concept ; skos:inScheme nw: ; skos:prefLabel "the" .
+nw:and a skos:Concept ; skos:inScheme nw: ; skos:prefLabel "and" ; skos:altLabel "&", "+" .
+nw:of a skos:Concept ; skos:inScheme nw: ; skos:prefLabel "of" .

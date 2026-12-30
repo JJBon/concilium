@@ -1,0 +1,71 @@
+# Splink's fake_1000 people, second configuration: several deterministic rules, any one of
+# which merges. E-mail stays the nominal key; names and date of birth merge even when the
+# e-mails differ; so do surname, date of birth and city, and both names and city.
+
+[entity]
+name = "person"
+
+[fields]
+record_id = "record_id"
+source = "source"
+observed_at = "observed_at"   # empty: no recency information
+
+[key]
+fields = ["email"]
+
+[[match_rules]]
+name = "exact-email"
+kind = "exact"
+fields = ["email"]
+
+[[match_rules]]
+name = "name-dob"
+kind = "normalised"
+fields = ["first_name", "surname", "dob"]
+
+[[match_rules]]
+name = "surname-dob-city"
+kind = "normalised"
+fields = ["surname", "dob", "city"]
+
+[[match_rules]]
+name = "first-surname-city"
+kind = "normalised"
+fields = ["first_name", "surname", "city"]
+
+[[candidate_rules]]
+name = "surname-dob"
+kind = "normalised"
+fields = ["surname", "dob"]
+
+[[candidate_rules]]
+name = "first-dob"
+kind = "normalised"
+fields = ["first_name", "dob"]
+
+[attributes.first_name]
+survivorship = ["most_recent"]
+
+[attributes.surname]
+survivorship = ["most_recent"]
+
+[attributes.dob]
+survivorship = ["most_recent"]
+
+[attributes.city]
+survivorship = ["most_recent"]
+
+[[views]]
+name = "current"
+
+# Named normalisers (step 2): names and places in Unicode NFKC, case and accents folded,
+# punctuation out; dates of birth read from any common written form.
+[normalisers]
+text = ["nfkc", "casefold", "fold_accents", "punctuation"]
+
+[normalise.fields]
+first_name = "text"
+surname = "text"
+city = "text"
+dob = ["date"]
+email = ["nfkc", "casefold"]

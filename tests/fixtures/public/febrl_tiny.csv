@@ -1,0 +1,7 @@
+rec_id, given_name, surname, street_number, address_1, address_2, suburb, postcode, state, date_of_birth, soc_sec_id
+rec-1-org, alma, quill, 4, birch street, , easton, 2000, nsw, 19700101, 1111111
+rec-1-dup-0, alma, quil, 4, birch street, , easton, 2000, nsw, 19700101, 1111111
+rec-1-dup-1, alma, quill, 4, birch st, , easton, 2000, nsw, 19700101, 
+rec-2-org, boris, vane, 9, cedar road, unit 2, weston, 3000, vic, 19801212, 2222222
+rec-2-dup-0, boris, vane, 9, cedar road, unit 2, weston, 3000, vic, 19801212, 2222223
+rec-3-org, carla, wren, 1, elm lane, , northam, 4000, qld, 19900505, 3333333

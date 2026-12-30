@@ -1,0 +1,38 @@
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix lf: <https://w3id.org/concilium/vocab/legal-forms#> .
+
+# Legal forms of organisations: a short, generic list from general public knowledge, not copied
+# from any product. The preferred label is the spelled-out form and abbreviations are
+# alternative labels, except where the abbreviation is the form people use (Ontology Pipeline,
+# p. 106-107). Labels are matched after the value's earlier normaliser steps, so case and
+# punctuation do not matter ("Ltd." is "ltd").
+
+lf: a skos:ConceptScheme ;
+    skos:prefLabel "legal forms"@en ;
+    dcterms:license <https://www.apache.org/licenses/LICENSE-2.0> .
+
+lf:limited a skos:Concept ; skos:inScheme lf: ;
+    skos:prefLabel "limited" ; skos:altLabel "ltd" .
+lf:plc a skos:Concept ; skos:inScheme lf: ;
+    skos:prefLabel "public limited company" ; skos:altLabel "plc" .
+lf:llp a skos:Concept ; skos:inScheme lf: ;
+    skos:prefLabel "limited liability partnership" ; skos:altLabel "llp" .
+lf:llc a skos:Concept ; skos:inScheme lf: ;
+    skos:prefLabel "limited liability company" ; skos:altLabel "llc" .
+lf:incorporated a skos:Concept ; skos:inScheme lf: ;
+    skos:prefLabel "incorporated" ; skos:altLabel "inc" .
+lf:corporation a skos:Concept ; skos:inScheme lf: ;
+    skos:prefLabel "corporation" ; skos:altLabel "corp" .
+lf:cic a skos:Concept ; skos:inScheme lf: ;
+    skos:prefLabel "community interest company" ; skos:altLabel "cic" .
+lf:gmbh a skos:Concept ; skos:inScheme lf: ;
+    skos:prefLabel "gmbh" ; skos:altLabel "gesellschaft mit beschränkter haftung" .
+lf:ag a skos:Concept ; skos:inScheme lf: ;
+    skos:prefLabel "ag" ; skos:altLabel "aktiengesellschaft" .
+lf:sa a skos:Concept ; skos:inScheme lf: ;
+    skos:prefLabel "sa" ; skos:altLabel "société anonyme", "sociedad anónima" .
+lf:bv a skos:Concept ; skos:inScheme lf: ;
+    skos:prefLabel "bv" ; skos:altLabel "besloten vennootschap" .
+lf:ab a skos:Concept ; skos:inScheme lf: ;
+    skos:prefLabel "ab" ; skos:altLabel "aktiebolag" .

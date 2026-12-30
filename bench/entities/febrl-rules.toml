@@ -1,0 +1,102 @@
+# Febrl person records, second configuration: several deterministic rules, any one of which
+# merges, as a rule-based MDM set-up is often written. A pair merges on the same social
+# security number, or on the same names and date of birth even when the numbers differ
+# (Febrl corrupts numbers too), or on two names and two address parts. Looser agreements go
+# to the steward queue.
+
+[entity]
+name = "person"
+
+[fields]
+record_id = "record_id"
+source = "source"
+observed_at = "observed_at"   # empty in Febrl: no recency information
+
+[key]
+fields = ["soc_sec_id"]
+
+[[match_rules]]
+name = "exact-ssn"
+kind = "exact"
+fields = ["soc_sec_id"]
+
+[[match_rules]]
+name = "name-dob"
+kind = "normalised"
+fields = ["given_name", "surname", "date_of_birth"]
+
+[[match_rules]]
+name = "surname-dob-postcode"
+kind = "normalised"
+fields = ["surname", "date_of_birth", "postcode"]
+
+[[match_rules]]
+name = "names-street-suburb"
+kind = "normalised"
+fields = ["given_name", "surname", "address_1", "suburb"]
+
+# A shared number alone does not merge two records whose names and date of birth all differ:
+# the pair goes to a person instead (numbers get mistyped and reused in real registers).
+[key_guard]
+rules = ["exact-ssn"]
+fields = [["given_name", "surname"], "date_of_birth"]   # names compared together: swapped fields agree
+agree_at = 0.3      # one name in common out of two is agreement
+chars_at = 0.8
+min_compared = 2      # so both the names and the date of birth must be present
+max_agreeing = 0
+measure = { date_of_birth = "chars" }
+
+[[candidate_rules]]
+name = "surname-dob"
+kind = "normalised"
+fields = ["surname", "date_of_birth"]
+
+[[candidate_rules]]
+name = "given-dob"
+kind = "normalised"
+fields = ["given_name", "date_of_birth"]
+
+[[candidate_rules]]
+name = "names-postcode"
+kind = "normalised"
+fields = ["given_name", "surname", "postcode"]
+
+[attributes.given_name]
+survivorship = ["most_recent"]
+
+[attributes.surname]
+survivorship = ["most_recent"]
+
+[attributes.street_number]
+survivorship = ["most_recent"]
+
+[attributes.address_1]
+survivorship = ["most_recent"]
+
+[attributes.suburb]
+survivorship = ["most_recent"]
+
+[attributes.postcode]
+survivorship = ["most_recent"]
+
+[attributes.state]
+survivorship = ["most_recent"]
+
+[attributes.date_of_birth]
+survivorship = ["most_recent"]
+
+[[views]]
+name = "current"
+
+# Named normalisers (step 2): names and places in Unicode NFKC, case and accents folded,
+# punctuation out. Febrl writes every date one way (YYYYMMDD), so dates need no normaliser.
+[normalisers]
+text = ["nfkc", "casefold", "fold_accents", "punctuation"]
+
+[normalise.fields]
+given_name = "text"
+surname = "text"
+address_1 = "text"
+suburb = "text"
+state = "text"
+postcode = ["postcode"]

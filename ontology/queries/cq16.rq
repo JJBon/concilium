@@ -1,0 +1,20 @@
+# CQ16 Which person decisions were revised, by whom, with what question, and what did the earlier and the later decision say?
+# Parameters: (none)
+PREFIX mdm: <https://w3id.org/concilium/core#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+SELECT ?revision ?by ?question ?says ?earlier ?earlierBy ?earlierSaid WHERE {
+  ?revision mdm:supersedes ?earlier ; mdm:deciderKind mdm:byPerson ; mdm:decidedBy ?by ;
+            mdm:questionShown ?question .
+  ?earlier mdm:decidedBy ?earlierBy .
+  OPTIONAL { ?revision mdm:chosenValue ?cv }
+  OPTIONAL { ?revision mdm:sameEntity ?same }
+  OPTIONAL { ?earlier mdm:chosenValue ?ecv }
+  OPTIONAL { ?earlier mdm:sameEntity ?esame }
+  BIND (COALESCE(STR(?cv), IF(?same, "same entity", "not the same entity")) AS ?says)
+  BIND (COALESCE(STR(?ecv), IF(?esame, "same entity", "not the same entity")) AS ?earlierSaid)
+}
+ORDER BY ?revision

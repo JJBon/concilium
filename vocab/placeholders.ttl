@@ -1,0 +1,17 @@
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix ph: <https://w3id.org/concilium/vocab/placeholders#> .
+
+# Values that stand for "no value" (null_if:placeholders): a source that writes one of these
+# makes no claim. Short and generic on purpose.
+
+ph: a skos:ConceptScheme ;
+    skos:prefLabel "placeholders for a missing value"@en ;
+    dcterms:license <https://www.apache.org/licenses/LICENSE-2.0> .
+
+ph:not-available a skos:Concept ; skos:inScheme ph: ;
+    skos:prefLabel "not available" ; skos:altLabel "n/a", "n a", "na", "none", "nil", "null", "-", "--", "?" .
+ph:unknown a skos:Concept ; skos:inScheme ph: ;
+    skos:prefLabel "unknown" ; skos:altLabel "unk", "not known" .
+ph:to-be-confirmed a skos:Concept ; skos:inScheme ph: ;
+    skos:prefLabel "to be confirmed" ; skos:altLabel "tbc", "tba", "tbd", "to be advised" .

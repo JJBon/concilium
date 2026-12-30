@@ -1,0 +1,45 @@
+record_id,source,part_no,name,brand,pack_size,weight_g,list_price,bin,rating,updated_at
+cat01,catalogue,TW-1001,Garden Hose 15 m,Tarnwell,1 unit,1800,24.00,,,2026-01-10 09:00:00
+cat02,catalogue,TW-1002,Garden Hose 25 m,Tarnwell,1 unit,2900,34.00,,,2026-01-10 09:05:00
+cat03,catalogue,TW-1010,Hose Connector Set,Tarnwell,4 pieces,120,6.50,,,2026-01-10 09:10:00
+cat04,catalogue,TW-2040,Kitchen Towel Roll,Tarnwell,6 rolls,900,4.20,,,2026-01-11 09:00:00
+cat05,catalogue,TW-1030,Plant Labels,Tarnwell,50 pieces,150,3.00,,,2026-01-11 09:10:00
+cat06,catalogue,KB-2001,Wood Stain Dark Oak,Kelderby,500 ml,650,9.90,,,2026-01-12 09:00:00
+cat07,catalogue,KB-2002,Wood Stain Light Oak,Kelderby,500 ml,650,9.90,,,2026-01-12 09:05:00
+cat08,catalogue,KB-2010,Paint Brush Set,Kelderby,3 pieces,210,7.50,,,2026-01-12 09:10:00
+cat09,catalogue,KB-2020,Decorating Sheet,Kelderby,1 unit,,5.80,,,2026-01-12 09:15:00
+cat10,catalogue,KB-2030,Sandpaper Assortment,Kelderby,20 sheets,300,4.60,,,2026-01-12 09:20:00
+cat11,catalogue,MP-3001,Potting Compost,Moss & Pike,20 l,8000,8.00,,,2026-01-13 09:00:00
+cat12,catalogue,MP-3002,Seed Tray,Moss & Pike,10 pieces,400,5.50,,,2026-01-13 09:05:00
+cat13,catalogue,MP-3010,Bird Feeder,Moss & Pike,1 unit,700,12.00,,,2026-01-13 09:10:00
+cat14,catalogue,MP-3011,Bird Seed Mix,Moss & Pike,2 kg,2000,6.90,,,2026-01-13 09:15:00
+cat15,catalogue,MP-3020,Garden Twine,Moss & Pike,1 unit,180,2.50,,,2026-01-13 09:20:00
+wh01,warehouse,tw1001,GARDEN HOSE 15 M,TARNWELL,1 UNIT,1800,,A-01,,2026-02-01 08:00:00
+wh02,warehouse,tw1002,GARDEN HOSE 25 M,TARNWELL,1 UNIT,2900,,A-02,,2026-02-01 08:00:00
+wh03,warehouse,tw1010,HOSE CONNECTOR SET,TARNWELL,4 PIECES,120,,A-07,,2026-02-01 08:00:00
+wh04,warehouse,tw2040,KITCHEN TOWEL ROLL,TARNWELL,6 ROLLS,900,,C-03,,2026-02-02 08:00:00
+wh05,warehouse,,PLANT LABELS,TARNWELL,50 PIECES,150,,A-09,,2026-02-02 08:00:00
+wh06,warehouse,kb2001,WOOD STAIN DARK OAK,KELDERBY,500ML,650,,B-04,,2026-02-03 08:00:00
+wh07,warehouse,kb2010,PAINT BRUSH SET,KELDERBY,3 PIECES,210,,B-06,,2026-02-03 08:00:00
+wh08,warehouse,kb2020,DECORATING SHEET,KELDERBY,1 UNIT,1200,,B-08,,2026-02-03 08:00:00
+wh09,warehouse,mp3001,POTTING COMPOST,MOSS & PIKE,20L,8000,,D-01,,2026-02-04 08:00:00
+wh10,warehouse,mp3002,SEED TRAY,MOSS & PIKE,10 PIECES,400,,D-02,,2026-02-04 08:00:00
+wh11,warehouse,mp3010,BIRD FEEDER,MOSS & PIKE,1 UNIT,700,,D-05,,2026-02-04 08:00:00
+wh12,warehouse,mp3011,BIRD SEED MIX,MOSS & PIKE,2 KG,2000,,D-06,,2026-02-04 08:00:00
+wh13,warehouse,mp3020,GARDEN TWINE,MOSS & PIKE,1 UNIT,180,,D-09,,2026-02-04 08:00:00
+wh14,warehouse,tw1020,WATERING CAN,TARNWELL,10 L,1100,,A-05,,2026-02-05 08:00:00
+web01,webshop,TW 1001,"Garden Hose, 15 m",Tarnwell,1 unit,1800,24.00,,4.5,2026-03-01 10:00:00
+web02,webshop,TW 1002,"Garden Hose, 25 m",Tarnwell,1 unit,2900,34.00,,4.1,2026-03-01 10:00:00
+web03,webshop,,Hose Connector Set,Tarnwell,4 pieces,120,6.50,,4.0,2026-03-01 10:05:00
+web04,webshop,TW 2040,Kitchen Towel Roll,Tarnwell,6 rolls,900,4.20,,3.9,2026-03-02 10:00:00
+web05,webshop,,Kitchen Towel Roll,Kelderby,6 rolls,850,3.95,,4.2,2026-03-02 10:05:00
+web06,webshop,KB 2001,Wood Stain - Dark Oak,Kelderby,500 ml,650,9.90,,4.7,2026-03-03 10:00:00
+web07,webshop,KB 2002,Wood Stain - Light Oak,Kelderby,500 ml,650,9.90,,4.6,2026-03-03 10:00:00
+web08,webshop,KB 2010,Paint Brush Set,Kelderby,3 pieces,210,6.00,,4.3,2026-03-03 10:05:00
+web09,webshop,KB 2020,Decorating Sheet,Kelderby,1 unit,1250,5.80,,3.8,2026-03-03 10:10:00
+web10,webshop,,Potting Compost,Moss and Pike,20 l,8000,8.00,,4.4,2026-03-04 10:00:00
+web11,webshop,MP 3002,Seed Tray,Moss & Pike,10 pieces,400,5.50,,4.0,2026-03-04 10:00:00
+web12,webshop,,Bird Feeder,Moss and Pike,1 unit,700,12.00,,4.8,2026-03-04 10:05:00
+web13,webshop,MP 3011,Bird Seed Mix,Moss & Pike,2 kg,2000,6.90,,4.5,2026-03-04 10:10:00
+web14,webshop,,Watering Can,Tarnwell,10 litre,1100,15.00,,4.2,2026-03-05 10:00:00
+web15,webshop,MP 3020,Garden Twine,Moss & Pike,1 unit,180,2.50,,4.1,2026-03-05 10:05:00

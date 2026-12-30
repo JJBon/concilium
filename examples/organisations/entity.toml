@@ -1,0 +1,71 @@
+# A generic, made-up entity type used by the tests and the benchmark.
+# Organisations described by three source systems.
+
+[entity]
+name = "organisation"
+
+[fields]
+record_id = "record_id"
+source = "source"
+observed_at = "updated_at"
+status = "status"          # "confirmed" or "proposed"
+corrects = "corrects"      # the record_id this record corrects, if any
+
+[status_values]
+confirmed = ["confirmed"]
+
+[key]
+fields = ["registry_id"]
+
+# Match rules, in priority order. A pair matches if every field is equal under the rule's kind.
+[[match_rules]]
+name = "exact-key"
+kind = "exact"
+fields = ["registry_id"]
+
+[[match_rules]]
+name = "normalised-key"
+kind = "normalised"
+fields = ["registry_id"]
+
+[[match_rules]]
+name = "name-postcode"
+kind = "normalised"
+fields = ["name", "postcode"]
+when_key_missing = true    # only when at least one of the two records has no business key
+
+# Candidate rules find possible duplicates for the steward queue; they never merge.
+[[candidate_rules]]
+name = "same-name"
+kind = "normalised"
+fields = ["name"]
+
+[normalise.replace]
+limited = "ltd"
+and = ""
+
+[sources]
+precedence = ["registry", "crm", "web"]
+
+[attributes.name]
+survivorship = ["correction_supersedes", "confirmed_beats_proposed", "most_recent"]
+
+[attributes.city]
+survivorship = ["correction_supersedes", "most_recent"]
+
+[attributes.postcode]
+survivorship = ["correction_supersedes", "source_precedence", "most_recent"]
+
+[attributes.phone]
+survivorship = ["correction_supersedes", "most_recent"]
+
+# No recency rule: when sources disagree on the founding year, a person decides.
+[attributes.founded_year]
+survivorship = ["correction_supersedes", "confirmed_beats_proposed"]
+
+[[views]]
+name = "current"
+
+[[views]]
+name = "confirmed_only"
+only_confirmed = true

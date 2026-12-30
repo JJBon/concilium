@@ -1,0 +1,159 @@
+# The trap-set definition plus the probabilistic tier (see the end of the file).
+# The organisation example, with the engine's newer features switched on, for the blind trap
+# set (bench/traps.py). The example in examples/organisations/ stays minimal; this file grows
+# with each feature. Thresholds are chosen as a user would, not fitted to the trap scores.
+[entity]
+name = "organisation"
+
+[fields]
+record_id = "record_id"
+source = "source"
+observed_at = "updated_at"
+status = "status"          # "confirmed" or "proposed"
+corrects = "corrects"      # the record_id this record corrects, if any
+
+[status_values]
+confirmed = ["confirmed"]
+
+[key]
+fields = ["registry_id"]
+
+# Match rules, in priority order. A pair matches if every field is equal under the rule's kind.
+[[match_rules]]
+name = "exact-key"
+kind = "exact"
+fields = ["registry_id"]
+
+[[match_rules]]
+name = "normalised-key"
+kind = "normalised"
+fields = ["registry_id"]
+
+[[match_rules]]
+name = "name-postcode"
+kind = "normalised"
+fields = ["name", "postcode"]
+when_key_missing = true    # only when at least one of the two records has no business key
+normalise = { name = "org_key" }   # legal form and word order do not matter for this rule
+
+# A shared key alone does not merge two records whose other details strongly disagree: no
+# name words in common, a different town, a different founding year. The pair goes to a person.
+[key_guard]
+rules = ["exact-key", "normalised-key"]
+fields = ["name", "city", "founded_year"]
+agree_at = 0.5        # word overlap (Jaccard) at which two values count as agreeing
+chars_at = 0.8        # or characters in common (one minus edit distance over length)
+min_compared = 2      # at least two of the fields are present on both records
+max_agreeing = 0      # and none of them agrees
+measure = { founded_year = "exact" }   # a different year is a disagreement
+models = true         # the default: the guard holds the model's merges too, whatever the probability
+
+# Different organisations at one address behind one phone (a business centre, a parent and its
+# subsidiary, a successor on the premises) agree on everything but the name. When the names
+# strongly disagree and the postcode and phone both agree, nothing merges the pair, neither a
+# rule nor the model: a person is asked. Same measure and thresholds as the key guard; on the
+# generator's data (bench/generate.py, seed 8, with hard negatives) it holds 0 of 1913 true
+# pairs that share postcode and phone, and 791 of 906 look-alike pairs.
+[lookalike_guard]
+names = ["name"]                  # compared in the field's own normal form (org_name)
+contact = ["postcode", "phone"]   # every one must agree ("street|postcode": either one)
+agree_at = 0.5        # word overlap at which two names agree
+chars_at = 0.8        # or characters in common (one typo)
+models = true         # the default: hold the model's merges too
+# rules: by default every match rule that does not compare the key (here name-postcode)
+
+# Candidate rules find possible duplicates for the steward queue; they never merge.
+[[candidate_rules]]
+name = "same-name"
+kind = "normalised"
+fields = ["name"]
+
+# Named normalisers (src/concilium/normalise.py); vocab:, drop: and null_if: read the SKOS
+# schemes in vocab/. A field's normaliser is used wherever its values are compared.
+[normalisers]
+org_name = ["nfkc", "casefold", "translit:cyrillic", "fold_accents", "fold_digraphs",
+            "punctuation", "null_if:placeholders", "vocab:org-abbreviations", "vocab:legal-forms"]
+org_key = ["nfkc", "casefold", "translit:cyrillic", "fold_accents", "fold_digraphs",
+           "punctuation", "null_if:placeholders", "vocab:org-abbreviations", "drop:legal-forms",
+           "drop:noise-words", "sort_words"]
+place = ["nfkc", "casefold", "translit:cyrillic", "fold_accents", "fold_digraphs",
+         "punctuation", "null_if:placeholders"]
+registry_id = ["id", "confusables", "strip_zeros"]
+
+[normalise.fields]
+name = "org_name"
+city = "place"
+registry_id = "registry_id"
+postcode = ["nfkc", "casefold", "punctuation", "null_if:placeholders", "postcode"]
+phone = ["nfkc", "casefold", "punctuation", "null_if:placeholders", "phone"]
+founded_year = ["nfkc", "casefold", "punctuation", "null_if:placeholders"]
+
+[normalise.replace]   # the built-in text normal form, for fields with no normaliser
+limited = "ltd"
+and = ""
+
+# A record with no key that matches records of two different keys joins neither: a person
+# is asked which (if either) it belongs to.
+[keyless]
+bridges = "ask"
+
+[sources]
+precedence = ["registry", "crm", "web"]
+
+[attributes.name]
+survivorship = ["correction_supersedes", "confirmed_beats_proposed", "most_recent"]
+
+[attributes.city]
+survivorship = ["correction_supersedes", "most_recent"]
+
+[attributes.postcode]
+survivorship = ["correction_supersedes", "source_precedence", "most_recent"]
+
+[attributes.phone]
+survivorship = ["correction_supersedes", "most_recent"]
+
+# No recency rule: when sources disagree on the founding year, a person decides.
+[attributes.founded_year]
+survivorship = ["correction_supersedes", "confirmed_beats_proposed"]
+
+[[views]]
+name = "current"
+
+[[views]]
+name = "confirmed_only"
+only_confirmed = true
+
+# The probabilistic tier (step 4): a fixed Splink model, trained once with `concilium splink-train`
+# on the repository's own synthetic generator (bench/generate.py, 1000 organisations, seed 7),
+# never on the records it is evaluated on. It scores the blocked pairs no rule merged; the key
+# guard and the keyless-bridge guard hold its merges as they hold the rules'. The thresholds
+# are the engine's defaults, not tuned.
+[probabilistic]
+name = "org-model"
+model = "../models/organisations.json"
+model_sha256 = "2faf2b58cd329f55e7b867776127339a56a70a098f93d5ca6165a9774ba21e08"
+# Thresholds left at the defaults (not tuned): ask_at = 0.5 (below it nothing happens); merge_at
+# = 0.99, the default for every model whose file records no labelled validation at a lower
+# threshold (as this one). Between the two, a person is asked.
+normalise = { name = "org_key" }   # legal form and word order do not matter, as for name-postcode
+# Like the name-postcode rule, the model is used only when at least one record of the pair has
+# no registry id: records with keys on both sides rely on the key rules and the key guard (two
+# different keys are strong evidence of two organisations, which a model that weighs each field
+# alone can be outvoted on by an agreeing name, address and phone).
+when_key_missing = true
+
+[probabilistic.training]
+blocking = [["postcode"], ["name"], ["phone"], ["registry_id"]]
+deterministic = [["registry_id"]]
+recall = 0.8
+em_blocking = [["postcode"], ["name"]]
+max_pairs = 1e6
+seed = 1
+comparisons = [
+  { kind = "JaroWinklerAtThresholds", column = "name", args = [[0.95, 0.88]] },
+  { kind = "JaroWinklerAtThresholds", column = "city", args = [[0.9]] },
+  { kind = "ExactMatch", column = "postcode" },
+  { kind = "ExactMatch", column = "phone" },
+  { kind = "DamerauLevenshteinAtThresholds", column = "registry_id", args = [[1]] },
+  { kind = "ExactMatch", column = "founded_year" },
+]

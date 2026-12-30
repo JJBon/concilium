@@ -1,0 +1,37 @@
+# Lesson 5: fuzzy matching with a trained model (the probabilistic tier, Splink).
+#
+# Laid over entity.toml with --add, e.g.:
+#   python tutorial/tour.py match reg06 inv06 --add tutorial/data/fuzzy.toml
+#
+# The model was trained once, with `concilium splink-train`, on made-up organisations from the
+# repository's generator (bench/generate.py, 600 businesses with hard negatives), never on the
+# tutorial's own records. Training it again (bench/train_models.py tutorial) writes the same file.
+# The engine only reads the file: it never trains, and refuses a file whose hash is not this one.
+
+[probabilistic]
+name = "larkhaven-model"
+model = "fuzzy-model.json"
+model_sha256 = "c195585c8ea90266ebade8fe6c5b53ff4d72556c58b8800076d5315a29379832"
+# Like the name-postcode rule: the model is only used when at least one record has no registry
+# id. Two records with different ids are kept apart by the key, however alike they look.
+when_key_missing = true
+# Thresholds left at their defaults: a person is asked from ask_at = 0.5; the pair merges at
+# merge_at = 0.99. A model may merge lower only if its file records a test on held-out labelled
+# data at that threshold (a validation); this one records none.
+
+[probabilistic.training]
+# Compare these fields, each in levels from "the same" down to "nothing alike".
+comparisons = [
+  { kind = "JaroWinklerAtThresholds", column = "name", args = [[0.95, 0.88]] },
+  { kind = "ExactMatch", column = "postcode" },
+  { kind = "ExactMatch", column = "phone" },
+  { kind = "ExactMatch", column = "registry_id" },
+]
+blocking = [["postcode"], ["name"], ["phone"]]   # only pairs that share one of these (lesson 4)
+deterministic = [["registry_id"]]                # to estimate how many pairs are matches at all
+recall = 0.8
+em_blocking = [["postcode"], ["name"]]
+max_pairs = 1e6
+seed = 1
+hard_negatives = true    # the training data holds look-alikes that are different businesses
+labels = "true_org"      # and says which records are the same: m comes from the true pairs

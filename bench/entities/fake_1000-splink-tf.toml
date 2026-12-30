@@ -1,0 +1,101 @@
+# Splink's fake_1000 people, fourth configuration: fake_1000-splink with Splink's term-frequency
+# adjustments kept, as the reference model has them (the exact match of a first name and of an
+# e-mail address, and city): agreeing on a rare value counts more than on a common one. The
+# frequencies are a fixed table written at training next to the model and pinned by SHA-256; the
+# engine never counts them at run time.
+#
+# The table holds the dataset's own values, so neither file is kept in the repository:
+# bench/public.py trains the model on fake_1000 (as Splink's own example does) into the local
+# data cache, then pins both files' hashes in this definition at run time. The thresholds are
+# the engine's defaults.
+
+[entity]
+name = "person"
+
+[fields]
+record_id = "record_id"
+source = "source"
+observed_at = "observed_at"   # empty: no recency information
+
+[key]
+fields = ["email"]
+
+[[match_rules]]
+name = "exact-email"
+kind = "exact"
+fields = ["email"]
+
+[[match_rules]]
+name = "name-dob"
+kind = "normalised"
+fields = ["first_name", "surname", "dob"]
+
+[[match_rules]]
+name = "surname-dob-city"
+kind = "normalised"
+fields = ["surname", "dob", "city"]
+
+[[match_rules]]
+name = "first-surname-city"
+kind = "normalised"
+fields = ["first_name", "surname", "city"]
+
+[[candidate_rules]]
+name = "surname-dob"
+kind = "normalised"
+fields = ["surname", "dob"]
+
+[[candidate_rules]]
+name = "first-dob"
+kind = "normalised"
+fields = ["first_name", "dob"]
+
+[attributes.first_name]
+survivorship = ["most_recent"]
+
+[attributes.surname]
+survivorship = ["most_recent"]
+
+[attributes.dob]
+survivorship = ["most_recent"]
+
+[attributes.city]
+survivorship = ["most_recent"]
+
+[[views]]
+name = "current"
+
+# Named normalisers (step 2): names and places in Unicode NFKC, case and accents folded,
+# punctuation out; dates of birth read from any common written form.
+[normalisers]
+text = ["nfkc", "casefold", "fold_accents", "punctuation"]
+
+[normalise.fields]
+first_name = "text"
+surname = "text"
+city = "text"
+dob = ["date"]
+email = ["nfkc", "casefold"]
+
+[probabilistic]
+name = "splink-fake-1000-tf"
+# model, model_sha256, term_frequencies, term_frequencies_sha256: set by bench/public.py
+# Thresholds left at the defaults (not tuned): ask_at = 0.5 (below it nothing happens); merge_at
+# = 0.99, the default for every model whose file records no labelled validation at a lower
+# threshold (as this one). Between the two, a person is asked.
+
+[probabilistic.training]
+blocking = [["first_name"], ["surname"], ["dob"], ["email"]]
+deterministic = [["first_name", "surname"]]
+recall = 0.7
+em_blocking = [["first_name", "surname"], ["email"]]
+max_pairs = 1e7
+seed = 1
+term_frequencies = true   # keep Splink's adjustments, and write the frequency table
+comparisons = [
+  { kind = "NameComparison", column = "first_name" },
+  { kind = "JaroAtThresholds", column = "surname" },
+  { kind = "DateOfBirthComparison", column = "dob", input_is_string = true },
+  { kind = "ExactMatch", column = "city", term_frequency_adjustments = true },
+  { kind = "EmailComparison", column = "email" },
+]

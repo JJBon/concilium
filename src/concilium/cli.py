@@ -1,0 +1,439 @@
+"""A small CLI for developers, tests and demos."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+from .config import EntityType
+from .engine import DefinitionChanged, Engine
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="concilium", description=__doc__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    run = sub.add_parser("run", help="load a table in batch mode and print a summary")
+    run.add_argument("entity_type", help="entity type definition (TOML)")
+    run.add_argument("source", help="CSV, Parquet or JSON file")
+    run.add_argument("--db", help="DuckDB file to keep the state in (default: in memory)")
+    run.add_argument("--queue", action="store_true", help="print the steward queue as JSON")
+    run.add_argument("--rdf", help="write the lineage as Turtle to this file")
+    run.add_argument(
+        "--pairs",
+        help="the pairs table of a matcher whose pairs are passed in (probabilistic.matcher): "
+        "record_id_l, record_id_r, match_probability (see concilium.matching)",
+    )
+    rank = sub.add_parser(
+        "rank-sources",
+        help="estimate a source ranking from agreement between sources (no gold labels)",
+    )
+    rank.add_argument("entity_type", help="entity type definition (TOML)")
+    rank.add_argument("source", help="CSV, Parquet or JSON file")
+    rank.add_argument("--out", required=True, help="the ranking file to write (JSON)")
+    rank.add_argument("--attribute", action="append", help="only these attributes (repeatable)")
+    tr = sub.add_parser(
+        "splink-train",
+        help="train the probabilistic tier's Splink model (needs concilium[splink]); the engine "
+        "never trains at run time",
+    )
+    tr.add_argument("entity_type", help="entity type definition with [probabilistic.training]")
+    tr.add_argument("source", help="CSV, Parquet or JSON file to train on")
+    tr.add_argument("--out", required=True, help="the model file to write (JSON, kept in git)")
+    tr.add_argument(
+        "--validate",
+        metavar="FILE",
+        help="a held-out labelled file, not used for training: the model's precision and recall "
+        "at [probabilistic.training.validation] merge_at are written into the model file",
+    )
+    tr.add_argument("--validate-name", help="the name to record for that file (default: its name)")
+    vm = sub.add_parser(
+        "validate-matcher",
+        help="compute the validation record of a matcher whose pairs are passed in, from its "
+        "pairs on a held-out labelled set and that set's true clusters",
+    )
+    vm.add_argument("entity_type", help="entity type definition with [probabilistic] matcher")
+    vm.add_argument("records", help="the held-out labelled set (CSV, Parquet or JSON)")
+    vm.add_argument("--pairs", required=True, help="the matcher's pairs on that set")
+    vm.add_argument(
+        "--labels", required=True, help="the set's column with each record's true entity"
+    )
+    vm.add_argument(
+        "--training",
+        required=True,
+        help="the records the matcher was trained or tuned on (the overlap is checked)",
+    )
+    vm.add_argument("--merge-at", type=float, default=0.99, help="the threshold (default 0.99)")
+    vm.add_argument("--set-name", help="the name to record for the set (default: its file name)")
+    vm.add_argument("--out", required=True, help="the validation record to write (JSON)")
+    rl = sub.add_parser(
+        "reload",
+        help="score every stored record again (after a matcher or Splink upgrade); keeps "
+        "people's decisions",
+    )
+    rl.add_argument("entity_type", help="entity type definition (TOML)")
+    rl.add_argument("--db", required=True, help="the DuckDB file that keeps the state")
+    rl.add_argument("--pairs", help="a matcher whose pairs are passed in: pairs of every record")
+    dc = sub.add_parser(
+        "decide",
+        help="a person answers one steward question (or revises a decision) in the terminal; "
+        "recorded as the person running it",
+    )
+    dc.add_argument("entity_type", help="entity type definition (TOML)")
+    dc.add_argument("--db", required=True, help="the DuckDB file that keeps the state")
+    which = dc.add_mutually_exclusive_group(required=True)
+    which.add_argument("--item", help="the queue item to answer (a conflict or a pair)")
+    which.add_argument("--decision", help="an earlier decision of a person, to revise")
+    dc.add_argument("--choice", help="the answer, one of the options shown (else asked)")
+    dc.add_argument(
+        "--person",
+        default=os.environ.get("CONCILIUM_PERSON"),
+        help="who decides: you (default: $CONCILIUM_PERSON)",
+    )
+    dc.add_argument(
+        "--accepts",
+        help="a model's proposal id that this answer accepts (kept only if it proposed the same "
+        "answer)",
+    )
+    dc.add_argument(
+        "--yes",
+        action="store_true",
+        help="record without asking for confirmation (in a terminal it shows the question and "
+        "the choice and asks first; with no terminal to ask in, --yes is required)",
+    )
+    pf = sub.add_parser(
+        "profile",
+        help="profile a raw file before modelling it: per-column counts and format patterns, "
+        "and suggested record id, source, time, keys and match pairs, each with a reason",
+    )
+    pf.add_argument("file", help="CSV, Parquet or JSON (lines) file")
+    pf.add_argument(
+        "--sample",
+        type=int,
+        default=None,
+        help="profile at most this many rows, a repeatable random sample (default 100000)",
+    )
+    pf.add_argument(
+        "--examples",
+        type=int,
+        default=0,
+        metavar="K",
+        help="also show up to K of each column's most common values (synthetic data only; "
+        "default 0: no values, only counts and patterns)",
+    )
+    pf.add_argument("--json", action="store_true", help="print the profile as JSON, for agents")
+    ig = sub.add_parser(
+        "ingest",
+        help="add JSON-lines records from a stream (or a file) in micro-batches, one "
+        "transaction per batch; see docs/ingest.md",
+    )
+    ig.add_argument("--entity", required=True, help="entity type definition (TOML)")
+    ig.add_argument("--db", required=True, help="the DuckDB file that keeps the state")
+    ig.add_argument(
+        "--jsonl", required=True, metavar="FILE", help="JSON lines to read; - for standard input"
+    )
+    ig.add_argument(
+        "--batch-size", type=int, default=100, help="records per batch, at most (default 100)"
+    )
+    ig.add_argument(
+        "--max-wait",
+        type=float,
+        default=2.0,
+        help="seconds a record waits before its partial batch is added (default 2)",
+    )
+    ig.add_argument(
+        "--on-error",
+        choices=("stop", "skip"),
+        default="stop",
+        help="a bad line: stop there (default; the lines before it are added) or skip it",
+    )
+    ig.add_argument(
+        "--busy-timeout",
+        type=float,
+        default=30.0,
+        help="seconds a batch waits for another writer to finish (default 30), then stops",
+    )
+    mc = sub.add_parser(
+        "mcp",
+        help="run the MCP server for agents over stdio (needs concilium[mcp]); see docs/mcp.md",
+    )
+    mc.add_argument("--entity", required=True, help="entity type definition (TOML), fixed")
+    mc.add_argument("--db", required=True, help="the DuckDB file that keeps the state, fixed")
+    mc.add_argument(
+        "--person",
+        default=os.environ.get("CONCILIUM_PERSON"),
+        help="the person who answers the decision prompts (default: $CONCILIUM_PERSON); never "
+        "taken from a tool call",
+    )
+    mc.add_argument(
+        "--allow-dir",
+        action="append",
+        default=[],
+        help="a directory the load and profile tools may read files from (repeatable; none: "
+        "both are off)",
+    )
+    mc.add_argument(
+        "--read-only", action="store_true", help="no load, profile, add, propose or decide"
+    )
+    mc.add_argument(
+        "--agent", default="mcp-agent", help="the id proposals are recorded under (a Model)"
+    )
+    mc.add_argument(
+        "--strict",
+        action="store_true",
+        default=_env_flag("CONCILIUM_STRICT"),
+        help="no tool records a decision, even when the client can ask the person: resolve and "
+        "revise return the question, the options and the concilium decide command for the "
+        "person to run (default: $CONCILIUM_STRICT=1); recommended beyond the tutorial",
+    )
+    args = p.parse_args(argv)
+
+    if args.cmd == "decide":
+        return _decide(args)
+    if args.cmd == "mcp":
+        try:
+            from .mcp_server import serve
+        except ImportError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        return serve(
+            entity=args.entity,
+            db=args.db,
+            person=args.person,
+            allow_dirs=args.allow_dir,
+            read_only=args.read_only,
+            agent=args.agent,
+            strict=args.strict,
+        )
+
+    if args.cmd == "profile":
+        return _profile(args)
+    if args.cmd == "ingest":
+        return _ingest(args)
+
+    from .backend import DuckDBBackend
+
+    if args.cmd == "splink-train":
+        import tomllib
+        from pathlib import Path
+
+        from .splink_adapter import train
+
+        with open(args.entity_type, "rb") as f:
+            d = tomllib.load(f)
+        done = train(
+            d,
+            args.source,
+            args.out,
+            base_dir=Path(args.entity_type).parent,
+            validation=args.validate,
+            validation_name=args.validate_name,
+        )
+        for t in done["tf_removed"]:
+            print(f"# term-frequency adjustment removed: {t}", file=sys.stderr)
+        for t in done["defaulted"]:
+            print(f"# not trained, Splink's default written: {t}", file=sys.stderr)
+        v = done["validation"]
+        if v:
+            print(
+                f"# validated on {v['set']} at {v['merge_at']}: precision {v['precision']:.4f}, "
+                f"recall {v['recall']:.4f} ({v['merged_pairs']} pairs merged, "
+                f"{v['true_pairs']} true pairs)",
+                file=sys.stderr,
+            )
+        default = min(v["merge_at"], 0.99) if v else 0.99
+        print(f"# merge_at defaults to {default}", file=sys.stderr)
+        print(f'model = "{args.out}"\nmodel_sha256 = "{done["sha256"]}"')
+        if done["term_frequencies"]:
+            t = done["term_frequencies"]
+            print(f"# term-frequency table {t['path']} (recorded in the model, used by default)")
+        return 0
+
+    if args.cmd == "validate-matcher":
+        import tomllib
+        from pathlib import Path
+
+        from .matching import validate_matcher
+
+        with open(args.entity_type, "rb") as f:
+            d = tomllib.load(f)
+        done = validate_matcher(
+            d,
+            args.records,
+            args.pairs,
+            labels=args.labels,
+            training=args.training,
+            out=args.out,
+            merge_at=args.merge_at,
+            set_name=args.set_name,
+            base_dir=Path(args.entity_type).parent,
+        )
+        v = done["validation"]
+        print(
+            f"# validated {v['matcher']} {v['matcher_version']} on {v['set']} at "
+            f"{v['merge_at']}: precision {v['precision']:.4f}, recall {v['recall']:.4f} "
+            f"({v['merged_pairs']} pairs merged, {v['true_pairs']} true pairs, "
+            f"{v['overlap']} records equal to training records)",
+            file=sys.stderr,
+        )
+        print(f'validation = "{args.out}"\nvalidation_sha256 = "{done["sha256"]}"')
+        return 0
+
+    if args.cmd == "reload":
+        try:  # a reload rebuilds the store with the definition given, a changed one included
+            engine = Engine(
+                EntityType.from_toml(args.entity_type),
+                DuckDBBackend(args.db),
+                definition_changed="rebuild",
+            )
+            print(json.dumps(engine.reload(pairs=args.pairs)))
+        except DefinitionChanged as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        return 0
+
+    if args.cmd == "rank-sources":
+        import tomllib
+        from pathlib import Path
+
+        from . import trust
+
+        with open(args.entity_type, "rb") as f:
+            d = trust.without_ranking(tomllib.load(f))
+        et = EntityType.from_dict(d, base_dir=Path(args.entity_type).parent)
+        engine = Engine(et, DuckDBBackend(None))
+        engine.load_batch(args.source)
+        digest = trust.write(trust.estimate(engine, args.attribute), args.out)
+        print(f'ranking = "{args.out}"\nranking_sha256 = "{digest}"')
+        return 0
+
+    # a batch load replaces every record and rebuilds every entity: a store built with another
+    # definition is rebuilt with this one (people's decisions are kept)
+    engine = Engine(
+        EntityType.from_toml(args.entity_type), DuckDBBackend(args.db), definition_changed="rebuild"
+    )
+    stats = engine.load_batch(args.source, pairs=args.pairs)
+    print(json.dumps(stats))
+    if args.queue:
+        print(json.dumps(engine.steward_queue(), indent=2, default=str))
+    if args.rdf:
+        from .ontology import validate
+
+        g = engine.to_rdf()
+        conforms, report = validate(g)
+        g.serialize(args.rdf, format="turtle")
+        if not conforms:
+            print(report, file=sys.stderr)
+            return 1
+    return 0
+
+
+def _profile(args) -> int:
+    from .profile import DEFAULT_SAMPLE, format_profile, profile_file
+
+    try:
+        p = profile_file(
+            args.file,
+            sample=DEFAULT_SAMPLE if args.sample is None else args.sample,
+            examples=args.examples,
+        )
+    except (ValueError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    print(json.dumps(p, indent=2) if args.json else format_profile(p))
+    return 0
+
+
+def _ingest(args) -> int:
+    from .ingest import ingest
+
+    try:
+        if args.jsonl == "-":
+            stream = getattr(sys.stdin, "buffer", sys.stdin)
+            return ingest(
+                args.entity,
+                args.db,
+                stream,
+                batch_size=args.batch_size,
+                max_wait=args.max_wait,
+                on_error=args.on_error,
+                busy_timeout=args.busy_timeout,
+            )
+        with open(args.jsonl, "rb") as f:
+            return ingest(
+                args.entity,
+                args.db,
+                f,
+                batch_size=args.batch_size,
+                max_wait=args.max_wait,
+                on_error=args.on_error,
+                busy_timeout=args.busy_timeout,
+            )
+    except (ValueError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _decide(args) -> int:
+    """``concilium decide``: shows the question, takes the person's choice, records it."""
+    from .backend import DuckDBBackend, WriterBusy
+    from .config import ConfigError
+    from .engine import GuardError, Person
+    from .steward import NotAnswerable, question_for, record, revision_for
+
+    if not args.person or not args.person.strip():
+        print(
+            "error: who decides? give --person NAME or set CONCILIUM_PERSON: the decision is "
+            "recorded as the person running this command",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        engine = Engine(EntityType.from_toml(args.entity_type), DuckDBBackend(args.db))
+        q = (
+            revision_for(engine, args.decision)
+            if args.decision
+            else question_for(engine, args.item)
+        )
+        print(q.text)
+        print()
+        for i, o in enumerate(q.options, 1):
+            print(f"  {i}. {o}" + (f"  ({q.labels[o]})" if o in q.labels else ""))
+        choice = args.choice
+        if choice is None:
+            if not sys.stdin.isatty():
+                print("error: give --choice (one of the options above)", file=sys.stderr)
+                return 2
+            got = input("Your answer (a number or the option; empty to leave it open): ").strip()
+            if not got:
+                print("Nothing recorded.")
+                return 1
+            choice = (
+                q.options[int(got) - 1] if got.isdigit() and 0 < int(got) <= len(q.options) else got
+            )
+        if choice not in q.options:
+            print(f"error: {choice!r} is not one of the options {list(q.options)}", file=sys.stderr)
+            return 2
+        if not args.yes:
+            if not sys.stdin.isatty():
+                print("error: confirm with --yes (no terminal to ask in)", file=sys.stderr)
+                return 2
+            ok = input(f"Record {choice!r} as the decision of {args.person}? [y/N] ")
+            if ok.strip().lower() not in ("y", "yes"):
+                print("Nothing recorded.")
+                return 1
+        ids = record(engine, q, choice, Person(args.person.strip()), accepts=args.accepts)
+    except (NotAnswerable, ConfigError, GuardError, WriterBusy, ValueError, KeyError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    print(f"Recorded {', '.join(ids)}: {choice!r}, decided by {args.person.strip()}.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

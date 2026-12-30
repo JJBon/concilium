@@ -1,0 +1,28 @@
+# Data fusion, Book: each bookstore listing is a record, the ISBN is the business key, and the
+# author list is the attribute to fuse. The listings carry no dates and no status, and nothing
+# says which bookstore to trust, so a user has no survivorship rule that settles a
+# disagreement: every book whose listings disagree becomes a conflict for a person.
+# This variant fuses `authors_norm`: the author list normalised in the pipeline before the
+# engine (the paper's normal form: order kept, first and last names, middle names dropped).
+
+[entity]
+name = "book"
+
+[fields]
+record_id = "record_id"
+source = "source"
+observed_at = "observed_at"
+
+[key]
+fields = ["isbn"]
+
+[[match_rules]]
+name = "same-isbn"
+kind = "normalised"
+fields = ["isbn"]
+
+[attributes.authors_norm]
+survivorship = ["most_recent"]   # no dates: a no-op, kept to show the rule a user would try
+
+[[views]]
+name = "current"

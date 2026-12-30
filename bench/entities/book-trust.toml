@@ -1,0 +1,37 @@
+# Data fusion, Book: each bookstore listing is a record, the ISBN (normalised to ISBN-13) is the
+# business key, and the author list (normalised by the engine's name_list normaliser: the
+# paper's normal form) is the attribute to fuse. The listings carry no dates and no status.
+# This variant weights each store's vote by its estimated trust (the ranking's agreement rate,
+# estimated from the listings with no gold data) and breaks what is still tied by the ranking
+# (most_sources, then ranked_sources). Ties after both stay a conflict.
+
+[entity]
+name = "book"
+
+[fields]
+record_id = "record_id"
+source = "source"
+observed_at = "observed_at"
+
+[key]
+fields = ["isbn"]
+
+[[match_rules]]
+name = "same-isbn"
+kind = "normalised"
+fields = ["isbn"]
+
+[normalise.fields]
+isbn = ["isbn"]
+authors = ["name_list"]
+
+[attributes.authors]
+survivorship = ["most_sources", "ranked_sources"]
+
+[[views]]
+name = "current"
+
+[sources]
+trust = "ranking"
+ranking = "filled-by-the-runner.json"   # bench/public.py computes it from the listings
+ranking_sha256 = ""

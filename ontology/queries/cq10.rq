@@ -1,0 +1,12 @@
+# CQ10 Which source record corrects which other record?
+# Parameters: (none)
+PREFIX mdm: <https://w3id.org/concilium/core#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+SELECT ?correction ?corrected WHERE {
+  ?correction mdm:corrects ?corrected .
+}
+ORDER BY ?correction

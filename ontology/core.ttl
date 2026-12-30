@@ -1,0 +1,365 @@
+@prefix mdm:  <https://w3id.org/concilium/core#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix owl:  <http://www.w3.org/2002/07/owl#> .
+@prefix rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+
+# The core ontology of Concilium: domain-neutral master data management.
+#
+# The lightest model that answers ontology/competency-questions.md. Every class and property
+# carries mdm:answers with the ids of the questions that need it. Lineage reuses W3C PROV-O,
+# labels and controlled values reuse SKOS. Domain and range are stated only where they are a
+# single class: in RDFS they infer types rather than reject data, so the closed-world checks
+# live in shapes.ttl instead.
+
+<https://w3id.org/concilium/core>
+    a owl:Ontology ;
+    rdfs:label "Concilium core ontology"@en ;
+    dcterms:license <https://www.apache.org/licenses/LICENSE-2.0> ;
+    owl:versionInfo "0.0.1" ;
+    owl:imports <http://www.w3.org/ns/prov-o#> .
+
+mdm:answers
+    a owl:AnnotationProperty ;
+    rdfs:label "answers"@en ;
+    rdfs:comment "The competency question ids (CQnn) that need this term."@en .
+
+#################################################################
+# Records, sources, entities
+#################################################################
+
+mdm:SourceRecord
+    a owl:Class ;
+    rdfs:subClassOf prov:Entity ;
+    rdfs:label "source record"@en ;
+    rdfs:comment "One record about one thing, as delivered by one source system. Never changed by the engine."@en ;
+    mdm:answers "CQ01", "CQ04", "CQ10", "CQ12" .
+
+mdm:Source
+    a owl:Class ;
+    rdfs:subClassOf prov:Agent ;
+    rdfs:label "source"@en ;
+    rdfs:comment "A system that delivers source records."@en ;
+    mdm:answers "CQ02" .
+
+mdm:Entity
+    a owl:Class ;
+    rdfs:label "master entity"@en ;
+    rdfs:comment "The real-world thing that one or more source records describe, as resolved by the engine. Not to be confused with prov:Entity."@en ;
+    mdm:answers "CQ01", "CQ02", "CQ09", "CQ12" .
+
+mdm:fromSource
+    a owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:subPropertyOf prov:wasAttributedTo ;
+    rdfs:domain mdm:SourceRecord ;
+    rdfs:range mdm:Source ;
+    rdfs:label "from source"@en ;
+    mdm:answers "CQ02" .
+
+mdm:businessKey
+    a owl:DatatypeProperty ;
+    rdfs:domain mdm:SourceRecord ;
+    rdfs:range xsd:string ;
+    rdfs:label "business key"@en ;
+    rdfs:comment "The record's business key value, as declared in the entity type definition (composite keys are joined)."@en ;
+    mdm:answers "CQ12" .
+
+mdm:resolvesTo
+    a owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain mdm:SourceRecord ;
+    rdfs:range mdm:Entity ;
+    rdfs:label "resolves to"@en ;
+    mdm:answers "CQ01", "CQ12" .
+
+mdm:corrects
+    a owl:ObjectProperty ;
+    rdfs:subPropertyOf prov:wasRevisionOf ;
+    rdfs:domain mdm:SourceRecord ;
+    rdfs:range mdm:SourceRecord ;
+    rdfs:label "corrects"@en ;
+    rdfs:comment "This record is a correction of that record from the same source: its values supersede the corrected one's."@en ;
+    mdm:answers "CQ10" .
+
+#################################################################
+# Rules
+#################################################################
+
+mdm:Rule
+    a owl:Class ;
+    rdfs:subClassOf prov:Plan ;
+    rdfs:label "rule"@en ;
+    rdfs:comment "A deterministic rule, declared in configuration under version control."@en ;
+    mdm:answers "CQ01", "CQ03" .
+
+mdm:MatchRule
+    a owl:Class ;
+    rdfs:subClassOf mdm:Rule ;
+    rdfs:label "match rule"@en ;
+    mdm:answers "CQ01" .
+
+mdm:ProbabilisticMatchRule
+    a owl:Class ;
+    rdfs:subClassOf mdm:MatchRule ;
+    rdfs:label "probabilistic match rule"@en ;
+    rdfs:comment "Match evidence from a matcher, used as a rule: a fixed, trained Splink model the engine runs (pinned by the hash of its file, never trained while the engine runs), or another matcher whose pairs are passed in. The matcher scores pairs; the engine applies the thresholds. Its decisions carry the matcher's version, the model's hash where there is one, the probability it gave and the threshold it merged at."@en ;
+    mdm:answers "CQ14", "CQ15" .
+
+mdm:matcher
+    a owl:DatatypeProperty ;
+    rdfs:domain mdm:ProbabilisticMatchRule ;
+    rdfs:range xsd:string ;
+    rdfs:label "matcher"@en ;
+    rdfs:comment "The name of the matcher that gives a probabilistic match rule its pairs: splink, for a Splink model the engine runs, or the name of another matcher."@en ;
+    mdm:answers "CQ14" .
+
+mdm:matcherVersion
+    a owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:range xsd:string ;
+    rdfs:label "matcher version"@en ;
+    rdfs:comment "The version of the matcher that gave the probability of a match decision (for Splink, the Splink release)."@en ;
+    mdm:answers "CQ14" .
+
+mdm:modelHash
+    a owl:DatatypeProperty ;
+    rdfs:range xsd:string ;
+    rdfs:label "model hash"@en ;
+    rdfs:comment "The SHA-256 of a probabilistic match rule's model file (or the matcher's settings), on the rule and on every match decision it made, where the matcher has one."@en ;
+    mdm:answers "CQ14" .
+
+mdm:matchProbability
+    a owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:range xsd:double ;
+    rdfs:label "match probability"@en ;
+    rdfs:comment "The probability a probabilistic match rule gave that two records describe the same entity, on its match decision or on the candidate it raised."@en ;
+    mdm:answers "CQ14", "CQ15" .
+
+mdm:mergeThreshold
+    a owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:range xsd:double ;
+    rdfs:label "merge threshold"@en ;
+    rdfs:comment "The probability at or above which the probabilistic match rule merged, when it made this match decision: the definition's merge_at, or the model's default. At most the decision's match probability."@en ;
+    mdm:answers "CQ14" .
+
+mdm:raisedBy
+    a owl:ObjectProperty ;
+    rdfs:domain mdm:MatchCandidate ;
+    rdfs:range mdm:Rule ;
+    rdfs:label "raised by"@en ;
+    rdfs:comment "The rule that put a pair of records in the steward queue."@en ;
+    mdm:answers "CQ15" .
+
+mdm:explanation
+    a owl:DatatypeProperty ;
+    rdfs:domain mdm:MatchCandidate ;
+    rdfs:range xsd:string ;
+    rdfs:label "explanation"@en ;
+    rdfs:comment "Why a rule raised a candidate, for the person deciding: for a probabilistic match rule, the comparison level each field fell in."@en ;
+    mdm:answers "CQ15" .
+
+mdm:SurvivorshipRule
+    a owl:Class ;
+    rdfs:subClassOf mdm:Rule ;
+    rdfs:label "survivorship rule"@en ;
+    rdfs:comment "A rule that picks which candidate value of an attribute survives into a view."@en ;
+    mdm:answers "CQ03" .
+
+#################################################################
+# Decisions: by a rule, proposed by a model, or made by a person
+#################################################################
+
+mdm:Decision
+    a owl:Class ;
+    rdfs:subClassOf prov:Activity ;
+    rdfs:label "decision"@en ;
+    rdfs:comment "A judgement about records, a conflict or a candidate. Has exactly one decider kind."@en ;
+    mdm:answers "CQ05", "CQ07", "CQ13" .
+
+mdm:MatchDecision
+    a owl:Class ;
+    rdfs:subClassOf mdm:Decision ;
+    rdfs:label "match decision"@en ;
+    rdfs:comment "That two source records describe (or do not describe) the same entity, decided by a match rule or by a person."@en ;
+    mdm:answers "CQ01", "CQ05" .
+
+mdm:StewardDecision
+    a owl:Class ;
+    rdfs:subClassOf mdm:Decision ;
+    rdfs:label "steward decision"@en ;
+    rdfs:comment "A decision about an item in the steward queue. A person's decision resolves the item; a model's is only a proposal for it."@en ;
+    mdm:answers "CQ03", "CQ05", "CQ07" .
+
+mdm:MatchCandidate
+    a owl:Class ;
+    rdfs:label "match candidate"@en ;
+    rdfs:comment "A pair of source records that may describe the same entity, which no rule settles: a possible duplicate in the steward queue."@en ;
+    mdm:answers "CQ11" .
+
+mdm:DeciderKind
+    a skos:ConceptScheme ;
+    skos:prefLabel "decider kinds"@en ;
+    mdm:answers "CQ07", "CQ13" .
+
+mdm:byRule   a skos:Concept ; skos:inScheme mdm:DeciderKind ; skos:prefLabel "rule"@en .
+mdm:byModel  a skos:Concept ; skos:inScheme mdm:DeciderKind ; skos:prefLabel "model proposal"@en .
+mdm:byPerson a skos:Concept ; skos:inScheme mdm:DeciderKind ; skos:prefLabel "person"@en .
+
+mdm:deciderKind
+    a owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain mdm:Decision ;
+    rdfs:range skos:Concept ;
+    rdfs:label "decider kind"@en ;
+    mdm:answers "CQ07", "CQ13" .
+
+mdm:decidedBy
+    a owl:ObjectProperty ;
+    rdfs:subPropertyOf prov:wasAssociatedWith ;
+    rdfs:domain mdm:Decision ;
+    rdfs:range prov:Agent ;
+    rdfs:label "decided by"@en ;
+    rdfs:comment "The person, or the model as a prov:SoftwareAgent, behind the decision."@en ;
+    mdm:answers "CQ05", "CQ07" .
+
+mdm:usedRule
+    a owl:ObjectProperty ;
+    rdfs:subPropertyOf prov:used ;
+    rdfs:domain mdm:Decision ;
+    rdfs:range mdm:Rule ;
+    rdfs:label "used rule"@en ;
+    mdm:answers "CQ01" .
+
+mdm:aboutRecord
+    a owl:ObjectProperty ;
+    rdfs:range mdm:SourceRecord ;
+    rdfs:label "about record"@en ;
+    rdfs:comment "A record that a match decision or a match candidate is about (two per pair)."@en ;
+    mdm:answers "CQ01", "CQ11" .
+
+mdm:sameEntity
+    a owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain mdm:Decision ;
+    rdfs:range xsd:boolean ;
+    rdfs:label "same entity"@en ;
+    mdm:answers "CQ01", "CQ05" .
+
+mdm:resolves
+    a owl:ObjectProperty ;
+    rdfs:domain mdm:StewardDecision ;
+    rdfs:label "resolves"@en ;
+    rdfs:comment "A person's decision settles this conflict or match candidate."@en ;
+    mdm:answers "CQ05", "CQ06", "CQ11", "CQ13" .
+
+mdm:proposesFor
+    a owl:ObjectProperty ;
+    rdfs:domain mdm:StewardDecision ;
+    rdfs:label "proposes for"@en ;
+    rdfs:comment "A model's proposal for this conflict or match candidate. Never settles it."@en ;
+    mdm:answers "CQ07" .
+
+mdm:supersedes
+    a owl:ObjectProperty ;
+    rdfs:subPropertyOf prov:wasRevisionOf ;
+    rdfs:domain mdm:StewardDecision ;
+    rdfs:range mdm:StewardDecision ;
+    rdfs:label "supersedes"@en ;
+    rdfs:comment "A person's decision that revises an earlier person's decision on the same item. Both are kept; only a decision no other supersedes is in force."@en ;
+    mdm:answers "CQ16" .
+
+mdm:acceptsProposal
+    a owl:ObjectProperty ;
+    rdfs:domain mdm:StewardDecision ;
+    rdfs:range mdm:StewardDecision ;
+    rdfs:label "accepts proposal"@en ;
+    mdm:answers "CQ07" .
+
+mdm:questionShown
+    a owl:DatatypeProperty ;
+    rdfs:domain mdm:Decision ;
+    rdfs:range xsd:string ;
+    rdfs:label "question shown"@en ;
+    rdfs:comment "The question, in plain language, that the person was shown when deciding."@en ;
+    mdm:answers "CQ05" .
+
+mdm:chosenValue
+    a owl:DatatypeProperty ;
+    rdfs:domain mdm:StewardDecision ;
+    rdfs:label "chosen value"@en ;
+    mdm:answers "CQ05" .
+
+mdm:reason
+    a owl:DatatypeProperty ;
+    rdfs:domain mdm:Decision ;
+    rdfs:range xsd:string ;
+    rdfs:label "reason"@en ;
+    rdfs:comment "The written reason a model gives for its proposal."@en ;
+    mdm:answers "CQ07" .
+
+#################################################################
+# Conflicts and claims
+#################################################################
+
+mdm:Conflict
+    a owl:Class ;
+    rdfs:label "conflict"@en ;
+    rdfs:comment "Within one view, the records of one entity give different values for one attribute and no rule settles it."@en ;
+    mdm:answers "CQ02", "CQ06" .
+
+mdm:Claim
+    a owl:Class ;
+    rdfs:subClassOf prov:Entity ;
+    rdfs:label "claim"@en ;
+    rdfs:comment "What one source record says about one attribute, kept when it takes part in a conflict."@en ;
+    mdm:answers "CQ02" .
+
+mdm:hasClaim
+    a owl:ObjectProperty ;
+    rdfs:domain mdm:Conflict ;
+    rdfs:range mdm:Claim ;
+    rdfs:label "has claim"@en ;
+    mdm:answers "CQ02" .
+
+mdm:aboutEntity
+    a owl:ObjectProperty ;
+    rdfs:range mdm:Entity ;
+    rdfs:label "about entity"@en ;
+    rdfs:comment "The entity a conflict or a view value is about."@en ;
+    mdm:answers "CQ02", "CQ09" .
+
+mdm:attribute
+    a owl:DatatypeProperty ;
+    rdfs:range xsd:string ;
+    rdfs:label "attribute"@en ;
+    rdfs:comment "The attribute name, as declared in the entity type definition."@en ;
+    mdm:answers "CQ02", "CQ03", "CQ09" .
+
+#################################################################
+# Views over one lineage
+#################################################################
+
+mdm:View
+    a owl:Class ;
+    rdfs:label "view"@en ;
+    rdfs:comment "One of several views over the same lineage (for example current, confirmed_only), each with its own survivorship."@en ;
+    mdm:answers "CQ03", "CQ09" .
+
+mdm:ViewValue
+    a owl:Class ;
+    rdfs:subClassOf prov:Entity ;
+    rdfs:label "view value"@en ;
+    rdfs:comment "The value of one attribute of one entity in one view, with its lineage."@en ;
+    mdm:answers "CQ03", "CQ04", "CQ08", "CQ09" .
+
+mdm:inView
+    a owl:ObjectProperty ;
+    rdfs:range mdm:View ;
+    rdfs:label "in view"@en ;
+    mdm:answers "CQ03", "CQ06", "CQ09" .
+
+mdm:selectedBy
+    a owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain mdm:ViewValue ;
+    rdfs:label "selected by"@en ;
+    rdfs:comment "The survivorship rule, or the person's steward decision, that made this the value. Deliberately not a PROV sub-property: prov:used would make the value an Activity."@en ;
+    mdm:answers "CQ03" .

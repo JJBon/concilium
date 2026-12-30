@@ -1,0 +1,316 @@
+{
+  "about": "Answer key for the Larkhaven tutorial data. Every name, address, phone and id is invented. 40 records from three sources describe 21 businesses. Values are for the 'current' view and are compared after normalisation (lower case, punctuation removed, 'limited' read as 'ltd', 'and' dropped), so 'Birch & Sons Hardware' and 'Birch and Sons Hardware' count as the same value.",
+  "sources": {
+    "registry": "The town's business registry. Legal names, registry ids and founding years. Always confirmed.",
+    "crm": "Larkhaven Supplies' sales CRM. Typed in by salespeople; 'proposed' when nobody has checked it.",
+    "invoicing": "Larkhaven Supplies' invoicing system. Confirmed: a paid invoice proves the details were used."
+  },
+  "entities": [
+    {
+      "id": "alder-bakery",
+      "records": ["reg01", "crm01", "inv01"],
+      "idea": "The same registry id in all three sources: exact key matching (lesson 2). The names differ, so source precedence picks the registry's legal name (lesson 7).",
+      "values": {
+        "name": {"value": "Alder Bakery Ltd", "reason": "The registry holds the legal name and is first in source precedence; the CRM's 'Alder Bakery & Cafe' is a shop sign, not the name."},
+        "street": {"value": "3 Market Square", "reason": "All sources agree."},
+        "postcode": {"value": "LH1 1AA", "reason": "All sources agree."},
+        "phone": {"value": "555 0101", "reason": "All sources agree."},
+        "founded_year": {"value": "1998", "reason": "Registry and invoicing agree; the CRM is silent."}
+      }
+    },
+    {
+      "id": "birch-sons",
+      "records": ["reg02", "crm02", "inv02"],
+      "idea": "The CRM typed the key as 'lrk 0002' (normalised key match) and invoicing has no key but the same name and postcode once '&'/'and' and capitals are normalised (lesson 3).",
+      "values": {
+        "name": {"value": "Birch & Sons Hardware", "reason": "All three names are the same after normalisation; any spelling of it is right."},
+        "street": {"value": "17 Fore Street", "reason": "All sources agree."},
+        "postcode": {"value": "LH1 4CD", "reason": "'lh1 4cd' is the same postcode in lower case."},
+        "phone": {"value": "555 0102", "reason": "All sources agree."},
+        "founded_year": {"value": "2004", "reason": "Only the registry gives it."}
+      }
+    },
+    {
+      "id": "copper-kettle",
+      "records": ["reg03", "crm03"],
+      "idea": "A newer phone number that nobody confirmed: confirmed beats proposed (lesson 7), and the confirmed_only view leaves the CRM out (lesson 9).",
+      "values": {
+        "name": {"value": "The Copper Kettle", "reason": "The registry's legal name wins by source precedence."},
+        "street": {"value": "8 Bridge Street", "reason": "Both sources agree."},
+        "postcode": {"value": "LH2 2BB", "reason": "Both sources agree."},
+        "phone": {"value": "555 0103", "reason": "The CRM's 555 0199 is newer but only proposed; a salesperson noted it from a flyer and nobody checked it."},
+        "founded_year": {"value": "2011", "reason": "Only the registry gives it."}
+      }
+    },
+    {
+      "id": "dunmore-print",
+      "records": ["reg04", "crm04", "inv04"],
+      "idea": "A chain (lesson 6): invoicing matches the CRM by name and postcode, the CRM matches the registry by key, but invoicing and the registry never match directly ('Printworks' and 'Print Works' differ). All three are one business.",
+      "values": {
+        "name": {"value": "Dunmore Print Works", "reason": "The registry's legal name wins by source precedence."},
+        "street": {"value": "1 Tannery Row", "reason": "All sources agree."},
+        "postcode": {"value": "LH2 1AA", "reason": "All sources agree."},
+        "phone": {"value": "555 0104", "reason": "All sources agree."},
+        "founded_year": {"value": "1979", "reason": "Only the registry gives it."}
+      }
+    },
+    {
+      "id": "elm-florist",
+      "records": ["reg05", "inv05", "inv05b"],
+      "idea": "A correction record (lesson 7): inv05b says inv05's phone was mistyped. The correction removes the wrong value before any other rule runs.",
+      "values": {
+        "name": {"value": "Elm Street Florist", "reason": "Both sources agree."},
+        "street": {"value": "22 Elm Street", "reason": "Both sources agree."},
+        "postcode": {"value": "LH3 3CC", "reason": "Both sources agree."},
+        "phone": {"value": "555 0105", "reason": "inv05's 555 0150 was a typo, corrected by inv05b."},
+        "founded_year": {"value": "2015", "reason": "Only the registry gives it."}
+      }
+    },
+    {
+      "id": "gorse-garage",
+      "records": ["reg06", "inv06"],
+      "idea": "A typo with no key: 'Gorse Hil Garage'. No exact or normalised rule can see it; the matching model of lesson 5 (fuzzy.toml) merges it, with a probability above 0.999.",
+      "values": {
+        "name": {"value": "Gorse Hill Garage", "reason": "The registry's legal name; 'Gorse Hil' is a typo in invoicing."},
+        "street": {"value": "40 Gorse Hill", "reason": "Both sources agree."},
+        "postcode": {"value": "LH4 4DD", "reason": "Both sources agree."},
+        "phone": {"value": "555 0106", "reason": "Both sources agree."},
+        "founded_year": {"value": "1992", "reason": "Only the registry gives it."}
+      }
+    },
+    {
+      "id": "juniper-accountants",
+      "records": ["reg07"],
+      "idea": "A wrong key (lesson 11): a salesperson copied Juniper Accountants' registry id onto Juniper Yoga Studio's CRM record. The engine trusts keys, so it merges the two: a false merge, and the yoga studio's address leaks into the accountants' current view. With the key guard (key-guard.toml, lesson 11) a person is asked instead.",
+      "values": {
+        "name": {"value": "Juniper Accountants", "reason": "The registry's legal name."},
+        "street": {"value": "5 Chapel Yard", "reason": "The registry's address. '11 Station Road' belongs to the yoga studio."},
+        "postcode": {"value": "LH1 7EE", "reason": "The registry's postcode. 'LH5 1FF' belongs to the yoga studio."},
+        "phone": {"value": "555 0107", "reason": "The registry's phone."},
+        "founded_year": {"value": "2001", "reason": "The registry's founding year."}
+      }
+    },
+    {
+      "id": "juniper-yoga",
+      "records": ["crm07"],
+      "idea": "The other half of the false merge: a salesperson copied Juniper Accountants' registry id onto this yoga studio's CRM record, and the engine trusts keys, so it merged two different businesses. The key guard (lesson 11) holds the merge and asks a person.",
+      "values": {
+        "name": {"value": "Juniper Yoga Studio", "reason": "Only the CRM knows it."},
+        "street": {"value": "11 Station Road", "reason": "Only the CRM knows it."},
+        "postcode": {"value": "LH5 1FF", "reason": "Only the CRM knows it."},
+        "phone": {"value": "555 0177", "reason": "Only the CRM knows it."},
+        "founded_year": {"value": "2019", "reason": "Only the CRM knows it (proposed)."}
+      }
+    },
+    {
+      "id": "harbour-fish-bar",
+      "records": ["reg08", "crm08"],
+      "idea": "The shop moved; the CRM still has the old address and no key. No rule may merge them, but the same name puts them in the steward queue as a possible duplicate (lesson 8). The same phone number is the clue a person uses; the matching model of lesson 5 scores them 0.962, below its merge threshold of 0.99, so it asks a person too.",
+      "values": {
+        "name": {"value": "Harbour Fish Bar", "reason": "Both sources agree."},
+        "street": {"value": "2 Quay Road", "reason": "The registry's address is newer (February 2026); the CRM's '9 Old Pier' dates from 2025, before the move."},
+        "postcode": {"value": "LH3 1QR", "reason": "The new address's postcode."},
+        "phone": {"value": "555 0108", "reason": "Both sources agree."},
+        "founded_year": {"value": "1985", "reason": "Only the registry gives it."}
+      }
+    },
+    {
+      "id": "hazel-books",
+      "records": ["reg09", "crm09"],
+      "idea": "Two views (lesson 9): the shop told a salesperson in March that it is moving. 'current' shows the newest information (the proposed new address); 'confirmed_only' keeps the confirmed old one.",
+      "values": {
+        "name": {"value": "Hazel Books", "reason": "Both sources agree."},
+        "street": {"value": "12 Quay Road", "reason": "The newest information, from the CRM in March 2026. The confirmed_only view rightly still shows 4 Mill Lane."},
+        "postcode": {"value": "LH3 1QS", "reason": "The new address's postcode."},
+        "phone": {"value": "555 0109", "reason": "Both sources agree."},
+        "founded_year": {"value": "2008", "reason": "Only the registry gives it."}
+      }
+    },
+    {
+      "id": "corner-shop-north",
+      "records": ["reg10"],
+      "idea": "A common name (lesson 8): two different shops called 'Corner Shop', in different streets with different registry ids. The engine rightly keeps them apart but asks a person.",
+      "values": {
+        "name": {"value": "Corner Shop", "reason": "Only the registry knows it."},
+        "street": {"value": "1 North Road", "reason": "Only the registry knows it."},
+        "postcode": {"value": "LH1 9HH", "reason": "Only the registry knows it."},
+        "phone": {"value": "555 0110", "reason": "Only the registry knows it."},
+        "founded_year": {"value": "1990", "reason": "Only the registry knows it."}
+      }
+    },
+    {
+      "id": "corner-shop-south",
+      "records": ["reg11"],
+      "idea": "The other Corner Shop.",
+      "values": {
+        "name": {"value": "Corner Shop", "reason": "Only the registry knows it."},
+        "street": {"value": "88 South Road", "reason": "Only the registry knows it."},
+        "postcode": {"value": "LH4 8JJ", "reason": "Only the registry knows it."},
+        "phone": {"value": "555 0111", "reason": "Only the registry knows it."},
+        "founded_year": {"value": "2003", "reason": "Only the registry knows it."}
+      }
+    },
+    {
+      "id": "mill-lane-motors-old",
+      "records": ["reg12"],
+      "idea": "A successor (lessons 8 and 12): the old company (founded 1990) closed and a new company with the same name took over the same garage in 2025, with a new registry id. Same name, same address, same phone: still two businesses. The 'when_key_missing' guard on the name-postcode rule is what keeps them apart.",
+      "values": {
+        "name": {"value": "Mill Lane Motors", "reason": "Only the registry knows it."},
+        "street": {"value": "30 Mill Lane", "reason": "Only the registry knows it."},
+        "postcode": {"value": "LH2 5KK", "reason": "Only the registry knows it."},
+        "phone": {"value": "555 0112", "reason": "Only the registry knows it."},
+        "founded_year": {"value": "1990", "reason": "Only the registry knows it."}
+      }
+    },
+    {
+      "id": "mill-lane-motors-new",
+      "records": ["reg13"],
+      "idea": "The successor company.",
+      "values": {
+        "name": {"value": "Mill Lane Motors", "reason": "Only the registry knows it."},
+        "street": {"value": "30 Mill Lane", "reason": "Only the registry knows it."},
+        "postcode": {"value": "LH2 5KK", "reason": "Only the registry knows it."},
+        "phone": {"value": "555 0112", "reason": "Only the registry knows it."},
+        "founded_year": {"value": "2025", "reason": "Only the registry knows it."}
+      }
+    },
+    {
+      "id": "nettle-thistle",
+      "records": ["reg14", "inv14"],
+      "idea": "A real conflict (lesson 8): two confirmed sources give different founding years and no rule may pick. A person decides.",
+      "values": {
+        "name": {"value": "Nettle & Thistle Tea Room", "reason": "Both names are the same after normalisation."},
+        "street": {"value": "6 Abbey Walk", "reason": "Both sources agree."},
+        "postcode": {"value": "LH3 6LL", "reason": "Both sources agree."},
+        "phone": {"value": "555 0114", "reason": "Both sources agree."},
+        "founded_year": {"value": "1987", "reason": "The registry records the legal founding; the invoicing system took 1988 from the date of the first invoice."}
+      }
+    },
+    {
+      "id": "oakfield-bikes",
+      "records": ["crm15"],
+      "idea": "A lone sales lead (lesson 1): one proposed record with no key is still an entity. With nothing confirmed, it has no values in the confirmed_only view (lesson 9).",
+      "values": {
+        "name": {"value": "Oakfield Bike Repair", "reason": "Only the CRM knows it."},
+        "street": {"value": "3 Oak Lane", "reason": "Only the CRM knows it."},
+        "postcode": {"value": "LH5 2MM", "reason": "Only the CRM knows it."},
+        "phone": {"value": "555 0115", "reason": "Only the CRM knows it."},
+        "founded_year": {"value": null, "reason": "No source gives it, so no value is right."}
+      }
+    },
+    {
+      "id": "wren-joinery",
+      "records": ["reg16", "crm16"],
+      "idea": "An abbreviation with no key: 'Co' and 'Company'. Today's normalisation does not know they are the same word; adding company = \"co\" to [normalise.replace] fixes it (lessons 3 and 12), and the matching model of lesson 5 finds it too.",
+      "values": {
+        "name": {"value": "Wren & Co Joinery", "reason": "The registry's legal name."},
+        "street": {"value": "14 Timber Yard", "reason": "Both sources agree."},
+        "postcode": {"value": "LH4 1NN", "reason": "Both sources agree."},
+        "phone": {"value": "555 0116", "reason": "Both sources agree."},
+        "founded_year": {"value": "1996", "reason": "Only the registry gives it."}
+      }
+    },
+    {
+      "id": "quarry-pottery",
+      "records": ["reg17", "inv17"],
+      "idea": "A confirmed move (lesson 7): invoicing has the new address, newer than the registry's. Most recent wins.",
+      "values": {
+        "name": {"value": "Quarry Pottery", "reason": "Both sources agree."},
+        "street": {"value": "19 Harbour Steps", "reason": "Invoicing's address (March 2026) is newer than the registry's (October 2025) and confirmed."},
+        "postcode": {"value": "LH3 2PQ", "reason": "The new address's postcode."},
+        "phone": {"value": "555 0117", "reason": "Both sources agree."},
+        "founded_year": {"value": "2012", "reason": "Only the registry gives it."}
+      }
+    },
+    {
+      "id": "tidewater-boatyard",
+      "records": ["reg18", "crm18", "inv18"],
+      "idea": "The easy case (lesson 1): three sources, one key, every value agrees.",
+      "values": {
+        "name": {"value": "Tidewater Boatyard", "reason": "All sources agree."},
+        "street": {"value": "1 Slipway", "reason": "All sources agree."},
+        "postcode": {"value": "LH3 8RR", "reason": "All sources agree."},
+        "phone": {"value": "555 0118", "reason": "All sources agree."},
+        "founded_year": {"value": "1971", "reason": "Registry and CRM agree."}
+      }
+    },
+    {
+      "id": "upland-wool",
+      "records": ["reg19", "inv19"],
+      "idea": "Another easy case: two sources, one key.",
+      "values": {
+        "name": {"value": "Upland Wool Shop", "reason": "Both sources agree."},
+        "street": {"value": "7 Fleece Lane", "reason": "Both sources agree."},
+        "postcode": {"value": "LH4 6SS", "reason": "Both sources agree."},
+        "phone": {"value": "555 0119", "reason": "Both sources agree."},
+        "founded_year": {"value": "2017", "reason": "Only the registry gives it."}
+      }
+    },
+    {
+      "id": "velvet-moth",
+      "records": ["crm20", "inv20"],
+      "idea": "Not registered yet (lesson 2): neither record has a key, so the name-postcode rule is the only way they can match.",
+      "values": {
+        "name": {"value": "Velvet Moth Vintage", "reason": "Both sources agree."},
+        "street": {"value": "25 Lantern Street", "reason": "Both sources agree."},
+        "postcode": {"value": "LH1 3TT", "reason": "Both sources agree."},
+        "phone": {"value": "555 0120", "reason": "Both sources agree."},
+        "founded_year": {"value": null, "reason": "No source gives it, so no value is right."}
+      }
+    }
+  ],
+  "steward_queue": [
+    {
+      "kind": "conflict",
+      "records": ["reg14", "inv14"],
+      "attribute": "founded_year",
+      "right_answer": "1987",
+      "reason": "The registry records the legal founding; invoicing took 1988 from the first invoice. The same question appears once per view today (current and confirmed_only)."
+    },
+    {
+      "kind": "candidate",
+      "records": ["crm08", "reg08"],
+      "right_answer": "same",
+      "reason": "Same name and same phone; the CRM's address is the one the fish bar had before it moved."
+    },
+    {
+      "kind": "candidate",
+      "records": ["reg10", "reg11"],
+      "right_answer": "different",
+      "reason": "Two shops with a common name, in different streets, with different registry ids, phones and founding years."
+    },
+    {
+      "kind": "candidate",
+      "records": ["reg12", "reg13"],
+      "right_answer": "different",
+      "reason": "A successor company: new registry id and founded in 2025, at the old company's address."
+    },
+    {
+      "kind": "candidate",
+      "records": ["crm07", "reg07"],
+      "right_answer": "different",
+      "overlay": "key-guard.toml",
+      "reason": "Asked only with the key guard on (lesson 11): the two records share the registry id LRK-0007, but name, street and postcode all disagree. A salesperson copied the id; they are two businesses."
+    }
+  ],
+  "overlays": {
+    "about": "What the engine should do with each file of tutorial/data laid over entity.toml (tour.py --add). Pairs are record pairs, as the score command counts them.",
+    "fuzzy.toml": {
+      "lesson": 5,
+      "merged_by_the_model": [["inv06", "reg06"], ["crm16", "reg16"]],
+      "asked_by_the_model": [["crm08", "reg08"]],
+      "not_used_because_both_have_a_key": [["reg12", "reg13"]],
+      "right_pairs": 23,
+      "predicted_pairs": 24,
+      "reason": "The model finds the typo and the abbreviation, and asks a person about the moved shop (0.962, below the default merge_at of 0.99); the copied Juniper key is still merged by exact-key, before the model is asked."
+    },
+    "key-guard.toml": {
+      "lesson": 11,
+      "held_and_asked": [["crm07", "reg07"]],
+      "right_pairs": 21,
+      "predicted_pairs": 21,
+      "values": {"right": 104, "wrong": 0, "waiting": 1},
+      "reason": "Only Juniper's shared key comes with no agreeing detail; every other shared key also shares a name, street or postcode."
+    }
+  }
+}

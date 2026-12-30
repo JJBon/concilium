@@ -1,0 +1,496 @@
+{
+ "additional_columns_to_retain": [],
+ "blocking_rules_to_generate_predictions": [
+  {
+   "blocking_rule": "l.\"given_name\" = r.\"given_name\"",
+   "sql_dialect": "duckdb"
+  },
+  {
+   "blocking_rule": "l.\"surname\" = r.\"surname\"",
+   "sql_dialect": "duckdb"
+  },
+  {
+   "blocking_rule": "l.\"date_of_birth\" = r.\"date_of_birth\"",
+   "sql_dialect": "duckdb"
+  },
+  {
+   "blocking_rule": "l.\"soc_sec_id\" = r.\"soc_sec_id\"",
+   "sql_dialect": "duckdb"
+  },
+  {
+   "blocking_rule": "l.\"postcode\" = r.\"postcode\"",
+   "sql_dialect": "duckdb"
+  }
+ ],
+ "comparison_vector_value_column_prefix": "gamma_",
+ "comparisons": [
+  {
+   "comparison_description": "NameComparison",
+   "comparison_levels": [
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "is_null_level": true,
+     "label_for_charts": "given_name is NULL",
+     "sql_condition": "\"given_name_l\" IS NULL OR \"given_name_r\" IS NULL"
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Exact match on given_name",
+     "m_probability": 0.6295565666,
+     "sql_condition": "\"given_name_l\" = \"given_name_r\"",
+     "u_probability": 0.004436229205
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Jaro-Winkler distance of given_name >= 0.92",
+     "m_probability": 0.1267759407,
+     "sql_condition": "jaro_winkler_similarity(\"given_name_l\", \"given_name_r\") >= 0.92",
+     "u_probability": 0.001163157657
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Jaro-Winkler distance of given_name >= 0.88",
+     "m_probability": 0.02102623607,
+     "sql_condition": "jaro_winkler_similarity(\"given_name_l\", \"given_name_r\") >= 0.88",
+     "u_probability": 0.001532843425
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Jaro-Winkler distance of given_name >= 0.7",
+     "m_probability": 0.011131569,
+     "sql_condition": "jaro_winkler_similarity(\"given_name_l\", \"given_name_r\") >= 0.7",
+     "u_probability": 0.02604932149
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "All other comparisons",
+     "m_probability": 0.2115096876,
+     "sql_condition": "ELSE",
+     "u_probability": 0.9668184482
+    }
+   ],
+   "output_column_name": "given_name"
+  },
+  {
+   "comparison_description": "NameComparison",
+   "comparison_levels": [
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "is_null_level": true,
+     "label_for_charts": "surname is NULL",
+     "sql_condition": "\"surname_l\" IS NULL OR \"surname_r\" IS NULL"
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Exact match on surname",
+     "m_probability": 0.568945069,
+     "sql_condition": "\"surname_l\" = \"surname_r\"",
+     "u_probability": 0.004119247004
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Jaro-Winkler distance of surname >= 0.92",
+     "m_probability": 0.2195385732,
+     "sql_condition": "jaro_winkler_similarity(\"surname_l\", \"surname_r\") >= 0.92",
+     "u_probability": 0.0005229747856
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Jaro-Winkler distance of surname >= 0.88",
+     "m_probability": 0.02721041583,
+     "sql_condition": "jaro_winkler_similarity(\"surname_l\", \"surname_r\") >= 0.88",
+     "u_probability": 0.0003107214207
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Jaro-Winkler distance of surname >= 0.7",
+     "m_probability": 0.01113153473,
+     "sql_condition": "jaro_winkler_similarity(\"surname_l\", \"surname_r\") >= 0.7",
+     "u_probability": 0.01455029639
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "All other comparisons",
+     "m_probability": 0.1731744073,
+     "sql_condition": "ELSE",
+     "u_probability": 0.9804967604
+    }
+   ],
+   "output_column_name": "surname"
+  },
+  {
+   "comparison_description": "DateOfBirthComparison",
+   "comparison_levels": [
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "is_null_level": true,
+     "label_for_charts": "transformed date_of_birth is NULL",
+     "sql_condition": "try_strptime(\"date_of_birth_l\", '%Y%m%d') IS NULL OR try_strptime(\"date_of_birth_r\", '%Y%m%d') IS NULL"
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Exact match on date of birth",
+     "m_probability": 0.9205262565,
+     "sql_condition": "\"date_of_birth_l\" = \"date_of_birth_r\"",
+     "u_probability": 0.0001768004823
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Levenshtein distance <= 1",
+     "m_probability": 0.004497685297,
+     "sql_condition": "levenshtein(\"date_of_birth_l\", \"date_of_birth_r\") <= 1",
+     "u_probability": 0.0009894238171
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Abs date difference <= 1 month",
+     "m_probability": 0.01,
+     "sql_condition": "ABS(EPOCH(try_strptime(\"date_of_birth_l\", '%Y%m%d')) - EPOCH(try_strptime(\"date_of_birth_r\", '%Y%m%d'))) <= 2629800.0",
+     "u_probability": 0.001335337804
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Abs date difference <= 1 year",
+     "m_probability": 0.008996170404,
+     "sql_condition": "ABS(EPOCH(try_strptime(\"date_of_birth_l\", '%Y%m%d')) - EPOCH(try_strptime(\"date_of_birth_r\", '%Y%m%d'))) <= 31557600.0",
+     "u_probability": 0.0182774362
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Abs date difference <= 10 year",
+     "m_probability": 0.008995953983,
+     "sql_condition": "ABS(EPOCH(try_strptime(\"date_of_birth_l\", '%Y%m%d')) - EPOCH(try_strptime(\"date_of_birth_r\", '%Y%m%d'))) <= 315576000.0",
+     "u_probability": 0.1686171457
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "All other comparisons",
+     "m_probability": 0.05698393378,
+     "sql_condition": "ELSE",
+     "u_probability": 0.810603856
+    }
+   ],
+   "output_column_name": "date_of_birth"
+  },
+  {
+   "comparison_description": "Exact match 'soc_sec_id' vs. Damerau-Levenshtein distance at thresholds 1, 2 vs. anything else",
+   "comparison_levels": [
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "is_null_level": true,
+     "label_for_charts": "soc_sec_id is NULL",
+     "sql_condition": "\"soc_sec_id_l\" IS NULL OR \"soc_sec_id_r\" IS NULL"
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Exact match on soc_sec_id",
+     "m_probability": 0.8727160524,
+     "sql_condition": "\"soc_sec_id_l\" = \"soc_sec_id_r\"",
+     "u_probability": 0.0001401930581
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Damerau-Levenshtein distance of soc_sec_id <= 1",
+     "m_probability": 0.06972090221,
+     "sql_condition": "damerau_levenshtein(\"soc_sec_id_l\", \"soc_sec_id_r\") <= 1",
+     "u_probability": 2.333310259e-05
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Damerau-Levenshtein distance of soc_sec_id <= 2",
+     "m_probability": 0.0005991511871,
+     "sql_condition": "damerau_levenshtein(\"soc_sec_id_l\", \"soc_sec_id_r\") <= 2",
+     "u_probability": 0.0002389698591
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "All other comparisons",
+     "m_probability": 0.05726346981,
+     "sql_condition": "ELSE",
+     "u_probability": 0.999597504
+    }
+   ],
+   "output_column_name": "soc_sec_id"
+  },
+  {
+   "comparison_description": "ExactMatch",
+   "comparison_levels": [
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "is_null_level": true,
+     "label_for_charts": "street_number is NULL",
+     "sql_condition": "\"street_number_l\" IS NULL OR \"street_number_r\" IS NULL"
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Exact match on street_number",
+     "m_probability": 0.8391548261,
+     "sql_condition": "\"street_number_l\" = \"street_number_r\"",
+     "u_probability": 0.01356976598
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "All other comparisons",
+     "m_probability": 0.1608451739,
+     "sql_condition": "ELSE",
+     "u_probability": 0.986430234
+    }
+   ],
+   "output_column_name": "street_number"
+  },
+  {
+   "comparison_description": "LevenshteinAtThresholds",
+   "comparison_levels": [
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "is_null_level": true,
+     "label_for_charts": "address_1 is NULL",
+     "sql_condition": "\"address_1_l\" IS NULL OR \"address_1_r\" IS NULL"
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Exact match on address_1",
+     "m_probability": 0.5702020942,
+     "sql_condition": "\"address_1_l\" = \"address_1_r\"",
+     "u_probability": 0.0004642304109
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Levenshtein distance of address_1 <= 1",
+     "m_probability": 0.2344575551,
+     "sql_condition": "levenshtein(\"address_1_l\", \"address_1_r\") <= 1",
+     "u_probability": 9.962935759e-05
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Levenshtein distance of address_1 <= 3",
+     "m_probability": 0.1053289721,
+     "sql_condition": "levenshtein(\"address_1_l\", \"address_1_r\") <= 3",
+     "u_probability": 0.001762061777
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "All other comparisons",
+     "m_probability": 0.09001137852,
+     "sql_condition": "ELSE",
+     "u_probability": 0.9976740785
+    }
+   ],
+   "output_column_name": "address_1"
+  },
+  {
+   "comparison_description": "JaroWinklerAtThresholds",
+   "comparison_levels": [
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "is_null_level": true,
+     "label_for_charts": "suburb is NULL",
+     "sql_condition": "\"suburb_l\" IS NULL OR \"suburb_r\" IS NULL"
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Exact match on suburb",
+     "m_probability": 0.6612875773,
+     "sql_condition": "\"suburb_l\" = \"suburb_r\"",
+     "u_probability": 0.001147232086
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Jaro-Winkler distance of suburb >= 0.9",
+     "m_probability": 0.2652333773,
+     "sql_condition": "jaro_winkler_similarity(\"suburb_l\", \"suburb_r\") >= 0.9",
+     "u_probability": 0.0003950374636
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "All other comparisons",
+     "m_probability": 0.07347904535,
+     "sql_condition": "ELSE",
+     "u_probability": 0.9984577305
+    }
+   ],
+   "output_column_name": "suburb"
+  },
+  {
+   "comparison_description": "ExactMatch",
+   "comparison_levels": [
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "is_null_level": true,
+     "label_for_charts": "postcode is NULL",
+     "sql_condition": "\"postcode_l\" IS NULL OR \"postcode_r\" IS NULL"
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Exact match on postcode",
+     "m_probability": 0.771564737,
+     "sql_condition": "\"postcode_l\" = \"postcode_r\"",
+     "u_probability": 0.001167115222
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "All other comparisons",
+     "m_probability": 0.228435263,
+     "sql_condition": "ELSE",
+     "u_probability": 0.9988328848
+    }
+   ],
+   "output_column_name": "postcode"
+  },
+  {
+   "comparison_description": "ExactMatch",
+   "comparison_levels": [
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "is_null_level": true,
+     "label_for_charts": "state is NULL",
+     "sql_condition": "\"state_l\" IS NULL OR \"state_r\" IS NULL"
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Exact match on state",
+     "m_probability": 0.9570322801,
+     "sql_condition": "\"state_l\" = \"state_r\"",
+     "u_probability": 0.2425567224
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "All other comparisons",
+     "m_probability": 0.04296771991,
+     "sql_condition": "ELSE",
+     "u_probability": 0.7574432776
+    }
+   ],
+   "output_column_name": "state"
+  }
+ ],
+ "concilium": {
+  "format": "concilium-splink/1",
+  "hard_negatives": false,
+  "m_estimated_from": "expectation maximisation",
+  "normalisers": {
+   "address_1": {
+    "sha256": "1449b8cd9c31d3d78d95772eb6371ce3d913b8de5683e7d65c8df0064d81aaa2",
+    "steps": [
+     "nfkc",
+     "casefold",
+     "fold_accents",
+     "punctuation"
+    ]
+   },
+   "date_of_birth": {
+    "sha256": "d13f69f2f12b3949bfa1d1ab69325898b1d1d2fb0b5cb71ad05db32b4952f885",
+    "steps": [
+     "builtin:text"
+    ]
+   },
+   "given_name": {
+    "sha256": "1449b8cd9c31d3d78d95772eb6371ce3d913b8de5683e7d65c8df0064d81aaa2",
+    "steps": [
+     "nfkc",
+     "casefold",
+     "fold_accents",
+     "punctuation"
+    ]
+   },
+   "postcode": {
+    "sha256": "ac3e28411455961f2f59818181ead96b20c340116c08979c7ca6c9d6405a9605",
+    "steps": [
+     "postcode"
+    ]
+   },
+   "soc_sec_id": {
+    "sha256": "d13f69f2f12b3949bfa1d1ab69325898b1d1d2fb0b5cb71ad05db32b4952f885",
+    "steps": [
+     "builtin:text"
+    ]
+   },
+   "state": {
+    "sha256": "1449b8cd9c31d3d78d95772eb6371ce3d913b8de5683e7d65c8df0064d81aaa2",
+    "steps": [
+     "nfkc",
+     "casefold",
+     "fold_accents",
+     "punctuation"
+    ]
+   },
+   "street_number": {
+    "sha256": "d13f69f2f12b3949bfa1d1ab69325898b1d1d2fb0b5cb71ad05db32b4952f885",
+    "steps": [
+     "builtin:text"
+    ]
+   },
+   "suburb": {
+    "sha256": "1449b8cd9c31d3d78d95772eb6371ce3d913b8de5683e7d65c8df0064d81aaa2",
+    "steps": [
+     "nfkc",
+     "casefold",
+     "fold_accents",
+     "punctuation"
+    ]
+   },
+   "surname": {
+    "sha256": "1449b8cd9c31d3d78d95772eb6371ce3d913b8de5683e7d65c8df0064d81aaa2",
+    "steps": [
+     "nfkc",
+     "casefold",
+     "fold_accents",
+     "punctuation"
+    ]
+   }
+  }
+ },
+ "em_convergence": 0.0001,
+ "link_type": "dedupe_only",
+ "match_weight_column_prefix": "mw_",
+ "max_iterations": 25,
+ "probability_two_random_records_match": 0.0001767353471,
+ "retain_intermediate_calculation_columns": false,
+ "retain_matching_columns": false,
+ "source_dataset_column_name": "source_dataset",
+ "sql_dialect": "duckdb",
+ "term_frequency_adjustment_column_prefix": "tf_",
+ "unique_id_column_name": "record_id"
+}

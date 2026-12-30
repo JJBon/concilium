@@ -1,0 +1,149 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# Five jobs, all required (mark them as required status checks in the branch protection rule,
+# or only `ci-passed`, which needs all five):
+# - core: the engine alone, `.[dev]`. Tests that need an optional extra skip cleanly.
+# - splink: `.[dev,splink]`. CONCILIUM_REQUIRE=splink turns a skip for Splink into a failure,
+#   so the Splink adapter's tests (and lesson 5) must run here.
+# - mcp: `.[dev,mcp]` with the mcp SDK version last tested (pinned below), and
+#   CONCILIUM_REQUIRE=mcp for the MCP server's tests.
+# - wheel: builds the wheel, installs it in a clean virtual environment (no source tree on the
+#   path) and runs .github/scripts/smoke_installed.py: the README quick start, the shipped
+#   ontology and shapes, and the concilium command.
+# - minimum: the lowest versions pyproject allows (duckdb 1.1, sqlglot 25, rdflib 7.0,
+#   pyshacl 0.26), the whole suite. When it fails, raise the floor in pyproject.
+# One more job is NOT required, and not in `ci-passed`:
+# - mcp-latest: the newest mcp below 3 (pyproject allows >=2.4,<3), the same tests. It warns
+#   (continue-on-error) when a new SDK release breaks the server, without blocking; see
+#   docs/mcp.md, "Maintenance". When it passes on a newer version, raise the pin in `mcp`.
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install (no optional extras)
+        run: pip install -e '.[dev]'
+      - name: Lint
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Tests (synthetic data only; the Splink tests skip)
+        run: pytest -q -rs
+      - name: Benchmark as regression test (synthetic data only)
+        run: python bench/run.py --check
+
+  splink:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.13"]
+    env:
+      CONCILIUM_REQUIRE: splink
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install with the Splink adapter
+        run: pip install -e '.[dev,splink]'
+      - name: Tests (synthetic data only; every Splink test runs)
+        run: pytest -q -rs
+
+  mcp:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.13"]
+    env:
+      CONCILIUM_REQUIRE: mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install with the MCP server (the SDK version last tested)
+        run: pip install -e '.[dev,mcp]' 'mcp==2.4.1'
+      - name: Tests of the MCP server and of concilium decide (every MCP test runs)
+        run: pytest -q -rs tests/test_mcp_server.py tests/test_decide_cli.py
+
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the wheel and the sdist
+        run: |
+          pip install build twine
+          python -m build
+          twine check dist/*
+      - name: Install the wheel in a clean virtual environment
+        run: |
+          python -m venv "$RUNNER_TEMP/clean"
+          "$RUNNER_TEMP/clean/bin/pip" install dist/*.whl
+      - name: Smoke test, from outside the repository
+        working-directory: ${{ runner.temp }}
+        run: |
+          PATH="$RUNNER_TEMP/clean/bin:$PATH" \
+            "$RUNNER_TEMP/clean/bin/python" "$GITHUB_WORKSPACE/.github/scripts/smoke_installed.py" \
+            "$GITHUB_WORKSPACE"
+
+  minimum:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install with the lowest dependency versions pyproject allows
+        run: |
+          pip install -e '.[dev]' 'duckdb==1.1.*' 'sqlglot==25.*' 'rdflib==7.0.*' 'pyshacl==0.26.*'
+          pip show duckdb sqlglot rdflib pyshacl | grep -E '^(Name|Version)'
+      - name: Tests (synthetic data only)
+        run: pytest -q -rs
+
+  mcp-latest:
+    runs-on: ubuntu-latest
+    continue-on-error: true  # not required: a new SDK release warns, it does not block
+    env:
+      CONCILIUM_REQUIRE: mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install with the newest mcp SDK below 3
+        run: |
+          pip install -e '.[dev]'
+          pip install --upgrade 'mcp>=2.4,<3'
+          pip show mcp | head -2
+      - name: Tests of the MCP server and of concilium decide, on the newest SDK
+        run: pytest -q -rs tests/test_mcp_server.py tests/test_decide_cli.py
+
+  ci-passed:  # the required jobs only; mcp-latest is not one
+    if: always()
+    needs: [core, splink, mcp, wheel, minimum]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed
+        run: |
+          test "${{ needs.core.result }}" = success
+          test "${{ needs.splink.result }}" = success
+          test "${{ needs.mcp.result }}" = success
+          test "${{ needs.wheel.result }}" = success
+          test "${{ needs.minimum.result }}" = success

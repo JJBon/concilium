@@ -1,0 +1,578 @@
+{
+  "about": "Answer key for lesson 13's product data. Every product, brand, part number and system is invented. 44 records from three sources describe 17 products. Values are for the 'current' view and are compared after normalisation (lower case, punctuation removed), so 'Wood Stain - Dark Oak' and 'Wood Stain Dark Oak' count as one value.",
+  "sources": {
+    "catalogue": "The product catalogue: part numbers, names, pack sizes and list prices. Sets the list price.",
+    "warehouse": "The warehouse stock system: part numbers typed in lower case without a dash, names in capitals, weights from the parcel scale, shelf bins.",
+    "webshop": "The webshop: listings, sometimes without a part number, prices that may be promotions, customer ratings."
+  },
+  "entities": [
+    {
+      "id": "tw-1001",
+      "records": [
+        "cat01",
+        "wh01",
+        "web01"
+      ],
+      "idea": "One part number typed three ways (TW-1001, tw1001, TW 1001): the normalised key rule joins them.",
+      "values": {
+        "name": {
+          "value": "Garden Hose 15 m",
+          "reason": "The catalogue's name; the others say the same once case and punctuation are ignored."
+        },
+        "brand": {
+          "value": "Tarnwell",
+          "reason": "All sources agree."
+        },
+        "pack_size": {
+          "value": "1 unit",
+          "reason": "All sources agree once spaces and case are ignored."
+        },
+        "weight_g": {
+          "value": "1800",
+          "reason": "All sources that give a weight agree."
+        },
+        "list_price": {
+          "value": "24.00",
+          "reason": "The catalogue sets list prices and is first in source precedence."
+        }
+      }
+    },
+    {
+      "id": "tw-1002",
+      "records": [
+        "cat02",
+        "wh02",
+        "web02"
+      ],
+      "idea": "Like the 15 m hose; a different part number keeps the two hoses apart.",
+      "values": {
+        "name": {
+          "value": "Garden Hose 25 m",
+          "reason": "The catalogue's name; the others say the same once case and punctuation are ignored."
+        },
+        "brand": {
+          "value": "Tarnwell",
+          "reason": "All sources agree."
+        },
+        "pack_size": {
+          "value": "1 unit",
+          "reason": "All sources agree once spaces and case are ignored."
+        },
+        "weight_g": {
+          "value": "2900",
+          "reason": "All sources that give a weight agree."
+        },
+        "list_price": {
+          "value": "34.00",
+          "reason": "The catalogue sets list prices and is first in source precedence."
+        }
+      }
+    },
+    {
+      "id": "tw-1010",
+      "records": [
+        "cat03",
+        "wh03",
+        "web03"
+      ],
+      "idea": "The webshop listing has no part number: joined on name, brand and pack size.",
+      "values": {
+        "name": {
+          "value": "Hose Connector Set",
+          "reason": "The catalogue's name; the others say the same once case and punctuation are ignored."
+        },
+        "brand": {
+          "value": "Tarnwell",
+          "reason": "All sources agree."
+        },
+        "pack_size": {
+          "value": "4 pieces",
+          "reason": "All sources agree once spaces and case are ignored."
+        },
+        "weight_g": {
+          "value": "120",
+          "reason": "All sources that give a weight agree."
+        },
+        "list_price": {
+          "value": "6.50",
+          "reason": "The catalogue sets list prices and is first in source precedence."
+        }
+      }
+    },
+    {
+      "id": "tw-2040",
+      "records": [
+        "cat04",
+        "wh04",
+        "web04"
+      ],
+      "idea": "Tarnwell's kitchen towel; a Kelderby towel with the same name and pack size is another product (web05).",
+      "values": {
+        "name": {
+          "value": "Kitchen Towel Roll",
+          "reason": "The catalogue's name; the others say the same once case and punctuation are ignored."
+        },
+        "brand": {
+          "value": "Tarnwell",
+          "reason": "All sources agree."
+        },
+        "pack_size": {
+          "value": "6 rolls",
+          "reason": "All sources agree once spaces and case are ignored."
+        },
+        "weight_g": {
+          "value": "900",
+          "reason": "All sources that give a weight agree."
+        },
+        "list_price": {
+          "value": "4.20",
+          "reason": "The catalogue sets list prices and is first in source precedence."
+        }
+      }
+    },
+    {
+      "id": "kb-towel",
+      "records": [
+        "web05"
+      ],
+      "idea": "The look-alike: same name and pack size as Tarnwell's towel, another brand, no part number. A rule on name and pack size alone would merge it; with the brand in the rule it stays apart, and the same-name candidate rule asks a person (different).",
+      "values": {
+        "name": {
+          "value": "Kitchen Towel Roll",
+          "reason": "Only the webshop lists it."
+        },
+        "brand": {
+          "value": "Kelderby",
+          "reason": "Only the webshop lists it."
+        },
+        "pack_size": {
+          "value": "6 rolls",
+          "reason": "Only the webshop lists it."
+        },
+        "weight_g": {
+          "value": "850",
+          "reason": "Only the webshop lists it."
+        },
+        "list_price": {
+          "value": "3.95",
+          "reason": "Only the webshop lists it; it is missing from the catalogue (question 4)."
+        }
+      }
+    },
+    {
+      "id": "tw-1030",
+      "records": [
+        "cat05",
+        "wh05"
+      ],
+      "idea": "The warehouse row has no part number: joined on name, brand and pack size.",
+      "values": {
+        "name": {
+          "value": "Plant Labels",
+          "reason": "The catalogue's name; the others say the same once case and punctuation are ignored."
+        },
+        "brand": {
+          "value": "Tarnwell",
+          "reason": "All sources agree."
+        },
+        "pack_size": {
+          "value": "50 pieces",
+          "reason": "All sources agree once spaces and case are ignored."
+        },
+        "weight_g": {
+          "value": "150",
+          "reason": "All sources that give a weight agree."
+        },
+        "list_price": {
+          "value": "3.00",
+          "reason": "The catalogue sets list prices and is first in source precedence."
+        }
+      }
+    },
+    {
+      "id": "kb-2001",
+      "records": [
+        "cat06",
+        "wh06",
+        "web06"
+      ],
+      "idea": "Pack size typed 500 ml and 500ML: its normaliser keeps letters and digits only.",
+      "values": {
+        "name": {
+          "value": "Wood Stain Dark Oak",
+          "reason": "The catalogue's name; the others say the same once case and punctuation are ignored."
+        },
+        "brand": {
+          "value": "Kelderby",
+          "reason": "All sources agree."
+        },
+        "pack_size": {
+          "value": "500 ml",
+          "reason": "All sources agree once spaces and case are ignored."
+        },
+        "weight_g": {
+          "value": "650",
+          "reason": "All sources that give a weight agree."
+        },
+        "list_price": {
+          "value": "9.90",
+          "reason": "The catalogue sets list prices and is first in source precedence."
+        }
+      }
+    },
+    {
+      "id": "kb-2002",
+      "records": [
+        "cat07",
+        "web07"
+      ],
+      "idea": "The light oak stain: same brand and pack size as the dark one, another part number and name.",
+      "values": {
+        "name": {
+          "value": "Wood Stain Light Oak",
+          "reason": "The catalogue's name; the others say the same once case and punctuation are ignored."
+        },
+        "brand": {
+          "value": "Kelderby",
+          "reason": "All sources agree."
+        },
+        "pack_size": {
+          "value": "500 ml",
+          "reason": "All sources agree once spaces and case are ignored."
+        },
+        "weight_g": {
+          "value": "650",
+          "reason": "All sources that give a weight agree."
+        },
+        "list_price": {
+          "value": "9.90",
+          "reason": "The catalogue sets list prices and is first in source precedence."
+        }
+      }
+    },
+    {
+      "id": "kb-2010",
+      "records": [
+        "cat08",
+        "wh07",
+        "web08"
+      ],
+      "idea": "The webshop shows a promotion (6.00): source precedence picks the catalogue's list price (question 2).",
+      "values": {
+        "name": {
+          "value": "Paint Brush Set",
+          "reason": "The catalogue's name; the others say the same once case and punctuation are ignored."
+        },
+        "brand": {
+          "value": "Kelderby",
+          "reason": "All sources agree."
+        },
+        "pack_size": {
+          "value": "3 pieces",
+          "reason": "All sources agree once spaces and case are ignored."
+        },
+        "weight_g": {
+          "value": "210",
+          "reason": "All sources that give a weight agree."
+        },
+        "list_price": {
+          "value": "7.50",
+          "reason": "The catalogue's list price; the webshop's 6.00 is a promotion."
+        }
+      }
+    },
+    {
+      "id": "kb-2020",
+      "records": [
+        "cat09",
+        "wh08",
+        "web09"
+      ],
+      "idea": "The catalogue gives no weight; the warehouse and the webshop disagree, one each: most_sources cannot settle it, so a person decides.",
+      "values": {
+        "name": {
+          "value": "Decorating Sheet",
+          "reason": "The catalogue's name; the others say the same once case and punctuation are ignored."
+        },
+        "brand": {
+          "value": "Kelderby",
+          "reason": "All sources agree."
+        },
+        "pack_size": {
+          "value": "1 unit",
+          "reason": "All sources agree once spaces and case are ignored."
+        },
+        "weight_g": {
+          "value": "1200",
+          "reason": "A tie between the warehouse (1200) and the webshop (1250); the warehouse weighs every parcel it ships, so a person picks 1200."
+        },
+        "list_price": {
+          "value": "5.80",
+          "reason": "The catalogue sets list prices and is first in source precedence."
+        }
+      }
+    },
+    {
+      "id": "kb-2030",
+      "records": [
+        "cat10"
+      ],
+      "idea": "Only in the catalogue: nothing to join.",
+      "values": {
+        "name": {
+          "value": "Sandpaper Assortment",
+          "reason": "Only the catalogue lists it."
+        },
+        "brand": {
+          "value": "Kelderby",
+          "reason": "All sources agree."
+        },
+        "pack_size": {
+          "value": "20 sheets",
+          "reason": "All sources agree once spaces and case are ignored."
+        },
+        "weight_g": {
+          "value": "300",
+          "reason": "All sources that give a weight agree."
+        },
+        "list_price": {
+          "value": "4.60",
+          "reason": "The catalogue sets list prices and is first in source precedence."
+        }
+      }
+    },
+    {
+      "id": "mp-3001",
+      "records": [
+        "cat11",
+        "wh09",
+        "web10"
+      ],
+      "idea": "The webshop row has no part number and writes the brand Moss and Pike: the word replacement drops 'and', so the brands agree.",
+      "values": {
+        "name": {
+          "value": "Potting Compost",
+          "reason": "The catalogue's name; the others say the same once case and punctuation are ignored."
+        },
+        "brand": {
+          "value": "Moss & Pike",
+          "reason": "One brand, written with & and with 'and'."
+        },
+        "pack_size": {
+          "value": "20 l",
+          "reason": "All sources agree once spaces and case are ignored."
+        },
+        "weight_g": {
+          "value": "8000",
+          "reason": "All sources that give a weight agree."
+        },
+        "list_price": {
+          "value": "8.00",
+          "reason": "The catalogue sets list prices and is first in source precedence."
+        }
+      }
+    },
+    {
+      "id": "mp-3002",
+      "records": [
+        "cat12",
+        "wh10",
+        "web11"
+      ],
+      "idea": "Joined on the part number.",
+      "values": {
+        "name": {
+          "value": "Seed Tray",
+          "reason": "The catalogue's name; the others say the same once case and punctuation are ignored."
+        },
+        "brand": {
+          "value": "Moss & Pike",
+          "reason": "All sources agree."
+        },
+        "pack_size": {
+          "value": "10 pieces",
+          "reason": "All sources agree once spaces and case are ignored."
+        },
+        "weight_g": {
+          "value": "400",
+          "reason": "All sources that give a weight agree."
+        },
+        "list_price": {
+          "value": "5.50",
+          "reason": "The catalogue sets list prices and is first in source precedence."
+        }
+      }
+    },
+    {
+      "id": "mp-3010",
+      "records": [
+        "cat13",
+        "wh11",
+        "web12"
+      ],
+      "idea": "Like the compost: no part number in the webshop, brand written with 'and'.",
+      "values": {
+        "name": {
+          "value": "Bird Feeder",
+          "reason": "The catalogue's name; the others say the same once case and punctuation are ignored."
+        },
+        "brand": {
+          "value": "Moss & Pike",
+          "reason": "One brand, written with & and with 'and'."
+        },
+        "pack_size": {
+          "value": "1 unit",
+          "reason": "All sources agree once spaces and case are ignored."
+        },
+        "weight_g": {
+          "value": "700",
+          "reason": "All sources that give a weight agree."
+        },
+        "list_price": {
+          "value": "12.00",
+          "reason": "The catalogue sets list prices and is first in source precedence."
+        }
+      }
+    },
+    {
+      "id": "mp-3011",
+      "records": [
+        "cat14",
+        "wh12",
+        "web13"
+      ],
+      "idea": "Joined on the part number.",
+      "values": {
+        "name": {
+          "value": "Bird Seed Mix",
+          "reason": "The catalogue's name; the others say the same once case and punctuation are ignored."
+        },
+        "brand": {
+          "value": "Moss & Pike",
+          "reason": "All sources agree."
+        },
+        "pack_size": {
+          "value": "2 kg",
+          "reason": "All sources agree once spaces and case are ignored."
+        },
+        "weight_g": {
+          "value": "2000",
+          "reason": "All sources that give a weight agree."
+        },
+        "list_price": {
+          "value": "6.90",
+          "reason": "The catalogue sets list prices and is first in source precedence."
+        }
+      }
+    },
+    {
+      "id": "mp-3020",
+      "records": [
+        "cat15",
+        "wh13",
+        "web15"
+      ],
+      "idea": "Joined on the part number.",
+      "values": {
+        "name": {
+          "value": "Garden Twine",
+          "reason": "The catalogue's name; the others say the same once case and punctuation are ignored."
+        },
+        "brand": {
+          "value": "Moss & Pike",
+          "reason": "All sources agree."
+        },
+        "pack_size": {
+          "value": "1 unit",
+          "reason": "All sources agree once spaces and case are ignored."
+        },
+        "weight_g": {
+          "value": "180",
+          "reason": "All sources that give a weight agree."
+        },
+        "list_price": {
+          "value": "2.50",
+          "reason": "The catalogue sets list prices and is first in source precedence."
+        }
+      }
+    },
+    {
+      "id": "tw-1020",
+      "records": [
+        "wh14",
+        "web14"
+      ],
+      "idea": "Not in the catalogue. The webshop row has no part number and writes the pack size '10 litre', not '10 L': no rule joins them (a miss). The same-name candidate rule asks a person (same).",
+      "values": {
+        "name": {
+          "value": "Watering Can",
+          "reason": "Warehouse and webshop agree."
+        },
+        "brand": {
+          "value": "Tarnwell",
+          "reason": "All sources agree."
+        },
+        "pack_size": {
+          "value": "10 l",
+          "reason": "10 l and 10 litre are one size."
+        },
+        "weight_g": {
+          "value": "1100",
+          "reason": "All sources that give a weight agree."
+        },
+        "list_price": {
+          "value": "15.00",
+          "reason": "Only the webshop gives a price; until a person joins the two records, the warehouse's entity has none."
+        }
+      }
+    }
+  ],
+  "steward_queue": [
+    {
+      "kind": "conflict",
+      "records": [
+        "wh08",
+        "web09"
+      ],
+      "attribute": "weight_g",
+      "right_answer": "1200",
+      "reason": "The warehouse weighs every parcel it ships; the webshop's 1250 was typed from the box."
+    },
+    {
+      "kind": "candidate",
+      "records": [
+        "cat04",
+        "web05"
+      ],
+      "right_answer": "different",
+      "reason": "Same name and pack size, different brands: Tarnwell's towel and Kelderby's."
+    },
+    {
+      "kind": "candidate",
+      "records": [
+        "web04",
+        "web05"
+      ],
+      "right_answer": "different",
+      "reason": "Two webshop listings of two brands' towels."
+    },
+    {
+      "kind": "candidate",
+      "records": [
+        "web05",
+        "wh04"
+      ],
+      "right_answer": "different",
+      "reason": "The warehouse stocks Tarnwell's towel, not Kelderby's."
+    },
+    {
+      "kind": "candidate",
+      "records": [
+        "web14",
+        "wh14"
+      ],
+      "right_answer": "same",
+      "reason": "The same watering can: same brand and weight; '10 litre' and '10 L' are one size."
+    }
+  ]
+}

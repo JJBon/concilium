@@ -1,0 +1,32 @@
+# Data fusion, Book: as book-raw (the author strings as the bookstores wrote them), but the
+# engine normalises them itself with the named normaliser `name_list`: the paper's normal form
+# (order kept, first and last names, middle names dropped). The ISBN key is normalised to
+# ISBN-13, so a listing with an ISBN-10 meets one with an ISBN-13. No survivorship rule settles
+# a disagreement yet (no dates, no trust): compare with book-normalised, where the pipeline
+# normalised before the engine.
+
+[entity]
+name = "book"
+
+[fields]
+record_id = "record_id"
+source = "source"
+observed_at = "observed_at"
+
+[key]
+fields = ["isbn"]
+
+[[match_rules]]
+name = "same-isbn"
+kind = "normalised"
+fields = ["isbn"]
+
+[normalise.fields]
+isbn = ["isbn"]
+authors = ["name_list"]
+
+[attributes.authors]
+survivorship = ["most_recent"]   # no dates: a no-op, kept to show the rule a user would try
+
+[[views]]
+name = "current"

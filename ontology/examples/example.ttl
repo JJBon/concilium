@@ -1,0 +1,142 @@
+@prefix mdm:  <https://w3id.org/concilium/core#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex:   <https://example.org/concilium/> .
+
+# A small, made-up example graph that answers every competency question.
+# Synthetic: no real organisation or person.
+
+# Sources
+ex:registry a mdm:Source ; skos:prefLabel "registry" .
+ex:crm      a mdm:Source ; skos:prefLabel "crm" .
+ex:web      a mdm:Source ; skos:prefLabel "web" .
+
+# Rules
+ex:rule-exact-key     a mdm:MatchRule ; skos:prefLabel "exact-key" .
+ex:rule-name-postcode a mdm:MatchRule ; skos:prefLabel "name-postcode" .
+ex:rule-org-model     a mdm:ProbabilisticMatchRule ; skos:prefLabel "org-model" ;
+    mdm:matcher "splink" ;
+    mdm:modelHash "0f3c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e" .
+ex:rule-most-recent   a mdm:SurvivorshipRule ; skos:prefLabel "most-recent" .
+ex:rule-confirmed     a mdm:SurvivorshipRule ; skos:prefLabel "confirmed-beats-proposed" .
+
+# Views
+ex:view-current        a mdm:View ; skos:prefLabel "current" .
+ex:view-confirmed-only a mdm:View ; skos:prefLabel "confirmed_only" .
+
+# People and models
+ex:steward-1 a prov:Person .
+ex:steward-2 a prov:Person .
+ex:model-a   a prov:SoftwareAgent .
+
+# Entities
+ex:entity-1 a mdm:Entity .
+ex:entity-2 a mdm:Entity .
+ex:entity-3 a mdm:Entity .
+ex:entity-4 a mdm:Entity .
+ex:entity-5 a mdm:Entity .
+
+# Source records
+ex:rec-1 a mdm:SourceRecord ; mdm:fromSource ex:registry ; mdm:businessKey "REG-001" ; mdm:resolvesTo ex:entity-1 .
+ex:rec-2 a mdm:SourceRecord ; mdm:fromSource ex:crm      ; mdm:businessKey "REG-001" ; mdm:resolvesTo ex:entity-1 .
+ex:rec-3 a mdm:SourceRecord ; mdm:fromSource ex:web      ; mdm:resolvesTo ex:entity-1 .
+ex:rec-4 a mdm:SourceRecord ; mdm:fromSource ex:crm      ; mdm:businessKey "REG-001" ; mdm:resolvesTo ex:entity-1 ;
+    mdm:corrects ex:rec-2 .
+ex:rec-5 a mdm:SourceRecord ; mdm:fromSource ex:web      ; mdm:resolvesTo ex:entity-3 .
+ex:rec-6 a mdm:SourceRecord ; mdm:fromSource ex:crm      ; mdm:businessKey "REG-007" ; mdm:resolvesTo ex:entity-4 .
+ex:rec-7 a mdm:SourceRecord ; mdm:fromSource ex:registry ; mdm:businessKey "REG-002" ; mdm:resolvesTo ex:entity-2 .
+ex:rec-8 a mdm:SourceRecord ; mdm:fromSource ex:crm      ; mdm:businessKey "REG-002" ; mdm:resolvesTo ex:entity-2 .
+ex:rec-9 a mdm:SourceRecord ; mdm:fromSource ex:web      ; mdm:resolvesTo ex:entity-4 .
+ex:rec-10 a mdm:SourceRecord ; mdm:fromSource ex:web     ; mdm:resolvesTo ex:entity-2 .
+ex:rec-11 a mdm:SourceRecord ; mdm:fromSource ex:web     ; mdm:resolvesTo ex:entity-5 .
+ex:rec-12 a mdm:SourceRecord ; mdm:fromSource ex:crm     ; mdm:resolvesTo ex:entity-5 .
+
+# Match decisions by rule
+ex:match-1 a mdm:MatchDecision ; mdm:deciderKind mdm:byRule ; mdm:usedRule ex:rule-exact-key ;
+    mdm:aboutRecord ex:rec-1, ex:rec-2 ; mdm:sameEntity true .
+ex:match-2 a mdm:MatchDecision ; mdm:deciderKind mdm:byRule ; mdm:usedRule ex:rule-name-postcode ;
+    mdm:aboutRecord ex:rec-1, ex:rec-3 ; mdm:sameEntity true .
+ex:match-3 a mdm:MatchDecision ; mdm:deciderKind mdm:byRule ; mdm:usedRule ex:rule-exact-key ;
+    mdm:aboutRecord ex:rec-2, ex:rec-4 ; mdm:sameEntity true .
+ex:match-4 a mdm:MatchDecision ; mdm:deciderKind mdm:byRule ; mdm:usedRule ex:rule-exact-key ;
+    mdm:aboutRecord ex:rec-7, ex:rec-8 ; mdm:sameEntity true .
+
+# A merge by the fixed matching model (Splink's probability), above its merge threshold: still a
+# rule's decision
+ex:match-5 a mdm:MatchDecision ; mdm:deciderKind mdm:byRule ; mdm:usedRule ex:rule-org-model ;
+    mdm:aboutRecord ex:rec-7, ex:rec-10 ; mdm:sameEntity true ;
+    mdm:matchProbability "0.987"^^xsd:double ; mdm:mergeThreshold "0.95"^^xsd:double ;
+    mdm:matcherVersion "5.0.0" ;
+    mdm:modelHash "0f3c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e" .
+
+# Possible duplicates: one open, one decided by a person
+ex:candidate-1 a mdm:MatchCandidate ; mdm:aboutRecord ex:rec-5, ex:rec-6 ;
+    mdm:raisedBy ex:rule-name-postcode .
+# Between the model's two thresholds: a person is asked, with the model's reasons
+ex:candidate-3 a mdm:MatchCandidate ; mdm:aboutRecord ex:rec-9, ex:rec-10 ;
+    mdm:raisedBy ex:rule-org-model ; mdm:matchProbability "0.71"^^xsd:double ;
+    mdm:explanation "name: Jaro-Winkler similarity >= 0.92; postcode: exact match; phone: all other comparisons" .
+ex:candidate-2 a mdm:MatchCandidate ; mdm:aboutRecord ex:rec-6, ex:rec-7 .
+ex:decision-2 a mdm:MatchDecision, mdm:StewardDecision ;
+    mdm:deciderKind mdm:byPerson ; mdm:decidedBy ex:steward-1 ;
+    mdm:resolves ex:candidate-2 ;
+    mdm:aboutRecord ex:rec-6, ex:rec-7 ; mdm:sameEntity false ;
+    mdm:questionShown "Are these two records the same organisation?" ;
+    prov:endedAtTime "2026-02-10T09:00:00Z"^^xsd:dateTime .
+
+# A decision revised: a person said "not the same", and later revised it (the later decision
+# supersedes the earlier).
+# Both are kept; only the later one is in force.
+ex:candidate-4 a mdm:MatchCandidate ; mdm:aboutRecord ex:rec-11, ex:rec-12 ;
+    mdm:raisedBy ex:rule-name-postcode .
+ex:decision-3 a mdm:MatchDecision, mdm:StewardDecision ;
+    mdm:deciderKind mdm:byPerson ; mdm:decidedBy ex:steward-2 ;
+    mdm:resolves ex:candidate-4 ;
+    mdm:aboutRecord ex:rec-11, ex:rec-12 ; mdm:sameEntity false ;
+    mdm:questionShown "Are these two records the same organisation?" ;
+    prov:endedAtTime "2026-02-12T09:00:00Z"^^xsd:dateTime .
+ex:decision-4 a mdm:MatchDecision, mdm:StewardDecision ;
+    mdm:deciderKind mdm:byPerson ; mdm:decidedBy ex:steward-2 ;
+    mdm:resolves ex:candidate-4 ; mdm:supersedes ex:decision-3 ;
+    mdm:aboutRecord ex:rec-11, ex:rec-12 ; mdm:sameEntity true ;
+    mdm:questionShown "Are rec-11 and rec-12 the same organisation after all? The CRM confirmed the web listing is theirs." ;
+    prov:endedAtTime "2026-03-04T09:00:00Z"^^xsd:dateTime .
+
+# Conflicts and their claims
+ex:claim-1 a mdm:Claim ; prov:wasDerivedFrom ex:rec-1 ; mdm:attribute "founded_year" ; rdf:value "1998" .
+ex:claim-2 a mdm:Claim ; prov:wasDerivedFrom ex:rec-2 ; mdm:attribute "founded_year" ; rdf:value "1999" .
+ex:conflict-1 a mdm:Conflict ; mdm:aboutEntity ex:entity-1 ; mdm:attribute "founded_year" ;
+    mdm:inView ex:view-current ; mdm:hasClaim ex:claim-1, ex:claim-2 .
+
+ex:claim-3 a mdm:Claim ; prov:wasDerivedFrom ex:rec-7 ; mdm:attribute "founded_year" ; rdf:value "2004" .
+ex:claim-4 a mdm:Claim ; prov:wasDerivedFrom ex:rec-8 ; mdm:attribute "founded_year" ; rdf:value "2005" .
+ex:conflict-2 a mdm:Conflict ; mdm:aboutEntity ex:entity-2 ; mdm:attribute "founded_year" ;
+    mdm:inView ex:view-current ; mdm:hasClaim ex:claim-3, ex:claim-4 .
+
+# A model's proposals, and the person's decision that accepts one
+ex:proposal-1 a mdm:StewardDecision ; mdm:deciderKind mdm:byModel ; mdm:decidedBy ex:model-a ;
+    mdm:proposesFor ex:conflict-1 ; mdm:chosenValue "1998" ;
+    mdm:reason "The registry is the authoritative source for founding dates and its record is confirmed." .
+ex:proposal-2 a mdm:StewardDecision ; mdm:deciderKind mdm:byModel ; mdm:decidedBy ex:model-a ;
+    mdm:proposesFor ex:conflict-2 ; mdm:chosenValue "2004" ;
+    mdm:reason "The registry record is older but confirmed." .
+ex:decision-1 a mdm:StewardDecision ; mdm:deciderKind mdm:byPerson ; mdm:decidedBy ex:steward-1 ;
+    mdm:resolves ex:conflict-1 ; mdm:chosenValue "1998" ; mdm:acceptsProposal ex:proposal-1 ;
+    mdm:questionShown "The registry says 1998 and the CRM says 1999. Which founding year is right?" ;
+    prov:endedAtTime "2026-03-02T10:00:00Z"^^xsd:dateTime .
+
+# View values
+ex:value-1-current-founded a mdm:ViewValue ; mdm:aboutEntity ex:entity-1 ; mdm:inView ex:view-current ;
+    mdm:attribute "founded_year" ; rdf:value "1998" ; prov:wasDerivedFrom ex:rec-1 ;
+    mdm:selectedBy ex:decision-1 ; prov:generatedAtTime "2026-03-02T10:00:00Z"^^xsd:dateTime .
+ex:value-1-current-name a mdm:ViewValue ; mdm:aboutEntity ex:entity-1 ; mdm:inView ex:view-current ;
+    mdm:attribute "name" ; rdf:value "Alder Bakery Limited" ; prov:wasDerivedFrom ex:rec-3 ;
+    mdm:selectedBy ex:rule-most-recent ; prov:generatedAtTime "2026-03-05T08:00:00Z"^^xsd:dateTime .
+ex:value-1-confirmed-name a mdm:ViewValue ; mdm:aboutEntity ex:entity-1 ; mdm:inView ex:view-confirmed-only ;
+    mdm:attribute "name" ; rdf:value "Alder Bakery" ; prov:wasDerivedFrom ex:rec-1 ;
+    mdm:selectedBy ex:rule-confirmed ; prov:generatedAtTime "2026-01-15T08:00:00Z"^^xsd:dateTime .
+ex:value-1-confirmed-founded a mdm:ViewValue ; mdm:aboutEntity ex:entity-1 ; mdm:inView ex:view-confirmed-only ;
+    mdm:attribute "founded_year" ; rdf:value "1998" ; prov:wasDerivedFrom ex:rec-1 ;
+    mdm:selectedBy ex:rule-confirmed ; prov:generatedAtTime "2026-01-15T08:00:00Z"^^xsd:dateTime .

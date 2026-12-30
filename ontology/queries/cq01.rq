@@ -1,0 +1,17 @@
+# CQ01 Which source records were merged into entity E, and by which match rule or which person's decision?
+# Parameters: ?entity
+PREFIX mdm: <https://w3id.org/concilium/core#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+SELECT ?a ?b ?how WHERE {
+  ?d a mdm:MatchDecision ; mdm:sameEntity true ; mdm:aboutRecord ?a, ?b .
+  ?a mdm:resolvesTo ?entity . ?b mdm:resolvesTo ?entity .
+  FILTER (STR(?a) < STR(?b))
+  OPTIONAL { ?d mdm:usedRule/skos:prefLabel ?rule }
+  OPTIONAL { ?d mdm:deciderKind mdm:byPerson ; mdm:decidedBy ?person }
+  BIND (COALESCE(?rule, STR(?person)) AS ?how)
+}
+ORDER BY ?a ?b

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "concilium": {
+      "command": ".venv/bin/concilium",
+      "args": [
+        "mcp",
+        "--entity", "tutorial/data/entity.toml",
+        "--db", ".mdm-tutor/mcp-town.duckdb",
+        "--allow-dir", "tutorial/data",
+        "--person", "${CONCILIUM_PERSON}"
+      ]
+    }
+  }
+}

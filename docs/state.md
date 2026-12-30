@@ -1,0 +1,256 @@
+# State: ids, decisions, constraints, transactions, bounds
+
+> The project was renamed from medmdm to Concilium on 2026-12-29; older records (the review,
+> `bench/results/`, past `PROGRESS.md` entries) use the old name.
+
+What the engine keeps between operations, and the rules it follows when records arrive. Written
+after the critical review of 2026-12-29 ([reviews/2026-12-29-critical-review.md](reviews/2026-12-29-critical-review.md)),
+which found that entity ids, decisions and "different" answers did not last, that a failure
+could leave the store half-written, and that a common value or a long chain could stop it.
+
+Every table is named `<entity type>__<table>` (for example `organisation__records`), so several
+entity types share one database. `Engine.t` lists them.
+
+## The definition a store was built with
+
+A store keeps a fingerprint of the definition it was built with (`__definition`): its fields,
+key, attributes and their survivorship, source settings, match and candidate rules, guards and
+block size, the probabilistic tier's thresholds, each field's normaliser (by its identity: the
+steps and the content of the vocabulary files) and the word replacements, the views, and the
+columns of the records table. Records are inserted by column name, so declaring the same fields
+in another order changes nothing.
+
+Opening a store with a definition that differs in any of these raises `DefinitionChanged`,
+saying what changed ("match rules: changed exact-key", "normalisers: changed name"): its
+entities, values and queue follow the old definition, and records added now would get other
+normal forms than the stored ones. That covers `add_records`, `concilium ingest`,
+`concilium decide` and the MCP server (which does not start). To adopt the new definition:
+
+- `concilium reload DEF --db DB` (`Engine(et, backend, definition_changed="rebuild").reload()`)
+  rebuilds every entity from the stored records with the new definition and keeps people's
+  decisions. It cannot add a field the old definition did not read (the store never kept it):
+  then load the source records again;
+- `concilium run DEF FILE --db DB` (a batch load) replaces every record and rebuilds;
+- or start a fresh database.
+
+With `definition_changed="rebuild"` the engine opens and refuses every other write until one
+of these has run. The matcher's model and version are not in the fingerprint: the stored
+evidence records them, and a change is refused with its own message (`MatcherChanged`, below).
+
+## Stable entity ids (`cluster.py`)
+
+An entity id is issued once, stored in `__entity_ids` with a sequence number, its first record,
+its origin and its parent, and never reused.
+
+1. A new cluster gets `ent-` + the first 16 hex digits of MD5 of its smallest record id; if that
+   id was ever issued, MD5 of `<record id>|1`, `|2` and so on.
+2. A cluster that holds the records of one old id keeps it.
+3. **Merge**: the cluster keeps the oldest id (the smallest sequence number); the others become
+   aliases in `__aliases`, pointing at it (aliases of aliases are re-pointed).
+4. **Split**: the part with the most of the old id's records keeps it (a tie: the part with the
+   smallest record id); the other parts get new ids, with the old one recorded as their parent.
+5. An absorbed id is not revived when its records split off again: they get a new id, and the
+   alias stays with the heir.
+
+`current_id(id)` follows an alias to the id in use; `records_of`, `view` and `lineage` accept an
+old id. `entity_history(id)` gives origin, parent and aliases.
+
+**Batch and incremental runs agree up to renaming.** Ids depend on the order records arrived
+in (rule 1 and the merge rule), so two runs of the same data in different orders can name the
+same entity differently. `snapshot(canonical=True)` renames every entity "entity of <its
+smallest record>"; the differential tests compare canonical snapshots, and the trap scorer
+compares clusters, not ids.
+
+## Decisions that last
+
+A person's answer to a conflict is stored with the entity's id, the view, the attribute and the
+claims the person saw (`__decision_claims`: record and normal form of its value). A decision
+holds for those claims only: the record ids **and** their values. On every recompute the
+latest decision in force on a view, entity and attribute **holds** if the chosen value is still
+claimed and every claim with another value is one the person saw, the same record with the
+same normal form (a record whose value changed since, after a `load_batch`, is a claim they did
+not see).
+
+- A new record that agrees with the decided value: the decision holds, nothing is asked.
+- A new record with another value, or a record whose value changed: the conflict reopens; the
+  queue item carries `earlier_decisions` (who chose what, the claims they saw, and
+  `new_claims`: the claims they did not see).
+- **A rule does not overturn a decision.** Survivorship runs first; when the claims changed and
+  the rules alone would now set the chosen value aside (a new confirmed record for the value
+  the person rejected, under `confirmed_beats_proposed`), the chosen value's claims are put
+  back beside the new ones, so the question reopens instead of the rule settling it silently.
+  When the person decides again, the new decision holds for the claims they saw then (if it
+  agrees with what the rules pick, the value simply shows as settled).
+- **A value no source claims any more** (every record that gave it now says something else):
+  the decision lapses, as there is nothing left to choose it from. The attribute follows the
+  rules again: a conflict if they leave one (with the earlier decision in
+  `earlier_decisions`), or settled if the sources now agree. The decision stays in
+  `decisions()`.
+- After a merge the decision follows the surviving id through the alias.
+
+## Who records a decision
+
+Only a person, through the engine's person guard (`decided_by` a `Person`, the question shown):
+in the MCP client's prompt (`concilium mcp`, not in strict mode), or by typing
+`concilium decide` themselves. No agent path records one: `tutorial/tour.py decide` prints the
+command, and `concilium mcp --strict` returns it from `resolve` and `revise`. The guard checks
+the kind of decider, not who calls; [mcp.md](mcp.md) ("Every path to a decision") lists each
+path and what keeps an agent off it.
+
+## Revising a decision
+
+`Engine.revise(decision_id, same=... | value=..., decided_by=Person(...), question=...)` gives a
+new answer to an earlier person's decision, on a candidate (`same`) or a conflict (`value`, one
+of the values claimed now). The new decision **supersedes** the earlier one: both stay in
+`decisions()` (the new one's `supersedes` names the old one), only the new one is in force, and
+the RDF export links them with `mdm:supersedes` (a sub-property of `prov:wasRevisionOf`; CQ16;
+the shapes require every two decisions on one item to be in one chain of revisions). Revising a
+"different" to "same" lets the records join; a "same" to "different" makes it a cannot-link.
+Only a person revises (a `Model` gets `GuardError`), with the question they were shown; a
+proposal cannot be revised, nor a decision a later one already superseded.
+
+## Cannot-link
+
+A person's "different" on two records is a constraint, not a deleted pair. No rule, model,
+bridge or person's "same" may put two records a person kept apart into one entity, not even
+through other records. Clustering (`cluster.constrained_components`) does not depend on the
+order of the edges or of the records' arrival:
+
+1. People's "same" links are settled first, then every rule and model link, each in the same
+   way (2 and 3).
+2. Records in a constraint are anchors. A record in none goes to its **nearest** anchor (the
+   fewest links, through such records only); one equally near both sides of a "different"
+   (the third record that links them) is on its own.
+3. A link is **held** if it lies on any path between two records kept apart (found with the
+   block-cut tree of the graph of anchors and records). Every other link joins.
+
+So a record linked to both sides joins **neither**, whatever the rule or record order, and each
+of its links becomes a `cannot-link` item ("joining these would put s1 and s2 in one entity, and
+the steward decided those are different"); the queue groups them into one item that asks which
+side it belongs to, or none. A person answers them together with
+`resolve_many({item: same, ...})`: `same` for its side and `different` for the others, or
+`different` for all to keep it on its own. Answered one at a time, a "different" for one side
+leaves the record linked to the other side only, so it joins it.
+
+Two people's "same" answers that together would join a kept-apart pair are both held and asked
+again; `different` on one of them settles it, or revising the earlier "different" (above).
+
+## Corrections
+
+A record whose `corrects` field names another record is **linked to it** (built-in match rule
+`corrects`, before every other rule), whether or not it repeats the key or any other field: a
+delta that sends only the corrected phone attaches to the entity of the record it corrects, and
+`correction_supersedes` then lets it win. Its key guard and look-alike guard questions are not
+asked: the record says what it corrects.
+
+- **Ambiguous**: both records carry a key and the keys differ (the correction names one record
+  and carries another's key). It then merges with no keyed record, like a keyless bridge: the
+  correction link and its links to keyed records are `correction` questions, each answered on
+  its own. While it is kept apart it supersedes nothing: `correction_supersedes` counts only a
+  correction in the same entity as the record it corrects. A keyless correction that a rule links to another key attaches to the record it
+  corrects; the rule link is a `keyless-bridge` question.
+- **Dangling**: a correction of a record that is not loaded links to nothing until that record
+  arrives (batch and incremental runs agree in any order). It is listed by
+  `Engine.dangling_corrections()` and announced with a `DanglingCorrectionWarning`.
+
+## Transactions and one writer
+
+Every public operation that writes (`load_batch`, `add_record`, `add_records`, `resolve`,
+`propose`, setting up the tables) runs in **one transaction** under the database's **writer
+lock**. A failure rolls everything back, so the store is as before and the operation can be
+retried. Working tables are TEMP tables, private to the connection, dropped at the end.
+
+- In one process, the lock is per database file (or per in-memory database): a second writer
+  waits up to `lock_timeout` (60 s by default) and then gets `WriterBusy`. Use one
+  `DuckDBBackend` per thread; reads do not wait.
+- Across processes, DuckDB allows one process to open a file for writing; a second one gets
+  `WriterBusy` at once, with a message saying so.
+
+## External access
+
+Every DuckDB connection runs with external access, extension autoloading and autoinstalling off,
+and its configuration locked, the Splink adapter's own connection included: a Splink model file
+holds SQL conditions, and they can read nothing. See
+[backends.md](backends.md#the-probabilistic-tier).
+
+## Match evidence
+
+The engine does not score pairs. A matcher gives it pairs with their probability
+(`src/concilium/matching.py`): a pinned Splink model, which the engine runs through the adapter
+(`src/concilium/splink_adapter.py`: Splink's `predict()` for a batch, `predict_between` and
+`predict_within` for added records, the pinned term-frequency table registered as Splink's
+lookup), or any other matcher, whose pairs table the caller passes with `pairs=` (checked row by
+row; in `add_records` each pair names a new record). The pairs at or above `ask_at` are kept in
+`<type>__evidence` with the matcher, its version and the model hash; adding records next to
+evidence from another matcher, model or version is refused until `load_batch`. Everything after
+that is the engine's: the thresholds, guards, bridges, cannot-links, ids, survivorship, lineage
+(the matcher, version, model hash, probability and threshold of each merge) and the queue. Rules
+alone need no matcher and never import Splink.
+
+- **Below `ask_at`.** By default only the pairs at or above `ask_at` are stored. With
+  `[probabilistic] keep_below_ask = true` every pair the matcher gives is kept, for explanations
+  (`Engine.match_evidence(a, b)` gives the row and its outcome: merge, ask or nothing); the
+  pipeline still reads only the pairs at or above `ask_at`, so the result is the same.
+- **Validation records.** A Splink model records its validation on held-out labelled data in
+  its file. Another matcher's validation is a sidecar file (`concilium-matcher-validation/1`),
+  named in `[probabilistic] validation` and pinned by `validation_sha256`, written by
+  `concilium validate-matcher DEF RECORDS --pairs P --labels COL --training T --out FILE`: the
+  held-out set's name and hash, the pairs file's hash, precision and recall at `merge_at`, and
+  the overlap with the matcher's training records (refused above the limit, or if they are the
+  same file). The record must name the definition's matcher, version and model hash. Only with
+  one does `merge_at` default below 0.99; without one it is 0.99 and a lower one warns.
+- **A matcher or Splink upgrade.** Adding records next to evidence from another matcher, model
+  or Splink version is refused (`MatcherChanged`). For a Splink version change the message
+  names both versions and the full reload: `concilium reload DEF --db DB` (`Engine.reload()`:
+  `load_batch` of the stored records; people's decisions are kept). Another matcher reloads
+  with its new pairs for every record (`--pairs`).
+
+## Bounds
+
+- **Clustering** is one union-find pass: a chain of any length finishes, the same in any order
+  (tested on the reviewer's 1,800-record chain).
+- **Block size.** A block is the set of records equal (and not null) on the columns a rule
+  compares: a match rule, a candidate rule, or the guards and bridge checks that reuse them (a
+  matcher's blocking is its own; Splink's is capped below). A block of n records costs n(n-1)/2 comparisons. One with more
+  than `[blocking] max_block_size` records (default 200, at most 19,900 comparisons per block;
+  raise it in the definition, `[blocking] max_block_size = 1000`, where a bigger block is meant) is
+  not compared pairwise by any rule
+  that blocks on those columns; other rules still compare its records. It is stored in
+  `__oversized_blocks` (columns, value, size, rules), counted in `stats()["oversized_blocks"]`,
+  listed by `oversized_blocks()` and announced with an `OversizedBlockWarning`. Records are never
+  removed, so a block that grew too big stays too big: when it grows past the limit, its old
+  records (at most `max_block_size`) are recomputed without its pairs, as a batch run would
+  have them. Records that merged through that block alone split apart.
+- **Splink's blocking.** Before Splink predicts (a batch, or records added), the adapter counts
+  each of the model's blocking rules with Splink's own block counts
+  (`splink.blocking_analysis.n_largest_blocks`, a group-by on the rule's columns that makes no
+  pairs, looked up in the installed Splink). In a batch a block of n records costs n(n-1)/2
+  comparisons; for added records, new times stored plus new among themselves. The operation is
+  refused (`BlockingTooLarge`), with nothing scored or stored, when one block has more records
+  than `[blocking] max_block_size`, or when the rules' comparisons add up to more than
+  `[blocking] max_comparisons`: default 10 million, about half a minute of Splink on one core
+  (Febrl 4's 0.39 million take 1.2 s), and well within memory. The total is an upper bound: a
+  pair in blocks of two rules counts twice (Febrl 3: 104,712 counted, 87,583 made). Febrl's
+  Splink definitions raise `max_block_size` to 300 (Febrl 4's surname block has 256 records).
+- **Steward queue.** `steward_queue(limit=None, offset=0, pairs_per_item=50)`: conflicts (by
+  entity, attribute, view), then possible duplicates grouped by the entities open candidates
+  link. A group of one pair is a `candidate` item; a bigger one a `candidate_group` with its
+  first `pairs_per_item` pairs (each answered on its own) and `pair_count`. `queue_size()` counts
+  items. 1,000 records with one name (with the limit raised to 1,000) are one item (about 1 s),
+  not 499,500.
+- **Keyless bridges** default to `"ask"`: a record with no key that the rules for missing keys
+  (or the model) link to two or more keys merges with none; each link is a question.
+
+## Not fixed yet
+
+- Incremental adds still take about 40 SQL round trips each.
+- Grouping the queue reads every open candidate pair into Python; a store with tens of millions
+  of open pairs would need it in SQL.
+- An incremental add with a Splink model also runs two Splink predictions (about 50 ms, plus a
+  fingerprint of the loaded records) and the block count (about 20 ms on Febrl 3); a large store would need Splink's own blocking index
+  rather than the mirror.
+- A matcher's validation record is checked against its own pins, but the held-out set itself is
+  not stored: the hash in the record names it, and the person who pins it vouches for it.
+- The MCP server ([mcp.md](mcp.md)) is for one local person over stdio; a remote server would
+  need the person from an authenticated session. Outside strict mode it trusts the client to
+  show the person the prompt.

@@ -1,0 +1,80 @@
+# The tutorial's entity definition: what a "business in Larkhaven" is, and the rules that decide
+# which records describe the same business and which value wins. Made-up data only.
+#
+# Read it top to bottom; each lesson in tutorial/ explains one part.
+
+[entity]
+name = "business"
+
+# Which column holds what (lesson 1).
+[fields]
+record_id = "record_id"    # the record's own id in this file
+source = "source"          # which system the record came from
+observed_at = "updated_at" # when the source last updated it
+status = "status"          # "confirmed" or "proposed"
+corrects = "corrects"      # the record_id this record corrects, if any
+
+[status_values]
+confirmed = ["confirmed"]
+
+# The business key: the town registry's id (lesson 2).
+[key]
+fields = ["registry_id"]
+
+# Match rules, tried in this order. Two records match if every field is equal
+# under the rule's kind (lessons 2, 3 and 6).
+[[match_rules]]
+name = "exact-key"
+kind = "exact"
+fields = ["registry_id"]
+
+[[match_rules]]
+name = "normalised-key"
+kind = "normalised"
+fields = ["registry_id"]
+
+[[match_rules]]
+name = "name-postcode"
+kind = "normalised"
+fields = ["name", "postcode"]
+when_key_missing = true    # only when at least one of the two records has no registry id
+
+# Candidate rules never merge; they put possible duplicates in front of a person (lesson 8).
+[[candidate_rules]]
+name = "same-name"
+kind = "normalised"
+fields = ["name"]
+
+# Word replacements applied when values are normalised (lesson 3).
+[normalise.replace]
+limited = "ltd"
+and = ""
+
+# Which source to trust first, for rules that use source precedence (lesson 7).
+[sources]
+precedence = ["registry", "invoicing", "crm"]
+
+# Survivorship: for each attribute, the rules that pick its value, in order (lesson 7).
+[attributes.name]
+survivorship = ["correction_supersedes", "source_precedence", "most_recent"]
+
+[attributes.street]
+survivorship = ["correction_supersedes", "most_recent"]
+
+[attributes.postcode]
+survivorship = ["correction_supersedes", "most_recent"]
+
+[attributes.phone]
+survivorship = ["correction_supersedes", "confirmed_beats_proposed", "most_recent"]
+
+# No recency rule: when two confirmed sources disagree on the founding year, a person decides.
+[attributes.founded_year]
+survivorship = ["correction_supersedes", "confirmed_beats_proposed"]
+
+# Two views over the same records (lesson 9).
+[[views]]
+name = "current"
+
+[[views]]
+name = "confirmed_only"
+only_confirmed = true

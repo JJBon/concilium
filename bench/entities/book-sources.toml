@@ -1,0 +1,32 @@
+# Data fusion, Book: each bookstore listing is a record, the ISBN (normalised to ISBN-13) is the
+# business key, and the author list (normalised by the engine's name_list normaliser: the
+# paper's normal form) is the attribute to fuse. The listings carry no dates and no status.
+# This variant settles a disagreement by agreement: the author list given by the most distinct
+# bookstores wins (most_sources). A tie stays a conflict for a person.
+
+[entity]
+name = "book"
+
+[fields]
+record_id = "record_id"
+source = "source"
+observed_at = "observed_at"
+
+[key]
+fields = ["isbn"]
+
+[[match_rules]]
+name = "same-isbn"
+kind = "normalised"
+fields = ["isbn"]
+
+[normalise.fields]
+isbn = ["isbn"]
+authors = ["name_list"]
+
+[attributes.authors]
+survivorship = ["most_sources"]
+
+[[views]]
+name = "current"
+

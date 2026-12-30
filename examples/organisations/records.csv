@@ -1,0 +1,10 @@
+record_id,source,registry_id,name,city,postcode,phone,founded_year,status,updated_at,corrects
+r01,registry,REG-001,Alder Bakery,Easton,EA1 1AA,0100 000001,1998,confirmed,2026-01-10 09:00:00,
+r02,crm,reg-001,ALDER BAKERY LIMITED,Easton,EA1 1AA,0100 000099,1999,confirmed,2026-02-01 09:00:00,
+r03,web,,Alder Bakery Ltd.,East Town,ea1 1aa,,1998,proposed,2026-03-05 08:00:00,
+r04,crm,REG-001,Alder Bakery Ltd,Easton,EA1 1AA,0100 000001,,confirmed,2026-02-15 09:00:00,r02
+r05,registry,REG-002,Birch & Sons,Weston,WE2 2BB,0100 000002,2004,confirmed,2026-01-10 09:00:00,
+r06,crm,REG-002,Birch and Sons,Weston,WE2 2BB,0100 000022,2005,confirmed,2026-02-10 09:00:00,
+r07,web,,Cedar Garden Supplies,Northam,NO3 3CC,0100 000003,2010,proposed,2026-03-01 08:00:00,
+r08,registry,REG-003,Cedar Garden Supplies,Southam,SO4 4DD,0100 000004,2011,confirmed,2026-01-12 09:00:00,
+r09,registry,REG-004,Dogwood Tools,Easton,EA5 5EE,0100 000005,1987,confirmed,2026-01-12 09:00:00,

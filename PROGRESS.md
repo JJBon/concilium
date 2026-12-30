@@ -1,0 +1,508 @@
+# Progress
+
+A short log of what is done and what is next. Newest first.
+
+## Next, after 0.1.0a1
+
+1. **An authorisation hook.** `authorize(person, action, resource)`, called before every read,
+   suggestion and decision (CLI, Python and the MCP server), so the application decides who may
+   do what: the person, a delegate the person granted (with a scope and an expiry), an agent
+   (read and suggest, never decide). The engine stays neutral; the application plugs in its
+   policy engine (Cedar, Amazon Verified Permissions, a Ranger PDP or its own code). A refusal
+   changes nothing and says which action was refused. Each decision records the grant it was
+   made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
+   as today, so nothing changes for one person on one machine.
+
+## 2026-12-30: fixes from the second review, before 0.1.0a1
+
+An independent review of the release candidate found these with probes (synthetic data); each
+fix has a regression test built from its probe.
+
+- **Text in any script.** The built-in normal form kept only ASCII letters and digits, so
+  `Bäcker` and `Böcker` merged, accented values hid conflicts, and Greek or Cyrillic values
+  vanished from views. It now keeps letters, marks and digits of every script (NFC, lower case);
+  folding accents is a normaliser step to opt into. Replacement words may be in any script.
+- **The definition a store was built with.** Records were inserted by position, so a reordered
+  definition wrote values into the wrong columns. Inserts go by name, and the store keeps a
+  fingerprint of the definition: a changed one is refused (`DefinitionChanged`, naming what
+  changed) by `ingest`, `decide` and the MCP server, and rebuilt by `concilium run` and
+  `reload`.
+- **Decisions and changed values.** A decision now holds for the claims it was made on (record
+  and value): a reload that changes a value the person saw reopens the question, a survivorship
+  rule never overturns it, and a decision whose value no source still claims lapses.
+- **`--allow-dir` and glob characters.** DuckDB's readers take `*`, `?`, `[...]` and `{...}` as
+  patterns; a path with any of them is refused, and the real file is checked again right before
+  it is read.
+- **The agent's text in the question.** Record values, odd ids, a matcher's explanation and a
+  proposal's reason are quoted, escaped and capped, and a proposal is labelled the agent's
+  suggestion, not checked.
+- **Column names** are quoted everywhere: a CSV with columns named `order`, `group` or `select`
+  loads and profiles.
+- **Docs and metadata** for the alpha: a quick start that runs after `pip install concilium`
+  (tested), one licence declaration, 13 lessons, the CLI and MCP server in scope.
+- **Ingest** compares record ids as the engine stores them (a replay with trailing tabs skips
+  the stored ones), skips a byte-order mark, and names a batch rolled back by an interrupt.
+- **Item ids** are the MD5 of length-prefixed parts: two candidate pairs whose ids contain `|`
+  no longer share an id.
+- **No record value in warnings**: the oversized-block warning gives the block's id and size.
+- **A bookkeeping column used as a value** (an attribute named like `status`) is a clear
+  `ConfigError`, not a binder error.
+- **File bounds over MCP**: at most 5 million rows (from the Parquet metadata before any value
+  is read), and no value longer than 10,000 characters in a file `load` reads; `profile` reads
+  the first 1,000 characters of a value. A 2 kB Parquet file of 400 values of 1 MB took 3.9 GB
+  and 55 s to profile; now 0.1 s and 183 MB.
+- **Batch and incremental agree again**: a correction kept apart (another key) superseded the
+  record it named in batch runs only; a block that grew too big left a keyless record apart in
+  incremental runs only. A randomised differential test (40 seeds in the suite; 0 of 400 seeds
+  differ, against 4 of 120 before) checks it.
+- **The correction joins are hash joins**: `COALESCE(... = corrects ..., FALSE)` as a join
+  condition compared every pair. On the scale probe, `load_batch` of 80,000 records went from
+  72.7 s to 3.2 s, and incremental batches from 181 to 4 ms per record.
+- **CI**: a job builds the wheel, installs it in a clean environment and runs a smoke test from
+  outside the repository; a job runs the suite on the lowest versions pyproject allows (duckdb
+  1.1, sqlglot 25, rdflib 7.0, pyshacl 0.26: they pass, the floors stay).
+- **Known issues** are listed in the README.
+
+## 2026-12-30: from a raw file to a definition; records from a stream
+
+- **`concilium profile FILE`** (CSV, Parquet, JSON lines; `concilium.profile.profile_file`):
+  per column the fill rate, distinct values and their ratio, lengths, the share that parses as
+  dates, and the top format patterns (`AA9 9AA`); then suggestions, each with its reason: the
+  record id, the source, `observed_at`, business keys (a code, nearly unique within each
+  source, the same value under two or more sources, as typed or ignoring case and
+  punctuation), match pairs (a name-like column with a short one whose normalised combination
+  appears under two or more sources; it warns when a combination repeats within one source, a
+  look-alike), names and status-like columns. Deterministic, no model, no network: the file is
+  read by a short-lived reader and copied as text into a database with external access off,
+  where every statistic is SQL. Above `--sample` rows (default 100,000) a repeatable reservoir
+  sample, said in the output. No values unless `--examples K`; `--json` for agents.
+- **MCP tool `profile`**: the same, on files in the `--allow-dir` directories only (the same
+  check as `load`), not offered with `--read-only`, at most 5 example values per column. The
+  argument guard needed no change: it reads each tool's declared arguments from `tools/list`,
+  so `profile` is covered and an undeclared argument is refused; the contract test now names
+  `profile`'s arguments.
+- **`concilium ingest --entity E --db D --jsonl -|FILE`** ([docs/ingest.md](docs/ingest.md)):
+  JSON lines in micro-batches (`--batch-size`, default 100; `--max-wait`, default 2 s from a
+  batch's first record), each through `Engine.add_records` in one transaction, one output line
+  per batch (records added, entities touched, the queue and its change). Bad lines (not JSON,
+  not an object of plain values, no record id or source, a record id stored already or seen
+  earlier) are reported on standard error with the line number and the reason, never the
+  content; `--on-error stop` (default: the lines before it are added, the message says where to
+  resume) or `skip`. The database is opened per batch and closed after, so `concilium decide`
+  can run between batches; a busy writer is waited for up to `--busy-timeout` (30 s), then
+  exit 3 with the lines not added. No connectors: pipe a consumer in (`kcat ... | concilium
+  ingest ... --jsonl -`). A matcher whose pairs are passed in is refused (ingest takes no
+  pairs). Micro-batches give the same state as one batch load (tested).
+- **`mdm-model` skill**: a new dataset to a definition: check the data is allowed, agree 3 to 5
+  questions (written to `questions.md`; they set the scope: Ontology Pipeline, pp. 192-194,
+  298-299), profile, draft `entity.toml` with a reason on every line, confirm each line with
+  the person, run and score, hand over to `mdm-rules` and `mdm-steward`. The agent never
+  resolves a queue item or runs `concilium decide`. `mdm-explore` and `CLAUDE.md` point to it.
+- **The entity template** listed four survivorship rules of six and said nothing about the
+  guards: it now lists every survivorship rule, match kind, normaliser step and guard measure
+  `config.py` accepts, the key and look-alike guards, keyless bridges and blocking, and a test
+  fails when it drifts from `config.py` again.
+- **Lesson 13, "Model a new dataset"**, on a second synthetic dataset,
+  `tutorial/data/products/`: 44 made-up records of 17 products in three made-up systems, with
+  questions, a definition with a reason on every line, an answer key and four new records for
+  `ingest`. Hazards: a part number typed three ways, missing part numbers, a brand with `&` and
+  `and`, pack sizes `500 ml` and `500ML`, a look-alike that must not merge, a promotion price, a
+  one-against-one weight, a miss. Precision 1.000, recall 0.974; 0.927 without the brand in the
+  missing-key rule. The lesson test runs `cat FILE | concilium ingest ...` with the file on
+  standard input.
+- Checks: tests 672 to 708 (MCP SDK 2.4.1 and Splink installed, none skipped), ruff check and
+  format, the tutorial tests. No matching change, so no benchmark rerun.
+
+## 2026-12-29: no agent records a person's answer; strict MCP mode; the MCP SDK isolated
+
+- **The tour no longer records decisions.** `tutorial/tour.py decide` (with `--by`) recorded a
+  decision under whatever name the agent passed. It now records nothing: it checks the choice
+  against the question's options and prints the `concilium decide` command, which the person
+  types themselves (in Claude Code after `!`, adding `--yes`). With `--add` the command reads
+  the definition with the overlay laid over it, written next to the state file
+  (`.mdm-tutor/guard.entity.toml`). `--by` and `--question` are refused with a message.
+  `propose` stays (a model's suggestion). `concilium decide --accepts <proposal>` is new.
+  - Lessons 8, 9 and 11 tell the learner to type the command; the lesson test stands in for
+    the person (`<!-- person: ... -->` blocks: it runs each printed command with
+    `--yes --person "Test Person"`). The `mdm-tutor` and `mdm-steward` skills and `CLAUDE.md`
+    say the agent never runs `concilium decide` or anything that records a decision, even when
+    asked; the steward API notes mark `resolve` as the application's, never the agent's.
+  - Every other path where an agent could record a person's decision is listed in
+    [docs/mcp.md](docs/mcp.md) ("Every path to a decision").
+- **Strict mode**: `concilium mcp --strict` (or `CONCILIUM_STRICT=1`). `resolve` and `revise`
+  never record, even when the client supports elicitation: they return the question, the
+  options and the `concilium decide` command (with `--accepts` for the agent's proposal) for
+  the person to type. Same tools and arguments; `stats` reports `strict`. docs/mcp.md says why
+  (elicitation trusts the client; a client or an `Elicitation` hook could answer unseen) and
+  recommends it beyond the tutorial; the tutorial's `.mcp.json` example stays non-strict.
+  `concilium decide` already showed the question and the choice and asked for confirmation in a
+  terminal unless `--yes`. Tests: strict with an elicitation-capable client in both protocol
+  eras records nothing and returns the command; the person's command records them (with
+  `--accepts`); over stdio with `--strict` and with `CONCILIUM_STRICT=1`.
+- **The MCP SDK, isolated** (docs/mcp.md, "Maintenance"). The private
+  `_tool_manager.get_tool` is gone: the argument guard reads each tool's arguments from the
+  public `MCPServer.list_tools()`. The provisional middleware API (`MCPServer.middleware`,
+  `ctx.method`, `ctx.params`) is used in two small functions only, and the guard now fails
+  closed (a `tools/call` it cannot read is refused; before, a non-`dict` mapping would have
+  passed unchecked). A contract test fails loudly if any of it changes. The pin stays
+  `mcp>=2.4,<3`; CI's required `mcp` job installs the version last tested (`mcp==2.4.1`), and a
+  new job, `mcp-latest`, not required (`continue-on-error`, not in `ci-passed`), runs the MCP
+  tests on the newest `mcp` below 3.
+- Checks: tests 648 to 672 (with Splink and the MCP SDK 2.4.1, none skipped), ruff check and
+  format, the tutorial tests. A stdio smoke test of `concilium mcp --strict` with the SDK's
+  client (which could answer prompts): `resolve` showed no prompt and recorded nothing; the
+  returned command, run as a subprocess with `--yes --person "Pat Person"`, recorded the
+  decision as Pat Person, with the question `resolve` returned. No matching change, so no
+  benchmark rerun.
+
+## 2026-12-29: the maintainer's step 3 decisions, and the MCP server
+
+- **Part A, the maintainer's decisions on step 3** (state: `docs/state.md`, "Match evidence" and
+  "Bounds"):
+  1. A matcher whose pairs are passed in can carry a **validation record**: a sidecar file
+     pinned by hash (`[probabilistic] validation`, `validation_sha256`), written by
+     `concilium validate-matcher` from the matcher's pairs on a held-out labelled set and the
+     set's true clusters (precision, recall, the set's and the pairs' hashes, the overlap with
+     the training records). Without one `merge_at` is 0.99 and a lower one warns.
+  2. After a **Splink version change** adding records stays refused; the message names both
+     versions and the full reload to run, `concilium reload DEF --db DB` (new,
+     `Engine.reload()`).
+  3. **Splink's blocking is capped**: before Splink predicts, in batch and incremental runs,
+     each blocking rule is counted with Splink's `n_largest_blocks` and the operation refused
+     above `[blocking] max_block_size` or the new `max_comparisons` (default 10 million). The
+     Febrl Splink definitions raise `max_block_size` to 300 (Febrl 4's surname block has 256
+     records).
+  4. `[probabilistic] keep_below_ask = true` keeps every pair the matcher gives, for
+     explanations (`Engine.match_evidence`); off by default, and the result is the same.
+  5. **CI** in required jobs: `core` (`.[dev]`, the Splink tests skip), `splink`
+     (`.[dev,splink]`, `CONCILIUM_REQUIRE=splink` makes a skip fail) and `ci-passed`. Checked
+     in a temporary venv without Splink: 474 passed, 105 skipped, `bench/run.py --check` passes.
+- **Part B, the MCP server** (`concilium[mcp]`, `concilium mcp`, [docs/mcp.md](docs/mcp.md)),
+  on the official SDK (`mcp` 2.4, `MCPServer`): tools `load`, `add_records`, `stats`, `queue`,
+  `explain_item`, `entity`, `why_value`, `propose`, `resolve`, `revise`, `decisions`; two small
+  resources. The database, entity type, person and readable directories are fixed at start;
+  `--read-only` offers no writing tool.
+  - Only the person decides: `resolve` and `revise` ask through MCP elicitation (both protocol
+    eras), with the options from the claims, and record only an accepted answer, as the
+    configured person, with the question exactly as shown. A call naming a person, or any
+    argument a tool does not declare, is refused.
+  - A client without elicitation gets the new `concilium decide` command, which a person runs
+    as themselves (`--person` or `CONCILIUM_PERSON`); the server opens the database only during
+    a call, so it works while the server runs. `src/concilium/steward.py` builds the questions
+    and options for both.
+  - A third CI job, `mcp` (`.[dev,mcp]`, `CONCILIUM_REQUIRE=mcp`), is in `ci-passed`.
+  - The `mdm-steward` and `mdm-explore` skills use the tools when connected; the `.mcp.json`
+    example is `docs/examples/mcp.json`, not at the root (see docs/mcp.md).
+- Results unchanged: the trap set (both sets, three orders, all three definitions) and every
+  Febrl row equal step 3. Febrl 3 incremental with a model: 189 to 211 ms per record (the block
+  count, about 19 ms; counting the added records among themselves is skipped for one record).
+  Tests 545 to 648 (with Splink and the MCP SDK, none skipped).
+
+## 2026-12-29: renamed from medmdm to Concilium
+
+- The project was renamed from medmdm (med-mdm) to **Concilium** on 2026-12-29; older entries
+  below, `bench/results/` and `docs/reviews/` use the old name.
+- Package `concilium` (`src/concilium/`, version 0.1.0.dev0), console script `concilium`, extras
+  `concilium[splink]` and `concilium[dev]`. Ontology and vocabulary IRIs under
+  `https://w3id.org/concilium/` (core `https://w3id.org/concilium/core#`; the `mdm:` prefix
+  stays), RDF export base `urn:concilium:`, logger `concilium`.
+- Formats: `concilium-splink/1` (section `concilium` of a model file),
+  `concilium-term-frequencies/1`, `concilium-source-ranking/1`. A model file with the old
+  `medmdm` section is refused with a message to train it again.
+- The five models were trained again with `bench/train_models.py`: same m, u and settings; the
+  organisation models' normaliser hashes change because the vocabulary files' IRIs did. New pins
+  in the definitions.
+- Public data: `~/.cache/concilium-data` (`$CONCILIUM_DATA`) is the default; data fetched into
+  `~/.cache/med-mdm-data` (or `$MEDMDM_DATA`) is read where it is until the new folder exists.
+- Results unchanged: tests, `bench/run.py --check`, Febrl 3 and the trap set give the same
+  scores as before the rename.
+
+## 2026-12-29: re-scope step 3, matching delegated; the maintainer's decisions
+
+Report: [bench/results/2026-12-29-step-3.md](bench/results/2026-12-29-step-3.md) (public:
+`2026-12-29-step-3-public.md`). How the state works: `docs/state.md` ("Match evidence").
+
+- **Part A, the maintainer's decisions** (one commit each):
+  1. `keyless.bridges` stays `"ask"`; the public benchmark reports fake_1000 with `"ask"` and
+     `"merge"` as separate rows, never mixed into one "best".
+  2. `[blocking] max_block_size` defaults to 200.
+  3. A record linked to both sides of a cannot-link joins neither, in any arrival order; a
+     person is asked which side (differential test over orders).
+  4. `Engine.revise(decision_id, ..., decided_by=, question=)`: a person's later decision
+     supersedes an earlier one; both stay in history, `mdm:supersedes` in the lineage and RDF
+     (CQ16, shapes). A model cannot revise.
+  5. Review B6 / probe 5: a correction naming another entity's record attaches to that record's
+     entity, or is asked about when two could own it. Probe 5 before: the correction formed its
+     own entity; after: it is in the corrected record's entity with the corrected phone.
+- **Part B, step 3: the engine takes match evidence** instead of scoring pairs: a Splink model
+  run by Splink through `medmdm.splink_adapter` (extra `medmdm[splink]`), or any matcher's pairs
+  table (`pairs=`, `medmdm run --pairs`). Lineage records the matcher, its version, the model
+  hash, the probability and the threshold. Removed: `probabilistic.py` (1,228 lines; 487 of
+  scoring SQL, data format, converter and TF rebuild gone, the rest moved), the
+  `__term_frequencies` table, `convert-model`, `term-frequencies` and 10 tests. Model files are
+  Splink's settings plus the engine's `medmdm` section; the five models were trained again
+  (same m, u and conditions; new pins).
+- Results: every public matching row identical to revision 4 (fake_1000 `~merge` rows equal
+  revision 3); Book and the generated benchmark identical; trap set identical to the run after
+  A5, which lowered recall by 3 pairs (foreign corrections are now asked, as decided). Splink
+  batch 3 to 8 times faster, Febrl 3 incremental with a model 1,836 to 189 ms per record. Tests
+  481 to 543.
+- Open for the maintainer: validation records for external matchers; refuse or warn on a Splink
+  version change; Splink's blocking is not capped by `max_block_size`; evidence kept only at or
+  above `ask_at`; CI now installs Splink.
+
+## 2026-12-29: re-scope (revision 4), fixes after the critical review
+
+The maintainer approved re-scoping after an independent critical review
+([docs/reviews/2026-12-29-critical-review.md](docs/reviews/2026-12-29-critical-review.md),
+of f9b71a5). Report with every probe and benchmark, before and after:
+`bench/results/2026-12-29-revision-4.md`. How the state works now: `docs/state.md`.
+
+- **Step 1, done: the review's blocking findings.** One commit each, each probe a regression
+  test that fails before its fix:
+  1. Stable entity ids (`cluster.py`): issued once, a merge keeps the oldest id and the others
+     become aliases, the larger part of a split keeps it; old ids still resolve. Batch equals
+     incremental up to renaming (`snapshot(canonical=True)`). Clustering is one union-find pass
+     (the 1,800-record chain no longer aborts).
+  2. Decisions keyed to entity, view, attribute and the claims seen: an agreeing new record
+     keeps the decision, a different value reopens it with the earlier decision as context.
+  3. Cannot-link: a person's "different" is a clustering constraint; a link that would break it
+     becomes a `cannot-link` question. The weak key-guard test now fails if "different" does
+     nothing.
+  4. One transaction and the writer lock per public operation (`WriterBusy`), TEMP working
+     tables, every table prefixed by the entity type's name.
+  5. Model files are data (`medmdm-model/2`, no SQL; `medmdm convert-model`); every DuckDB
+     connection has external access, extension autoload/autoinstall and configuration changes
+     off; inputs are read by a separate connection.
+  6. `[blocking] max_block_size` (default 1000; oversized blocks skipped, recorded, counted,
+     warned about); the steward queue grouped by linked entities and paged; `keyless.bridges`
+     defaults to `"ask"`.
+- **Step 2, done: honest documentation.** The README no longer compares the project to an
+  in-process database; Spark is "planned; SQL is transpile-checked only"; the probabilistic
+  numbers are said to come from a Splink-trained model. The trap set is "a trap set written by a
+  separate agent; not blind (its README lists the variants)", and the second set "a second seed
+  from the same generator", not held-out: earlier entries below that say "blind" or "held-out
+  seed 4242" mean that.
+- Results: traps (three definitions, both seeds, three orders), Febrl 1 to 4, Book and the
+  generated benchmark identical. fake_1000 recall drops (`fake_1000-splink-tf@0.5` 0.898 to
+  0.821) only because of the `"ask"` default (its key, e-mail, has typos); with `"merge"` the
+  old numbers come back exactly; the merges are now queue items. Incremental adds slower: 80 to
+  about 100-120 ms per record. Tests 422 to 481.
+- **Step 3, done 2026-12-29 (entry above): delegate matching to Splink** (score with Splink, or take any
+  matcher's pairwise scores as input). It will remove:
+  - the scoring SQL in `src/medmdm/probabilistic.py` (`_projection`, `_pairs`, `_case`,
+    `_factor`, `scored`, `within`, `touching`, `blocked_with`) and the level builder and
+    converter of the data format (`level_sql`, `blocking_sql`, `from_splink`, `to_splink`),
+    if the model stays Splink's own settings, read by Splink on a connection with external
+    access off;
+  - the term-frequency re-implementation (`load_term_frequencies`, `count_values`,
+    `write_term_frequencies`, `rebuild_term_frequencies`, the `__term_frequencies` table,
+    `medmdm term-frequencies`), replaced by Splink's own lookups;
+  - their tests: most of `tests/test_probabilistic.py` and `tests/test_term_frequencies.py`,
+    and the scoring parts of `tests/test_model_format.py`; the engine-equals-Splink checks
+    become unnecessary.
+  It keeps: training (`splink-train`), pinning by hash, thresholds and their validation, the
+  guards and bridges on model merges, and the lineage of a merge (hash, probability,
+  threshold).
+- Not fixed: a correction naming a record of another entity without the key (review B6, probe
+  5; fixed since, A5); about 40 SQL round trips per incremental add; revising a person's
+  "different" (fixed since, `revise`).
+- Maintainer decisions taken while building it (open to change): an absorbed id is not revived on an
+  unmerge; a "same" that contradicts a "different" can only be answered "different"; greedy edge
+  order decides which side a third record joins; ids depend on arrival order.
+
+## 2026-12-29: the look-alike guard, validated thresholds, both training kinds
+
+- Done (report: `bench/results/2026-12-29-lookalike-guard.md`, the maintainer's decisions of the day):
+  - `[lookalike_guard]`: names that disagree (the key guard's measure, 0.5 words / 0.8
+    characters) while every contact entry agrees (postcode and phone) hold rule and model
+    merges and ask a person, with the question and the evidence; batch equals incremental,
+    Spark-transpilable; on in the three organisation definitions;
+  - the organisation model definitions use the model only `when_key_missing`, recommended
+    for any entity type with a business key;
+  - every model merges at 0.99 by default; lower only if its file records a labelled
+    validation (`splink-train --validate FILE`: held-out set name and hash, precision and
+    recall at the threshold, refused on the training records); an explicit lower threshold
+    warns (`UnvalidatedThreshold` and the log), and each model merge records its threshold
+    (`mdm_match_pairs.merge_at`, `mdm:mergeThreshold`, CQ14, a SHACL shape);
+  - term-frequency adjustments on whenever a table exists (the model file records it), off
+    without one or with `term_frequencies = false`;
+  - `bench/public.py`: unsupervised (EM) and labelled rows, labelled trained on Febrl 2 and
+    scored on Febrl 1, 3, 4, and on fake_1000 half A, scored on half B;
+  - tutorial lesson 5: the fish bar (0.962) is now asked; answer key, glossary (validation).
+- Results: traps (tuned and held-out the same) default 0.932 unchanged, model 0.922 to 0.926
+  (P 1.000), hard-negative model 0.894 to 0.941 (P 1.000, R 0.939 to 0.888); generated
+  held-out (seed 8) both models P 1.000, F1 0.9942; Febrl 3 0.9989 (labels equal EM);
+  fake_1000 0.8532 / 0.9409 at 0.5 (Splink 0.9245), half B labelled 0.9463 at 0.5; Book
+  unchanged. 422 tests.
+- Next (maintainer): a precision floor for validated thresholds; the hard-negative model as the
+  default organisation model; the guard on pairs sharing a key; term-frequency tables by
+  default in training; whether to validate on the keyless pairs a definition sends the model.
+
+## 2026-12-29: the maintainer's decisions on the probabilistic tier
+
+- Done (report: `bench/results/2026-12-29-decisions.md`):
+  - default thresholds: `ask_at = 0.5`; `merge_at = 0.99`, or 0.95 for a model whose file
+    records training with hard negatives;
+  - the key guard holds model merges by default (`[key_guard] models = true`, documented and
+    tested; a held model merge is always asked);
+  - a model's pinned identity records each compared field's normaliser (steps and vocabulary
+    hash); a changed normaliser is refused, naming the field. Repository models retrained with
+    the same parameters (`bench/train_models.py`);
+  - term frequencies from a fixed, SHA-256-pinned table (`splink-train` with
+    `term_frequencies = true`, or `medmdm term-frequencies`), applied in the engine's SQL;
+    equal to Splink's adjusted prediction on fake_1000 (4.4e-16);
+  - `bench/generate.py` hard negatives (business centre, same name other town, parent and
+    subsidiary, franchise, successor); training with `labels` (m from true pairs), required
+    for `hard_negatives = true` because EM takes look-alikes for matches;
+  - tutorial: lesson 5 hands-on (`tour.py match`, `--add tutorial/data/fuzzy.toml`), the key
+    guard in lesson 11 (`--add tutorial/data/key-guard.toml`), answer key and course map.
+- Results: Febrl 3 F1 0.9992 to 0.9989; fake_1000 F1 0.8754 to 0.8361 at the default 0.99,
+  0.8532 with term frequencies, 0.9409 with them at 0.5 (Splink 0.9245); Book unchanged;
+  traps unchanged for both definitions (0.932 rules, 0.922 model). The hard-negative model
+  is worse (trap P 0.853, F1 0.894) and is not the default. 350 tests.
+- Next (maintainer): how to protect model merges against look-alikes (a guard on disagreeing names,
+  `when_key_missing`, or combined comparisons), whether 0.95 stays allowed, and whether term
+  frequencies become the default.
+
+## 2026-12-29: step 4, the probabilistic tier (Splink, optional)
+
+- Done:
+  - `medmdm splink-train` (extra `medmdm[splink]`) writes a reproducible Splink settings
+    JSON, kept in git and pinned by SHA-256; the engine scores it in its own SQL, equal to
+    Splink's `predict`, and never trains or imports Splink;
+  - `merge_at` merges, with decider kind rule and the model hash and probability in the
+    lineage; `ask_at` raises a candidate with the probability and comparison levels;
+  - the key guard and the keyless-bridge guard hold model merges;
+  - ontology: `ProbabilisticMatchRule`, `modelHash`, `matchProbability`, `raisedBy`,
+    `explanation`, CQ14 and CQ15, and shapes; Spark needs in `docs/backends.md`.
+- Febrl F1 0.975-0.982 to 0.998-0.999 (model trained on Febrl 2); fake_1000 0.655 to 0.875.
+  Incremental equals batch with the tier.
+- Traps with the model (trained on `bench/generate.py`): F1 0.932 to 0.922, asks up, 2 false
+  merges. Not adopted as the default; the model needs training data with hard negatives.
+
+## 2026-12-29: step 3, survivorship by agreement and source rankings
+
+- Done: `most_sources` (distinct sources per normal-form value, optionally weighted by
+  `[sources] trust`, exact decimal sums) and `ranked_sources` (a ranking estimated from
+  agreement between sources with `medmdm rank-sources`, a JSON file pinned by SHA-256 in the
+  definition, never recomputed during a load). Ties stay conflicts. Tests: `tests/test_votes.py`.
+- Book gold: 0.71 (`most_sources`, 6 ties to a person), 0.82 (ranked by agreement), 0.78 (trust-
+  weighted vote, then ranking; 0.83 on silver). Traps, Febrl, fake_1000 unchanged (traps reward
+  recency; Febrl and fake_1000 are single-source).
+
+## 2026-12-29: step 2, named normalisers and SKOS vocabularies
+
+- Done: `[normalisers]` and `[normalise.fields]` (per field, and per rule where a rule needs
+  another form): Unicode NFKC, case and accent folding, digraph folding, Cyrillic
+  transliteration (a table in `vocab/`), punctuation, word order, person names, name lists
+  (Book's normal form), dates, phones, postcodes, identifiers (confusable letters, leading
+  zeros), ISBN-10 to ISBN-13; and SKOS steps over `vocab/` (legal forms, abbreviations, noise
+  words, placeholders): alternative labels map to the preferred label. Normal forms are computed
+  once per distinct value into a lookup table the SQL joins (no SQL functions, no numpy). Also
+  `[keyless] bridges = "ask"`: a keyless record linking two keys is asked about, not merged.
+  Tests: `tests/test_normalise.py`.
+- Traps (tuned and held-out the same): P 1.000, R 0.873, F1 0.932 (was 0.967 / 0.751 / 0.846);
+  hard true matches R 0.33 to 0.78; values 119 of 131; order invariance holds. Febrl and
+  fake_1000 unchanged; Book with the engine's own `name_list` 0.10 (pipeline-normalised 0.12).
+
+## 2026-12-29: step 1, the reused-key guard
+
+- Done: `[key_guard]` in the entity definition. A shared key alone no longer merges two records
+  whose other identifying fields strongly disagree (configurable fields, field groups, measures
+  and thresholds); the pair goes to the steward queue as a `key-guard` candidate with the
+  question to show and the evidence per field. A person's "not the same" on a candidate also
+  removes a direct rule link. Tests: `tests/test_key_guard.py`.
+- Traps (tuned set; held-out seed 4242 the same): P 0.902 to 0.967, F1 0.820 to 0.846,
+  reused-key P 0.25 to 1.00, values 108 to 115 of 131; order invariance holds. Febrl 3 recall
+  0.9486 to 0.9463 (precision 1.000; the 15 pairs held apart are in the queue). fake_1000 and
+  Book unchanged. Details: `bench/results/2026-12-29-steps-1-4.md`.
+
+## 2026-12-29: benchmark on public datasets
+
+- Done: `bench/datasets.py` (download into `~/.cache/med-mdm-data/<name>/`, outside the repo,
+  pinned SHA-256, licence, credit and a clear-for-CI flag per dataset); loaders for Febrl,
+  Splink's fake_1000 and the Book fusion set (`bench/loaders.py`); scoring for pairs, clusters,
+  the steward queue and fusion (`bench/scoring.py`); a standard Splink 5 model on DuckDB as the
+  reference (`bench/splink_ref.py`); the runner `bench/public.py`; entity definitions per dataset
+  in `bench/entities/`. Report: `bench/results/2026-12-29-public-datasets.md`.
+- Matching, rules only, best rule set: Febrl 1-4 precision 1.000, recall 0.949-0.968 (Splink
+  about 1.000 / 1.000); fake_1000 precision 1.000, recall 0.486 (Splink 1.000 / 0.860). 90-100% of
+  the possible-duplicate items in the Febrl queues are true pairs; a person accepting them would
+  lift recall to 0.972-0.988. Batch 0.2-0.4 s per set; incremental 67 ms per record on Febrl 3, state equal to
+  batch.
+- Fusion, Book (licence unclear: local only): accuracy of `current` on the 100-book gold standard
+  0.00 with raw author strings, 0.12 normalised first, 0.75 with a store ranking by listings;
+  naive majority vote 0.74. Where a conflict opens, the gold value is among its candidates in
+  about 96% of books.
+- Not run: Leipzig Abt-Buy and DBLP-ACM (site did not answer). No engine logic changed.
+- Gaps, most useful first: approximate comparison (or the probabilistic tier), a survivorship
+  rule that settles by agreement (`most_sources`, then source trust), per-attribute value
+  normalisers, a queue that does not flood when nothing settles, key-less entity types, a
+  one-to-one constraint for two-source links.
+
+## 2026-12-29: S5-lite first benchmark
+
+- Done: `bench/generate.py`, a deterministic generator of made-up organisations with planted key
+  and name variants, missing keys, hard duplicates (typos with no key), founding-year conflicts,
+  disagreements a rule settles, corrections and same-name traps; `bench/run.py` writes a markdown
+  report to `bench/results/`; `--check` runs a small case with thresholds in CI.
+- First result (5,000 organisations, 10,546 records, seed 7):
+  precision 1.0000, recall 0.9496 overall and 1.0000 on the pairs the rules are meant to find;
+  178 of 178 planted conflicts found, 0 spurious; batch 0.73 s for the table (0.07 ms per
+  record); incremental about 89 ms per record; incremental state equals batch state.
+- Fixed on the way: normalised keys are computed once when a record is staged, and the
+  candidate search joins only the affected records, so an incremental add no longer scans the
+  whole table (it was growing with table size).
+
+## Next
+
+1. Plant false-merge traps in the generator, so precision is really tested.
+2. Probabilistic tier with Splink for records with no key (the hard duplicates), as proposals;
+   the public benchmark shows it is the main recall gap. Then a `most_sources` survivorship
+   rule and per-attribute normalisers (public benchmark gaps 2 and 3).
+3. The HTTP API, and a remote MCP server with the person from an authenticated session.
+4. Domain packs as configuration (code systems, mappings), on public synthetic data.
+5. One question for conflicts that appear in several views (today each view asks separately).
+6. Faster incremental adds (about 40 SQL round trips each today), then the Spark backend.
+
+## 2026-12-29: S2 engine on DuckDB
+
+- Done: backend layer (`backend.py`, SQLGlot; DuckDB only; why in `docs/backends.md`); entity
+  type definitions in TOML (`config.py`, identifiers checked so a definition cannot inject SQL);
+  the pipeline as generated SQL (`sql.py`): stage, block and match per rule (exact, normalised,
+  "only when a key is missing"), cluster by label propagation, survivorship per attribute
+  (correction supersedes, confirmed beats proposed, source precedence, most recent; rules run in
+  order until the candidates agree), two views (`current`, `confirmed_only`), lineage per value,
+  conflicts with each source's claim, possible duplicates from candidate rules, a steward queue.
+- Batch (`load_batch`) and incremental (`add_record`, `add_records`) share one recompute over a
+  scope of whole entities; tests check they give identical state in 5 orders, and that an
+  incremental add touches only its entity.
+- The guard: `resolve` needs `decided_by=Person(...)` and the question shown; a `Model` can only
+  `propose`, with a reason, and a proposal changes nothing. Person decisions survive reloads.
+- RDF export (`rdf.py`) validated by the S1 shapes; CQ01, CQ02, CQ06, CQ07 and CQ13 run on it.
+- Every SELECT the engine runs is transpiled to Spark SQL and parsed back in a test.
+- CLI: `python -m medmdm.cli run <entity.toml> <records.csv> [--queue] [--rdf out.ttl]`.
+
+## 2026-12-29: S1 core ontology
+
+- Done: 13 competency questions with definite answers (`ontology/competency-questions.md`), then
+  the lightest core that answers them (`ontology/core.ttl`: 14 classes, 20 properties, one SKOS
+  scheme of decider kinds; PROV-O for lineage). Every term carries `mdm:answers`.
+- SHACL shapes (`ontology/shapes.ttl`): one decider kind per decision; a match decision is by a rule
+  or a person, never a model; whatever resolves a conflict or candidate is a person's decision with
+  the question shown; a proposal resolves nothing; a view value has lineage to a source record and
+  is selected by a rule or a person's decision.
+- Tests: ontology parses; every term traces to a question and every question to a term; each
+  question's SPARQL returns the expected answer on `ontology/examples/example.ttl`; the good example
+  conforms and 14 bad variants are each rejected.
+
+## 2026-12-29: S0 skeleton
+
+- Done: package layout, Apache-2.0 LICENSE and NOTICE, README (thesis, engine not platform,
+  not-a-service notice, threat model), SECURITY, CONTRIBUTING (DCO), CODE_OF_CONDUCT,
+  issue templates (no real data), CI (ruff + pytest on 3.11 to 3.13).
+
+## 2026-12-29: blind trap set
+
+- `bench/traps.py` runs the engine on the trap set written blind in a separate repo (148 cases). Rules only: P 0.902 / R 0.751 / F1 0.820, values 108/131, should-ask 18/35, identical results in 3 orders. Weak spots: reused keys (P 0.25), hard true matches (R 0.33), newer-but-wrong values (2/8), too few asks on ambiguous cases (7/22).

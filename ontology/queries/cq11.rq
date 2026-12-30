@@ -1,0 +1,14 @@
+# CQ11 Which pairs of records are possible duplicates still awaiting a decision?
+# Parameters: (none)
+PREFIX mdm: <https://w3id.org/concilium/core#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+SELECT ?candidate ?a ?b WHERE {
+  ?candidate a mdm:MatchCandidate ; mdm:aboutRecord ?a, ?b .
+  FILTER (STR(?a) < STR(?b))
+  FILTER NOT EXISTS { ?d mdm:resolves ?candidate ; mdm:deciderKind mdm:byPerson }
+}
+ORDER BY ?candidate

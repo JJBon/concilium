@@ -1,0 +1,16 @@
+# CQ09 For entity E, how do views W1 and W2 differ for each attribute?
+# Parameters: ?entity ?view1 ?view2 (labels)
+PREFIX mdm: <https://w3id.org/concilium/core#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+SELECT ?attribute ?value1 ?value2 WHERE {
+  ?a a mdm:ViewValue ; mdm:aboutEntity ?entity ; mdm:attribute ?attribute ; rdf:value ?value1 ;
+     mdm:inView/skos:prefLabel ?view1 .
+  ?b a mdm:ViewValue ; mdm:aboutEntity ?entity ; mdm:attribute ?attribute ; rdf:value ?value2 ;
+     mdm:inView/skos:prefLabel ?view2 .
+  FILTER (?value1 != ?value2)
+}
+ORDER BY ?attribute

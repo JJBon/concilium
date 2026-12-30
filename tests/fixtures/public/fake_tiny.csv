@@ -1,0 +1,5 @@
+unique_id,first_name,surname,dob,city,email,cluster
+0,Ann,Lee,1980-01-02,Leeds,ann@example.org,0
+1,Ann,Lee,1980-01-02,,ann@example.org,0
+2,Anne,Lee,1980-01-02,Leeds,,0
+3,Bo,Ray,1975-03-04,York,bo@example.org,1

@@ -1,0 +1,15 @@
+# CQ03 Why is value V the value of attribute A of entity E in view W: which survivorship rule or steward decision selected it?
+# Parameters: ?entity ?attribute ?viewLabel
+PREFIX mdm: <https://w3id.org/concilium/core#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+SELECT ?value ?selector ?kind WHERE {
+  ?v a mdm:ViewValue ; mdm:aboutEntity ?entity ; mdm:attribute ?attribute ; rdf:value ?value ;
+     mdm:inView/skos:prefLabel ?viewLabel ; mdm:selectedBy ?selector .
+  OPTIONAL { ?selector a mdm:SurvivorshipRule . BIND ("rule" AS ?r) }
+  OPTIONAL { ?selector a mdm:StewardDecision . BIND ("decision" AS ?d) }
+  BIND (COALESCE(?r, ?d) AS ?kind)
+}

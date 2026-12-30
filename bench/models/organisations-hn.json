@@ -1,0 +1,313 @@
+{
+ "additional_columns_to_retain": [],
+ "blocking_rules_to_generate_predictions": [
+  {
+   "blocking_rule": "l.\"postcode\" = r.\"postcode\"",
+   "sql_dialect": "duckdb"
+  },
+  {
+   "blocking_rule": "l.\"name\" = r.\"name\"",
+   "sql_dialect": "duckdb"
+  },
+  {
+   "blocking_rule": "l.\"phone\" = r.\"phone\"",
+   "sql_dialect": "duckdb"
+  },
+  {
+   "blocking_rule": "l.\"registry_id\" = r.\"registry_id\"",
+   "sql_dialect": "duckdb"
+  }
+ ],
+ "comparison_vector_value_column_prefix": "gamma_",
+ "comparisons": [
+  {
+   "comparison_description": "JaroWinklerAtThresholds",
+   "comparison_levels": [
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "is_null_level": true,
+     "label_for_charts": "name is NULL",
+     "sql_condition": "\"name_l\" IS NULL OR \"name_r\" IS NULL"
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Exact match on name",
+     "m_probability": 0.9369708373,
+     "sql_condition": "\"name_l\" = \"name_r\"",
+     "u_probability": 0.0006191241192
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Jaro-Winkler distance of name >= 0.95",
+     "m_probability": 0.04609595484,
+     "sql_condition": "jaro_winkler_similarity(\"name_l\", \"name_r\") >= 0.95",
+     "u_probability": 9.088060466e-05
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Jaro-Winkler distance of name >= 0.88",
+     "m_probability": 0.01175917215,
+     "sql_condition": "jaro_winkler_similarity(\"name_l\", \"name_r\") >= 0.88",
+     "u_probability": 0.002224681468
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "All other comparisons",
+     "m_probability": 0.005174035748,
+     "sql_condition": "ELSE",
+     "u_probability": 0.9970653138
+    }
+   ],
+   "output_column_name": "name"
+  },
+  {
+   "comparison_description": "JaroWinklerAtThresholds",
+   "comparison_levels": [
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "is_null_level": true,
+     "label_for_charts": "city is NULL",
+     "sql_condition": "\"city_l\" IS NULL OR \"city_r\" IS NULL"
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Exact match on city",
+     "m_probability": 1.0,
+     "sql_condition": "\"city_l\" = \"city_r\"",
+     "u_probability": 0.1009664584
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Jaro-Winkler distance of city >= 0.9",
+     "m_probability": 0.025,
+     "sql_condition": "jaro_winkler_similarity(\"city_l\", \"city_r\") >= 0.9",
+     "u_probability": 0.003125
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "All other comparisons",
+     "m_probability": 0.025,
+     "sql_condition": "ELSE",
+     "u_probability": 0.8990335416
+    }
+   ],
+   "output_column_name": "city"
+  },
+  {
+   "comparison_description": "ExactMatch",
+   "comparison_levels": [
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "is_null_level": true,
+     "label_for_charts": "postcode is NULL",
+     "sql_condition": "\"postcode_l\" IS NULL OR \"postcode_r\" IS NULL"
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Exact match on postcode",
+     "m_probability": 1.0,
+     "sql_condition": "\"postcode_l\" = \"postcode_r\"",
+     "u_probability": 0.0008955093482
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "All other comparisons",
+     "m_probability": 0.05,
+     "sql_condition": "ELSE",
+     "u_probability": 0.9991044907
+    }
+   ],
+   "output_column_name": "postcode"
+  },
+  {
+   "comparison_description": "ExactMatch",
+   "comparison_levels": [
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "is_null_level": true,
+     "label_for_charts": "phone is NULL",
+     "sql_condition": "\"phone_l\" IS NULL OR \"phone_r\" IS NULL"
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Exact match on phone",
+     "m_probability": 0.9139228598,
+     "sql_condition": "\"phone_l\" = \"phone_r\"",
+     "u_probability": 0.000868207234
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "All other comparisons",
+     "m_probability": 0.08607714017,
+     "sql_condition": "ELSE",
+     "u_probability": 0.9991317928
+    }
+   ],
+   "output_column_name": "phone"
+  },
+  {
+   "comparison_description": "Exact match 'registry_id' vs. Damerau-Levenshtein distance at thresholds 1 vs. anything else",
+   "comparison_levels": [
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "is_null_level": true,
+     "label_for_charts": "registry_id is NULL",
+     "sql_condition": "\"registry_id_l\" IS NULL OR \"registry_id_r\" IS NULL"
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Exact match on registry_id",
+     "m_probability": 1.0,
+     "sql_condition": "\"registry_id_l\" = \"registry_id_r\"",
+     "u_probability": 0.0006415344634
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Damerau-Levenshtein distance of registry_id <= 1",
+     "m_probability": 0.025,
+     "sql_condition": "damerau_levenshtein(\"registry_id_l\", \"registry_id_r\") <= 1",
+     "u_probability": 0.02369328129
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "All other comparisons",
+     "m_probability": 0.025,
+     "sql_condition": "ELSE",
+     "u_probability": 0.9756651843
+    }
+   ],
+   "output_column_name": "registry_id"
+  },
+  {
+   "comparison_description": "ExactMatch",
+   "comparison_levels": [
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "is_null_level": true,
+     "label_for_charts": "founded_year is NULL",
+     "sql_condition": "\"founded_year_l\" IS NULL OR \"founded_year_r\" IS NULL"
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "Exact match on founded_year",
+     "m_probability": 0.8878023675,
+     "sql_condition": "\"founded_year_l\" = \"founded_year_r\"",
+     "u_probability": 0.01385621794
+    },
+    {
+     "fix_m_probability": false,
+     "fix_u_probability": false,
+     "label_for_charts": "All other comparisons",
+     "m_probability": 0.1121976325,
+     "sql_condition": "ELSE",
+     "u_probability": 0.9861437821
+    }
+   ],
+   "output_column_name": "founded_year"
+  }
+ ],
+ "concilium": {
+  "format": "concilium-splink/1",
+  "hard_negatives": true,
+  "m_estimated_from": "labels",
+  "normalisers": {
+   "city": {
+    "sha256": "2f1e9b2e4fa379dede476ee6212925a0396679073e490bf7d71d312a03495d67",
+    "steps": [
+     "nfkc",
+     "casefold",
+     "translit:cyrillic",
+     "fold_accents",
+     "fold_digraphs",
+     "punctuation",
+     "null_if:placeholders"
+    ]
+   },
+   "founded_year": {
+    "sha256": "407a618ecc6e2101fbd16b9637a4341c6dcf0990a1db7037416a1d0076246c49",
+    "steps": [
+     "nfkc",
+     "casefold",
+     "punctuation",
+     "null_if:placeholders"
+    ]
+   },
+   "name": {
+    "sha256": "81ee35378821a0da6bdca82621897d3a909cadcb1e93b34a5f4451a62f249d75",
+    "steps": [
+     "nfkc",
+     "casefold",
+     "translit:cyrillic",
+     "fold_accents",
+     "fold_digraphs",
+     "punctuation",
+     "null_if:placeholders",
+     "vocab:org-abbreviations",
+     "drop:legal-forms",
+     "drop:noise-words",
+     "sort_words"
+    ]
+   },
+   "phone": {
+    "sha256": "92a1d0968192a946a23d88d0c776619d2dbf5ac5d1aceee175cb5b8e688a3641",
+    "steps": [
+     "nfkc",
+     "casefold",
+     "punctuation",
+     "null_if:placeholders",
+     "phone"
+    ]
+   },
+   "postcode": {
+    "sha256": "82764319de8f27c7c6849a6bc06fcd9e24a2fa3aa7c4d63fdbd8ce50f91d69fb",
+    "steps": [
+     "nfkc",
+     "casefold",
+     "punctuation",
+     "null_if:placeholders",
+     "postcode"
+    ]
+   },
+   "registry_id": {
+    "sha256": "6733ac1d65f2aa3bd9cfb4c56dd027a63b48870db7dfd7c6008848102fb54072",
+    "steps": [
+     "id",
+     "confusables",
+     "strip_zeros"
+    ]
+   }
+  }
+ },
+ "em_convergence": 0.0001,
+ "link_type": "dedupe_only",
+ "match_weight_column_prefix": "mw_",
+ "max_iterations": 25,
+ "probability_two_random_records_match": 0.0004464869304,
+ "retain_intermediate_calculation_columns": false,
+ "retain_matching_columns": false,
+ "source_dataset_column_name": "source_dataset",
+ "sql_dialect": "duckdb",
+ "term_frequency_adjustment_column_prefix": "tf_",
+ "unique_id_column_name": "record_id"
+}

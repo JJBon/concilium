@@ -1,0 +1,17 @@
+# CQ14 Which match decisions did a probabilistic match rule make, with which matcher and version, which model, what probability and at which threshold?
+# Parameters: (none)
+PREFIX mdm: <https://w3id.org/concilium/core#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+SELECT ?decision ?a ?b ?rule ?matcher ?version ?modelHash ?probability ?threshold WHERE {
+  ?decision a mdm:MatchDecision ; mdm:deciderKind mdm:byRule ; mdm:usedRule ?r ;
+            mdm:aboutRecord ?a, ?b ; mdm:matcherVersion ?version ;
+            mdm:matchProbability ?probability ; mdm:mergeThreshold ?threshold .
+  OPTIONAL { ?decision mdm:modelHash ?modelHash }
+  ?r a mdm:ProbabilisticMatchRule ; skos:prefLabel ?rule ; mdm:matcher ?matcher .
+  FILTER (STR(?a) < STR(?b))
+}
+ORDER BY ?decision
