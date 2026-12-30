@@ -196,8 +196,8 @@ written by hand at first, and every file names the model element it comes from
 |---|---|---|
 | dbt Core (Python, 1.x) with `dbt-duckdb` | Apache-2.0 | running the project on DuckDB |
 | **datavault4dbt** (Scalefree) | Apache-2.0 | staging (hashing), hubs, links, non-historized links, satellites, point-in-time tables |
-| a small **DuckDB shim** for datavault4dbt, shipped with Concilium | Apache-2.0 | `duckdb__` versions of the package's dispatched macros; datavault4dbt lists PostgreSQL but not DuckDB. A public fork (davidraoulmaas/datavault4dbt, Apache-2.0, November 2025, based on datavault4dbt 1.4.1, no tests) shows the size of the work: its DuckDB table macros are the PostgreSQL ones unchanged (except the control snapshot), and the real changes are in about 14 supporting macros (hashing, default datatypes, timestamps, ghost records). The shim targets the current datavault4dbt (2.0.0): table macros delegate to the PostgreSQL versions, supporting macros get DuckDB versions, using the fork as a reference with its notice kept; offered upstream once tested |
-| **MetricFlow** (`dbt-metricflow`, 0.209 or later) | Apache-2.0 | semantic models and metrics, `mf validate-configs`, `mf query`; runs locally on `dbt-duckdb` (checked by the maintainer) |
+| a small **DuckDB shim** for datavault4dbt, shipped with Concilium | Apache-2.0 | `duckdb__` versions of the package's dispatched macros; datavault4dbt lists PostgreSQL but not DuckDB. A public fork (davidraoulmaas/datavault4dbt, Apache-2.0, November 2025, based on datavault4dbt's main branch of early November 2025, a late 1.x, no tests) shows the size of the work: its DuckDB table macros are the PostgreSQL ones unchanged (except the control snapshot), and the real changes are in about 14 supporting macros (hashing, default datatypes, timestamps, ghost records). The shim targets datavault4dbt 2.x (the spike used 2.0.0; dbt Hub has up to 2.4.0): table macros delegate to the PostgreSQL versions, supporting macros get DuckDB versions, using the fork as a reference with its notice kept; offered upstream once tested |
+| **MetricFlow** (`dbt-metricflow` 0.16, with `metricflow` 0.214; MetricFlow is Apache-2.0 from 0.209) | Apache-2.0 | semantic models and metrics, `mf validate-configs`, `mf query`; runs locally on `dbt-duckdb` (checked by the maintainer) |
 | `dbt-utils` (if needed) | Apache-2.0 | generic helpers |
 
 AutomateDV was the other candidate: it is developed on Snowflake first and does not list DuckDB.
@@ -218,6 +218,23 @@ Core and `dbt-duckdb` until the packages above are known to work on v2. Versions
 | point-in-time and bridge models | `[[business_vault]]` | datavault4dbt's PIT over the hub's satellites and its golden satellite; bridges where a metric crosses a many-to-many link |
 | semantic models and metrics (YAML) | hubs, links, `[[metrics]]` | an entity per hub, keyed by **stable entity id** (merges and splits follow the aliases: MQ08); measures from transaction links; dimensions from the golden satellite through the PIT (MQ07) |
 | `entity.toml` per hub | hubs | today's engine format |
+
+### Rules learned in the phase 0 spike
+
+The spike (datavault4dbt 2.0.0 on dbt-duckdb 1.12, MetricFlow 0.214) passed; the shim is 5 ported
+macros of about 40 lines, plus generated one-line delegates to the PostgreSQL versions for the other
+46. Generation must also:
+
+- put semantic models on small filtered views, never straight on vault tables: datavault4dbt's ghost
+  records reach hubs, links, satellites and PITs and would be counted by metrics;
+- resolve missing business keys **before** staging (Concilium's missing-key rules and references):
+  rows without a key all hash to the "unknown" key and produce duplicate satellite rows, and
+  references that cannot be resolved show up as one all-zero member in metrics;
+- end the control snapshot at the load time, since an incremental PIT never recomputes snapshot rows
+  it already has;
+- set the DuckDB session time zone (`TimeZone: UTC` in the profile), since load times carry a time
+  zone and snapshot times do not;
+- add MetricFlow's time spine model, and always pass `--order` to `mf query`.
 
 A build is `dbt build --select vault`, then `concilium reconcile` (each hub), then `dbt build
 --select business_vault semantic`. `concilium build` runs the three in order and stops at the first
