@@ -343,10 +343,39 @@ semantic layer; no star schema; every dbt output checked against the ontology (s
    read the vault as a graph), or none for now?
 4. Offer the DuckDB shim to datavault4dbt upstream, or keep it in Concilium?
 
-## 13. Related work
+## 13. Interoperability: Apache Ossie
+
+Apache Ossie (incubating; formerly Open Semantic Interchange, Apache-2.0, draft 0.3.0.dev0, "schema
+is mutable") is a vendor-neutral format for exchanging semantic models between BI tools, catalogs
+and agents; MetricFlow is its reference implementation. Read on 2026-12-31 from its repository.
+
+| Ossie | Concilium's model |
+|---|---|
+| core semantic model: datasets, keys, fields, relationships with cardinality, metrics in portable SQL | the semantic layer (MetricFlow) of section 7 |
+| ontology layer: entity types and value types, relationships with roles and verbalisations, `identify_by` (the preferred identifier), `requires` and `derived_by` expressions, optional IRIs to RDF/OWL terms, annotations for OWL/RDF imports | hubs (entity types with a business key), links (relationships), satellite attributes (relationships to value types), checks (constraints) |
+| mapping documents: one semantic model onto one ontology | `[[sources]]` and the `from` of each element |
+| not covered: SHACL, provenance or lineage, entity resolution, master data, reconciliation of records, stewardship, Data Vault | the core of Concilium |
+
+The two fit together. Ossie gives **conceptual** interoperability: different models agree that a
+dataset holds `Customer`, identified by a given key. Concilium gives **instance-level**
+reconciliation: which rows are the same customer when sources disagree, which value wins, who
+decided, with lineage. Plan:
+
+1. **Export** (after phase 4): write an Ossie ontology, semantic model and mapping document from an
+   accepted Concilium model, next to the MetricFlow YAML, with `iri`s pointing at the `mdl:` and
+   user terms; checked by the same ontology shapes as every generated file (MQ11).
+2. **Import** (later): read an Ossie ontology as a starting model for `concilium model suggest`
+   (entity types with `identify_by` become hub candidates; `requires` expressions become checks).
+3. **Wait for 0.3.0** before depending on the format; keep TOML as the edited form until then
+   (open question 1).
+4. **Possible contribution** to Ossie's ontology work: a published RDF/SHACL rendering of Ossie
+   documents, and provenance for metrics and mapped values (PROV-O), which the specification does not
+   cover.
+
+## 14. Related work
 
 The pieces exist separately: Data Vault as dbt packages (datavault4dbt, AutomateDV), semantic layers
-(MetricFlow), ontologies mapped onto SQL (R2RML, Ontop), matching at scale (Splink), and SHACL for
+(MetricFlow) and their exchange format (Apache Ossie), ontologies mapped onto SQL (R2RML, Ontop), matching at scale (Splink), and SHACL for
 validation. What this design adds is one loop: an agent proposes the model with its evidence, a person
 decides, the ontology checks the model and every generated dbt artifact, and Concilium reconciles the
 hubs between the raw vault and the metrics.
