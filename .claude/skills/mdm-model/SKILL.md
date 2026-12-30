@@ -1,9 +1,14 @@
 ---
 name: mdm-model
-description: Model a new dataset with a person, from a raw file to a working Concilium entity definition - agree the questions the reconciled data must answer, profile the file, draft entity.toml with a reason on every line, confirm each line with the person, run it and check the result. Use when someone has a CSV, Parquet or JSON-lines file with no entity.toml yet and says "model this dataset", "how should I model and reconcile this data?", "write an entity definition for this file", or "what is the key here?".
+description: Model a new dataset with a person - for one file, from the raw file to a working Concilium entity definition (agree the questions, profile the file, draft entity.toml with a reason on every line, confirm each line); for several files, a Data Vault model (concilium model suggest drafts model.toml with a why on every element; go through each element and its evidence with the person, who accepts or edits it; concilium model check). Use when someone has CSV, Parquet or JSON-lines files with no entity.toml or model.toml yet and says "model this dataset", "model these files", "how should I model and reconcile this data?", "suggest a data vault model", "write an entity definition for this file", or "what is the key here?".
 ---
 
 # Model a new dataset
+
+**One file** (one kind of thing, from one or more systems): steps 1 to 7 below, to an
+`entity.toml`. **Several files** (members, events, loans: different things that point at each
+other): steps 1 and 2, then [several-files.md](several-files.md): `concilium model suggest`
+drafts a `model.toml`, and you go through each element and its `why` with the person.
 
 Go one step at a time; after each, say what it means in two or three sentences. The person may
 not know MDM terms; use the words in `tutorial/glossary.md`. Lesson 13
