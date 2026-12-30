@@ -306,9 +306,12 @@ manifest, to a separate file. dbt reads that file, not the store, because DuckDB
 process open a file for writing and then no other process may open it at all, not even to read:
 dbt would fail while an engine process (`concilium mcp`, `concilium ingest`) holds the store,
 and a dbt run would stop the engine. The export is taken under the writer lock in one
-transaction (one consistent state), replaces its file atomically, and holds only these outputs:
-no claims, questions or texts of decisions. The engine's own connection cannot write files; a
-separate connection writes the export.
+transaction (one consistent state), replaces its file atomically, and holds only these outputs.
+No table that holds source records or claims is exported: not the records, not
+`<type>__record_versions` (every version, losing values included), not the claims, values,
+lineage, questions or decisions (`concilium.export.EXPORTED`; a test checks every exported table
+and column against a list). The engine's own connection cannot write files; a separate
+connection writes the export.
 
 ## Transactions and one writer
 

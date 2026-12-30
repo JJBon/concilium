@@ -6,7 +6,9 @@ process open a database file for writing and then no other process may open it a
 even to read: dbt would fail while an engine process (``concilium mcp``, ``concilium ingest``)
 holds the store, and a dbt run would stop the engine. The export is taken under the store's
 writer lock, in one transaction, so it is one consistent state; it holds only the documented
-outputs (no claims, questions or decisions' texts), and the warehouse owns the file it reads.
+outputs, and the warehouse owns the file it reads. No table that holds source records or claims
+is exported: not the records, not ``T__record_versions`` (every version of every record), not
+the claims, values, lineage, questions or decisions (``EXPORTED`` is the whole list).
 
 The engine's own connection cannot write files (its external access is off, see
 ``concilium.backend``). The rows are read through it and written by a separate, short-lived
@@ -18,7 +20,6 @@ Tables, per entity type ``T`` in the store (each only if the store has it):
 - ``T__references``: the references as resolved at the export (a table, not a view);
 - ``T__entities`` (record_id, entity_id), ``T__aliases`` (alias_id, entity_id, since) and
   ``T__entity_ids`` (the registry: entity_id, seq, first_record, origin, parent, created_at);
-- ``T__record_versions``, for a type that keeps versions of its records;
 
 and ``concilium_export``: one row per table (table_name, entity_type, rows, exported_at).
 """
@@ -35,7 +36,9 @@ from typing import Any
 from .backend import DuckDBBackend, quote_ident, quote_literal
 
 _PLAIN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-REGISTRY = ("entities", "aliases", "entity_ids", "record_versions")
+# every table of a type the export copies (after its golden satellites); nothing else is
+REGISTRY = ("entities", "aliases", "entity_ids")
+EXPORTED = ("golden_<view>", "references", *REGISTRY)
 MANIFEST = "concilium_export"
 _CHUNK = 50_000
 

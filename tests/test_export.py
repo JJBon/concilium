@@ -81,3 +81,55 @@ def test_the_command_exports_a_closed_store(store, tmp_path, capsys):
     assert cli.main(["export", "--db", str(path), "--out", str(out)]) == 0
     counts = json.loads(capsys.readouterr().out)
     assert counts["member__golden_current"] == 3  # 1 and 2 are one member, 3 and 4 another
+
+
+def test_the_export_holds_only_the_allowed_tables_and_columns(tmp_path):
+    """No source record, version, claim, question or decision text leaves the store: every
+    exported table and column is on this list."""
+    warnings.simplefilter("ignore")
+    db = DuckDBBackend(tmp_path / "s.duckdb")
+    attrs = {"name": {"survivorship": ["most_recent"]},
+             "phone": {"survivorship": ["source_precedence"]},
+             "joined_on": {"survivorship": ["most_recent"], "datatype": "date"}}  # fmt: skip
+    m = Engine(member_type(attributes=attrs, intake={"versions": True},
+                           views=[{"name": "current"}, {"name": "confirmed_only",
+                                                        "only_confirmed": True}]), db)  # fmt: skip
+    m.add_records([{**r, "joined_on": "2025-04-01"} for r in MEMBERS])
+    m.add_records([{**MEMBERS[0], "phone": "555 0999", "updated_at": "2026-06-01"}])
+    assert len(m.record_versions(MEMBERS[0]["member_no"])) == 2
+    Engine(loans_type(), db).add_records([loan("1", ref="1", email="ada@example.org")])
+    out = tmp_path / "w.duckdb"
+    export(db, out)
+    con = duckdb.connect(str(out), read_only=True)
+    got = {}
+    for t, c in con.execute(
+        "SELECT table_name, column_name FROM information_schema.columns ORDER BY table_name, "
+        "ordinal_position"
+    ).fetchall():
+        got.setdefault(t, []).append(c)
+    con.close()
+
+    def golden(attributes):
+        cols = ["entity_id", "valid_from", "valid_to"]
+        for a, typed in attributes:
+            cols += [a] + ([f"{a}__text"] if typed else [])
+            cols += [f"{a}__{x}" for x in ("status", "rule", "decision_id", "records")]
+        return cols
+
+    registry = {
+        "entities": ["record_id", "entity_id"],
+        "aliases": ["alias_id", "entity_id", "since"],
+        "entity_ids": ["entity_id", "seq", "first_record", "origin", "parent", "created_at"],
+    }
+    member_golden = golden([("name", False), ("phone", False), ("joined_on", True)])
+    loan_golden = golden([(a, False) for a in loans_type().attribute_names])
+    want = {
+        "member__golden_current": member_golden,
+        "member__golden_confirmed_only": member_golden,
+        "loan__golden_current": loan_golden,
+        "loan__references": ["record_id", "field", "referenced_type", "entity_id",
+                             "resolved_by", "status"],
+        **{f"{t}__{k}": v for t in ("member", "loan") for k, v in registry.items()},
+        "concilium_export": ["table_name", "entity_type", "rows", "exported_at"],
+    }  # fmt: skip
+    assert {t: sorted(c) for t, c in got.items()} == {t: sorted(c) for t, c in want.items()}
