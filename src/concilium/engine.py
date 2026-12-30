@@ -320,10 +320,12 @@ class Engine:
         empty = "SELECT " + ", ".join(f"CAST(NULL AS {t}) AS {quote_ident(c)}" for c, t in layout)
         for view, table in self.golden_tables.items():
             if not self.db.has_table(table):
+                # a store made before the satellites: its current rows, valid from now (for a
+                # store opened read-only, in a working table that is not kept)
                 if read_only:
                     self.db.create_table(table, empty + " WHERE FALSE", temp=True)
-                    continue
-                self._table(table, empty + " WHERE FALSE")
+                else:
+                    self._table(table, empty + " WHERE FALSE")
                 if self.db.query(f"SELECT 1 AS x FROM {self.t.entities} LIMIT 1"):
                     self._open_golden(view, sql.golden_rows(
                         self.et, view, self.t.values, self.t.lineage, self.t.entities
@@ -1611,6 +1613,10 @@ class Engine:
         entity's current row; ``as_of``: the rows valid at that time (the engine's time);
         ``history``: every row. With ``entity_id``, that entity only: for the current row an
         old id (an alias) finds the entity that absorbed it; for history, its own rows."""
+        if view not in self.golden_tables:
+            raise ValueError(
+                f"{self.et.name} has no view {view!r}; its views are {', '.join(self.golden_tables)}"
+            )
         table = self.golden_tables[view]
         where = []
         if as_of is not None:

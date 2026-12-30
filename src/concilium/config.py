@@ -354,7 +354,13 @@ class EntityType:
         return tuple(a.name for a in self.attributes)
 
     def datatype_of(self, attribute: str) -> str:
-        return next(a.datatype for a in self.attributes if a.name == attribute)
+        for a in self.attributes:
+            if a.name == attribute:
+                return a.datatype
+        raise ValueError(
+            f"{self.name} has no attribute {attribute!r}; its attributes are "
+            f"{', '.join(self.attribute_names)}"
+        )
 
     @property
     def typed_attributes(self) -> tuple[Attribute, ...]:

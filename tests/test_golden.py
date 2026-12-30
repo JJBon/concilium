@@ -209,3 +209,20 @@ def test_golden_time_never_goes_backwards():
     e.add_records([rec("4", "a@x.org", "Ann", "4", when="2026-02-11")],
                   now=datetime(2026, 3, 6, 12, tzinfo=timezone(timedelta(hours=5))))  # fmt: skip
     assert e.golden("current")[0]["valid_from"] == datetime(2026, 3, 6, 7)
+
+
+def test_a_store_made_before_the_satellites_opened_read_only_shows_them(tmp_path):
+    """Review 3 (p25): read-only, the satellite was an empty working table, so a reader saw no
+    rows rather than the entities' current rows."""
+    warnings.simplefilter("ignore")
+    path = tmp_path / "s.duckdb"
+    e = Engine(typed_members(), DuckDBBackend(path))
+    e.add_records([rec("1", "ada@example.org", "Ada Birch", joined="2025-04-01")], now=T(1))
+    want = [{k: v for k, v in r.items() if k != "valid_from"} for r in e.golden("current")]
+    e.db.con.execute("DROP TABLE member__golden_current")
+    e.db.con.close()
+    ro = Engine(typed_members(), DuckDBBackend(path, read_only=True))
+    got = [{k: v for k, v in r.items() if k != "valid_from"} for r in ro.golden("current")]
+    assert got == want
+    ro.db.con.close()
+    assert not DuckDBBackend(path).has_table("member__golden_current")  # nothing was written

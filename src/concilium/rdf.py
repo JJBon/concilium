@@ -178,7 +178,11 @@ def export(engine: Engine, base: str = "urn:concilium:") -> Graph:
     # view values with lineage, and their typed form where the attribute declares a datatype
     from .sql import TYPED_COLUMNS
 
-    typed_cols = ", ".join(c for c, _ in TYPED_COLUMNS.values())
+    # a store made before the typed columns, opened read-only, has none of them
+    have = {c.lower() for c in db.columns(t.values)}
+    typed_cols = ", ".join(
+        c if c in have else f"CAST(NULL AS {typ}) AS {c}" for c, typ in TYPED_COLUMNS.values()
+    )
     kind_of = {a.name: datatype_kind(a.datatype) for a in et.typed_attributes}
     for row in db.query(
         "SELECT view, entity_id, attribute, value, rule, decision_id, changed_at, "

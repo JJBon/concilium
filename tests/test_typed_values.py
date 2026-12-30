@@ -204,3 +204,26 @@ def test_the_cast_table(datatype, text, want):
     got = con.execute(f"SELECT {typed('v', datatype)} FROM (SELECT ?::VARCHAR AS v)", [text])
     value = got.fetchone()[0]
     assert (None if value is None else str(value)) == want
+
+
+def test_a_store_made_before_typed_values_opened_read_only(tmp_path):
+    """Review 3 (p25): to_rdf failed on such a store opened read-only (the typed columns are
+    added only when the store may be written)."""
+    path = tmp_path / "s.duckdb"
+    e = Engine(loan_type(types=False), DuckDBBackend(path))
+    e.add_records(RECORDS)
+    for c in ("value_integer", "value_decimal", "value_date", "value_timestamp", "value_boolean"):
+        e.db.con.execute(f"ALTER TABLE loan__values DROP COLUMN {c}")
+    e.db.con.close()
+    ro = Engine(loan_type(types=False), DuckDBBackend(path, read_only=True))
+    assert len(ro.to_rdf()) > 0 and ro.stats()["entities"] >= 1
+    assert "value_boolean" not in ro.db.columns("loan__values")  # nothing written
+
+
+def test_uncast_records_of_an_unknown_attribute_says_so():
+    """Review 3 (p23): a bare StopIteration, which a generator would swallow."""
+    e = Engine(loan_type())
+    with pytest.raises(ValueError, match="no attribute 'nope'; its attributes are"):
+        e.uncast_records("nope")
+    with pytest.raises(ValueError, match="no view 'nope'; its views are current"):
+        e.golden("nope")
