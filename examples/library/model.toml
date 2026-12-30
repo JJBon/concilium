@@ -1,0 +1,162 @@
+# Draft model by `concilium model suggest` from members.csv, events.csv, loans.csv and questions.md.
+# Every element has a why: the measured fact behind it (counts and shares, no values).
+# An ask is a question the evidence could not settle; metrics are drafts (draft = true),
+# since a question's meaning cannot be measured. Nothing is accepted yet: check each
+# element, edit it, and set accepted_by = "<your name>" on the ones you accept.
+# Check it with: concilium model check <this file>
+
+[model]
+name = "library"
+questions = "questions.md"
+
+[[sources]]
+name = "members"
+file = "members.csv"
+record_id = "member_no"
+observed_at = "updated_at"
+why = "60 rows; member_no + updated_at is unique on every row: member_no names a record (57 records, 3 with more than one version); updated_at parses as timestamps on 100% of its values"
+
+[[sources]]
+name = "events"
+file = "events.csv"
+record_id = "attendee_id"
+observed_at = "updated_at"
+why = "40 rows; attendee_id is unique on every row; updated_at parses as timestamps on 100% of its values"
+
+[[sources]]
+name = "loans"
+file = "loans.csv"
+record_id = "loan_id"
+observed_at = "loaned_on"
+why = "300 rows; loan_id is unique on every row; loaned_on parses as dates on 100% of its values (the time of each event)"
+
+[[hubs]]
+name = "member"
+business_key = ["email"]
+sources = ["members", "events"]
+when_key_missing = ["name", "phone"]
+answers = ["Q1", "Q4"]
+why = "members.email is an email, filled on 100% of 60 rows, held by one record per value; events.email is an email, filled on 88% of 40 rows, held by one record per value; 20 values found in both events and members (1 of them only in the engine's normal form: compare it normalised); not the key: name is a name (1 value held by several records of members), phone is not a code; 5 events rows without email: name + phone together are found in both members and events for 25 combinations, none held by two records of members: a rule for a missing key"
+
+[[hubs]]
+name = "item"
+business_key = ["item_code"]
+sources = ["loans"]
+why = "loans.item_code is a code (108 values on 300 rows of loans, 2.8 rows per value) found in no other file: the thing loans point to; no file describes items yet, so the hub has no satellite"
+
+[[links]]
+name = "loan"
+hubs = ["member", "item"]
+kind = "transaction"
+from = { source = "loans", columns = ["member_ref", "item_code"] }
+refers_to = { member_ref = ["members.member_no", "events.attendee_id"] }
+payload = { loan_id = "text", loaned_on = "date", days = "integer", late_fee = "decimal(8,2)" }
+answers = ["Q2", "Q3"]
+why = "loans: loan_id is unique on every row (300 of 300), with a date (loaned_on), numbers (days, late_fee) and columns that repeat: events that are never updated; member_ref points to member: 284 of 300 rows of loans (95%) found in members.member_no, 16 of 300 rows of loans (5%) found in events.attendee_id, 100% in any of them; item_code points to item (a code that repeats)"
+ask = "16 rows of loans (5%) point to events.attendee_id, not to members.member_no: are those members too (the hub member includes events), or should those loans be kept apart?"
+
+[[satellites]]
+name = "member_members"
+parent = "member"
+source = "members"
+attributes = { name = "text", phone = "text", joined_on = "date" }
+why = "descriptive columns of member in members (name, phone, joined_on), 57 records; 3 of 57 records have more than one version (by updated_at): changed phone on 3, never name, joined_on"
+
+[[satellites]]
+name = "member_events"
+parent = "member"
+source = "events"
+attributes = { name = "text", phone = "text", signed_up_on = "date" }
+why = "descriptive columns of member in events (name, phone, signed_up_on), 40 records"
+
+[[business_vault]]
+pit = ["member"]
+bridges = []
+why = "member has 2 satellites (member_members, member_events) and 3 of its members records have more than one version: a point-in-time table gives each one's version as of a date"
+
+[[metrics]]
+name = "loans_per_month"
+question = "Q2"
+measure = { link = "loan", column = "loan_id", agg = "count" }
+time = "loaned_on"
+grain = "month"
+draft = true
+why = "Q2 asks “How many loans do we make each month?”: “how many” is a count; a count of loan_id, unique on every loan (300 of 300); in time by loaned_on, the date of each loan, by month"
+
+[[metrics]]
+name = "average_loan_days"
+question = "Q3"
+measure = { link = "loan", column = "days", agg = "average" }
+time = "loaned_on"
+draft = true
+why = "Q3 asks “How long do loans last on average?”: “average” is an average; days is a duration, and the question asks how long; a whole number on 100% of the rows of loans; in time by loaned_on, the date of each loan"
+
+[[metrics]]
+name = "late_fees"
+question = "Q4"
+measure = { link = "loan", column = "late_fee", agg = "sum" }
+time = "loaned_on"
+by = ["member"]
+draft = true
+why = "Q4 asks “How much do we charge in late fees, by member?”: “how much” is a sum; late_fee matches “late fee” in the question; a decimal on 100% of the rows of loans; in time by loaned_on, the date of each loan; by member, a hub the loan link joins"
+
+[[checks]]
+target = "member_members.name"
+datatype = "text"
+required = true
+why = "filled on 100% of 60 rows"
+
+[[checks]]
+target = "member_members.phone"
+datatype = "text"
+required = true
+why = "filled on 100% of 60 rows"
+
+[[checks]]
+target = "member_members.joined_on"
+datatype = "date"
+required = true
+why = "filled on 100% of 60 rows; 100% parse as dates"
+
+[[checks]]
+target = "member_events.name"
+datatype = "text"
+required = true
+why = "filled on 100% of 40 rows"
+
+[[checks]]
+target = "member_events.phone"
+datatype = "text"
+required = true
+why = "filled on 100% of 40 rows"
+
+[[checks]]
+target = "member_events.signed_up_on"
+datatype = "date"
+required = true
+why = "filled on 100% of 40 rows; 100% parse as dates"
+
+[[checks]]
+target = "loan.loan_id"
+datatype = "text"
+required = true
+unique = true
+why = "filled on 100% of 300 rows; unique on every row"
+
+[[checks]]
+target = "loan.loaned_on"
+datatype = "date"
+required = true
+why = "filled on 100% of 300 rows; 100% parse as dates"
+
+[[checks]]
+target = "loan.days"
+datatype = "integer"
+required = true
+why = "filled on 100% of 300 rows; 100% are whole numbers"
+
+[[checks]]
+target = "loan.late_fee"
+datatype = "decimal(8,2)"
+required = true
+why = "filled on 100% of 300 rows; 100% are numbers, at most 2 decimals"

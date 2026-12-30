@@ -1,0 +1,20 @@
+# MQ04 Which metrics are defined, from which measures of which link or satellite, and which
+# question does each answer?
+# Parameters: none
+PREFIX mdl: <https://w3id.org/concilium/model#>
+PREFIX mdm: <https://w3id.org/concilium/core#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+SELECT ?metric ?aggregation ?measure ?of ?question ?text ?draft WHERE {
+  ?m a mdl:Metric ; rdfs:label ?metric ; mdl:aggregation ?aggregation ; mdl:measure ?a ;
+     mdl:answers ?q .
+  ?a rdfs:label ?measure . ?owner mdl:hasAttribute ?a ; rdfs:label ?of .
+  ?q skos:notation ?question ; rdfs:label ?text .
+  OPTIONAL { ?m mdl:draft ?d }
+  BIND (COALESCE(?d, false) AS ?draft)
+}
+ORDER BY ?question ?metric

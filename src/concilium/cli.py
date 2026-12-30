@@ -107,7 +107,12 @@ def main(argv: list[str] | None = None) -> int:
         help="profile a raw file before modelling it: per-column counts and format patterns, "
         "and suggested record id, source, time, keys and match pairs, each with a reason",
     )
-    pf.add_argument("file", help="CSV, Parquet or JSON (lines) file")
+    pf.add_argument(
+        "file",
+        nargs="+",
+        help="CSV, Parquet or JSON (lines) file; with several, each is profiled and then they "
+        "are profiled across each other (shapes, unique row ids, versions, inclusions)",
+    )
     pf.add_argument(
         "--sample",
         type=int,
@@ -123,6 +128,44 @@ def main(argv: list[str] | None = None) -> int:
         "default 0: no values, only counts and patterns)",
     )
     pf.add_argument("--json", action="store_true", help="print the profile as JSON, for agents")
+    md = sub.add_parser(
+        "model",
+        help="a Data Vault model of several files: suggest a draft model.toml from their "
+        "profiles, or check a model file (see docs/modelling.md)",
+    )
+    msub = md.add_subparsers(dest="model_cmd", required=True)
+    ms = msub.add_parser(
+        "suggest",
+        help="profile the files together and write a draft model.toml, a why on every element "
+        "and an ask where the evidence is weak; nothing is accepted for the person",
+    )
+    ms.add_argument("files", nargs="+", help="CSV, Parquet or JSON (lines) files")
+    ms.add_argument(
+        "--questions",
+        help="questions.md (Q1: ..., Q2: ...): metrics are drafted only for questions that ask "
+        "for a count, sum or average",
+    )
+    ms.add_argument("--name", help="the model's name (default: the first file's directory)")
+    ms.add_argument(
+        "--out", help="write the draft here (default: print it); file paths are made relative"
+    )
+    ms.add_argument("--force", action="store_true", help="overwrite --out if it exists")
+    ms.add_argument(
+        "--sample",
+        type=int,
+        default=None,
+        help="profile at most this many rows of each file (default 100000)",
+    )
+    ms.add_argument(
+        "--json", action="store_true", help="print the suggestion and its profile as JSON"
+    )
+    mk = msub.add_parser(
+        "check",
+        help="validate a model file: its form, then its RDF form against the model shapes; "
+        "lists open questions and elements not yet accepted",
+    )
+    mk.add_argument("model", help="the model file (TOML)")
+    mk.add_argument("--rdf", help="also write the model's RDF form as Turtle to this file")
     ig = sub.add_parser(
         "ingest",
         help="add JSON-lines records from a stream (or a file) in micro-batches, one "
@@ -209,6 +252,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "profile":
         return _profile(args)
+    if args.cmd == "model":
+        return _model(args)
     if args.cmd == "ingest":
         return _ingest(args)
 
@@ -332,16 +377,66 @@ def main(argv: list[str] | None = None) -> int:
 def _profile(args) -> int:
     from .profile import DEFAULT_SAMPLE, format_profile, profile_file
 
+    sample = DEFAULT_SAMPLE if args.sample is None else args.sample
     try:
-        p = profile_file(
-            args.file,
-            sample=DEFAULT_SAMPLE if args.sample is None else args.sample,
-            examples=args.examples,
-        )
+        if len(args.file) > 1:
+            from .crossprofile import format_profiles, profile_files
+
+            p = profile_files(args.file, sample=sample, examples=args.examples)
+            print(json.dumps(p, indent=2) if args.json else format_profiles(p))
+            return 0
+        p = profile_file(args.file[0], sample=sample, examples=args.examples)
     except (ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     print(json.dumps(p, indent=2) if args.json else format_profile(p))
+    return 0
+
+
+def _model(args) -> int:
+    from pathlib import Path
+
+    from .config import ConfigError
+    from .model import check_model, format_check, load_model, model_graph
+
+    if args.model_cmd == "check":
+        try:
+            m = load_model(args.model)
+        except ConfigError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        result = check_model(m)
+        print(format_check(m, result))
+        if args.rdf:
+            model_graph(m).serialize(args.rdf, format="turtle")
+        return 0 if result.conforms else 1
+
+    from .model_suggest import format_suggestion, suggest_model
+    from .profile import DEFAULT_SAMPLE
+
+    out = Path(args.out) if args.out else None
+    if out and out.exists() and not args.force:
+        print(f"error: {out} exists; nothing was written (--force to overwrite)", file=sys.stderr)
+        return 2
+    try:
+        s = suggest_model(
+            args.files,
+            questions=args.questions,
+            name=args.name,
+            relative_to=out.parent if out else Path.cwd(),
+            sample=DEFAULT_SAMPLE if args.sample is None else args.sample,
+        )
+    except (ValueError, OSError, ConfigError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps({k: v for k, v in s.items()}, indent=2))
+    elif not out:
+        print(s["toml"], end="")
+    if out:
+        out.write_text(s["toml"], encoding="utf-8")
+        print(f"# wrote {out}", file=sys.stderr)
+    print(format_suggestion(s), file=sys.stderr)
     return 0
 
 

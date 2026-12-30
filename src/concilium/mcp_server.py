@@ -6,7 +6,8 @@
 Built on the official MCP Python SDK (``mcp`` 2.x: ``MCPServer``, formerly ``FastMCP``), over
 stdio. The database and the entity type are fixed when the server starts; the agent cannot
 point it at another database or definition, and ``load`` and ``profile`` read files only from
-the directories given with ``--allow-dir`` (neither is offered with ``--read-only``). See
+the directories given with ``--allow-dir`` (none of them is offered with ``--read-only``;
+``model_suggest`` reads files the same way). See
 docs/mcp.md.
 
 **The agent never makes a person's decision.** ``resolve`` and ``revise`` ask the **person**,
@@ -57,6 +58,7 @@ from .backend import GLOB_CHARS, DuckDBBackend, WriterBusy, quote_ident
 from .config import ConfigError, EntityType
 from .engine import Engine, GuardError, MatcherChanged, Model, Person
 from .matching import BlockingTooLarge, ModelError
+from .model_suggest import format_suggestion, suggest_model
 from .profile import DEFAULT_SAMPLE, measure, profile_file
 from .steward import NotAnswerable, Question, decide_command, question_for, record, revision_for
 
@@ -77,6 +79,9 @@ MAX_FILE_ROWS = 5_000_000
 MAX_SAMPLE = 1_000_000  # rows profile reads (a repeatable sample above that)
 MAX_EXAMPLES = 5  # example values per column profile returns
 FILE_SUFFIXES = (".csv", ".tsv", ".parquet", ".json", ".jsonl", ".ndjson")
+QUESTION_SUFFIXES = (".md", ".txt")  # the questions file model_suggest reads
+MAX_QUESTIONS_BYTES = 64 * 1024
+MAX_MODEL_FILES = 20  # files in one model_suggest call
 # arguments that would name who decides; refused with a message saying why
 IDENTITY_ARGS = {"decided_by", "person", "by", "who", "user", "steward", "proposed_by", "as_person"}
 _KNOWN_ERRORS = (
@@ -210,7 +215,7 @@ class Concilium:
             )
         return Person(p)
 
-    def allowed_file(self, path: str) -> Path:
+    def allowed_file(self, path: str, suffixes: tuple[str, ...] = FILE_SUFFIXES) -> Path:
         dirs = [d.resolve() for d in self.settings.allow_dirs]
         if not dirs:
             raise ToolError(
@@ -231,8 +236,8 @@ class Concilium:
                 + ", ".join(str(d) for d in dirs)
                 + ")"
             )
-        if p.suffix.lower() not in FILE_SUFFIXES:
-            raise ToolError(f"{path!r}: only {', '.join(FILE_SUFFIXES)} files are read")
+        if p.suffix.lower() not in suffixes:
+            raise ToolError(f"{path!r}: only {', '.join(suffixes)} files are read")
         if not p.is_file():
             raise ToolError(f"no file {path!r} in the allowed directories")
         if p.stat().st_size > self.settings.max_file_bytes:
@@ -447,7 +452,8 @@ def build_server(settings: Settings) -> MCPServer:
         instructions=(
             f"Concilium master data for the entity type {name!r} in one fixed database. Read "
             "with stats, queue, explain_item, entity, why_value and decisions; profile a raw "
-            "file before modelling it (its suggestions are for the person to check). You may "
+            "file before modelling it, or several with model_suggest for a draft Data Vault "
+            "model (its suggestions are for the person to check, one at a time). You may "
             "suggest "
             "an answer with propose (a reason is required; it changes nothing). You never "
             "decide and never record a decision: "
@@ -619,6 +625,55 @@ def build_server(settings: Settings) -> MCPServer:
             raise ToolError(f"internal error ({type(e).__name__}); nothing was read") from None
         out["file"] = path
         return _clean(out)
+
+    @server.tool(annotations=ro)
+    async def model_suggest(
+        paths: Annotated[
+            list[Annotated[str, Field(min_length=1, max_length=4096)]],
+            Field(min_length=1, max_length=MAX_MODEL_FILES),
+        ],
+        questions: Annotated[str | None, Field(max_length=4096)] = None,
+        sample: Annotated[int, Field(ge=1, le=MAX_SAMPLE)] = DEFAULT_SAMPLE,
+    ) -> dict[str, Any]:
+        """Suggest a draft Data Vault model (model.toml) for several raw files (CSV, Parquet or
+        JSON lines) profiled together: hubs and their business keys, links (transaction links
+        for files of events), satellites, a point-in-time table, data checks, and, when a
+        questions file (questions.md: Q1: ..., Q2: ...) is given, draft metrics for questions
+        that ask for a count, sum or average. Every element has a `why` from measured evidence
+        (counts and shares, no record values); `asks` lists what the evidence could not settle,
+        for the person. Writes nothing and changes nothing: returns the TOML text for the
+        person to review element by element. Only files in the directories the server was
+        started with (--allow-dir) are read."""
+        if len(set(paths)) != len(paths):
+            raise ToolError("a file is named twice")
+        files = [state.allowed_file(p) for p in paths]
+        qfile = None
+        if questions:
+            qfile = state.allowed_file(questions, QUESTION_SUFFIXES)
+            if qfile.stat().st_size > MAX_QUESTIONS_BYTES:
+                raise ToolError(f"{questions!r} is larger than {MAX_QUESTIONS_BYTES // 1024} kB")
+        try:
+            out = suggest_model(
+                files,
+                questions=qfile,
+                relative_to=state.settings.cwd,
+                sample=sample,
+                within=state.settings.allow_dirs,
+                max_rows=state.settings.max_file_rows,
+            )
+        except (ValueError, OSError, ConfigError) as e:
+            raise _error(e) from None
+        except Exception as e:  # never a stack trace to the client
+            raise ToolError(f"internal error ({type(e).__name__}); nothing was read") from None
+        return _clean(
+            {
+                "toml": out["toml"],
+                "summary": format_suggestion(out),
+                "asks": out["asks"],
+                "unanswered": out["unanswered"],
+                "written": False,
+            }
+        )
 
     @server.tool()
     async def add_records(

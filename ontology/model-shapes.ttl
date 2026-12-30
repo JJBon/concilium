@@ -1,0 +1,178 @@
+@prefix mdl:  <https://w3id.org/concilium/model#> .
+@prefix mdlsh: <https://w3id.org/concilium/model-shapes#> .
+@prefix mdm:  <https://w3id.org/concilium/core#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix sh:   <http://www.w3.org/ns/shacl#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+
+# SHACL shapes for a MODEL (the RDF form of a model.toml; concilium.model.model_graph). They are
+# the closed-world checks that make a model well formed before anything is generated from it:
+#
+# - every element has evidence (its `why`);
+# - every hub has a business key, found in a column of each of its sources;
+# - every link joins two or more hubs that exist, each through a column of the link's source;
+# - every satellite has exactly one parent, a hub or link that exists, and one source;
+# - every attribute has a datatype the model knows;
+# - every metric has one measure, a declared column of a transaction link or a satellite, and
+#   answers a question of the questions file;
+# - every name refers to something declared: a name that refers to nothing becomes an IRI with
+#   no type, which these shapes refuse.
+#
+# Messages are plain words; `concilium model check` prefixes the element they are about.
+
+mdlsh:EvidenceProperty
+    sh:path mdl:evidence ;
+    sh:minCount 1 ;
+    sh:datatype xsd:string ;
+    sh:minLength 1 ;
+    sh:message "has no evidence: give a why (the measured fact or the question behind it)" .
+
+mdlsh:SourceShape
+    a sh:NodeShape ;
+    sh:targetClass mdm:Source ;
+    sh:property mdlsh:EvidenceProperty ;
+    sh:property [ sh:path mdl:file ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ;
+                  sh:message "names no file" ] ;
+    sh:property [ sh:path mdl:recordId ; sh:minCount 1 ; sh:class mdl:Column ;
+                  sh:message "has no record id" ] ;
+    sh:property [ sh:path mdl:observedAt ; sh:maxCount 1 ; sh:class mdl:Column ;
+                  sh:message "has more than one observed_at column" ] .
+
+mdlsh:HubShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Hub ;
+    sh:property mdlsh:EvidenceProperty ;
+    sh:property [ sh:path mdl:businessKey ; sh:minCount 1 ; sh:datatype xsd:string ;
+                  sh:minLength 1 ;
+                  sh:message "has no business key" ] ;
+    sh:property [ sh:path mdl:source ; sh:minCount 1 ;
+                  sh:message "has no source carrying its business key (sources = [...])" ] ;
+    sh:property [ sh:path mdl:source ; sh:class mdm:Source ;
+                  sh:message "names a source that is not in the model" ] ;
+    sh:property [ sh:path mdl:keyColumn ; sh:class mdl:Column ] .
+
+mdlsh:LinkShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Link, mdl:TransactionLink ;
+    sh:property mdlsh:EvidenceProperty ;
+    sh:property [ sh:path mdl:hasReference ; sh:minCount 2 ;
+                  sh:message "joins fewer than two hubs" ] ;
+    sh:property [ sh:path mdl:source ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:message "has not exactly one source" ] ;
+    sh:property [ sh:path mdl:source ; sh:class mdm:Source ;
+                  sh:message "names a source that is not in the model" ] ;
+    sh:property [ sh:path mdl:hasAttribute ; sh:class mdl:Attribute ] .
+
+mdlsh:ReferenceShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Reference ;
+    sh:property [ sh:path mdl:hub ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:message "has not exactly one hub" ] ;
+    sh:property [ sh:path mdl:hub ; sh:class mdl:Hub ;
+                  sh:message "joins a hub that is not in the model" ] ;
+    sh:property [ sh:path mdl:column ; sh:minCount 1 ; sh:maxCount 1 ; sh:class mdl:Column ;
+                  sh:message "has not exactly one column" ] .
+
+mdlsh:SatelliteShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Satellite, mdl:GoldenSatellite ;
+    sh:property mdlsh:EvidenceProperty ;
+    sh:property [ sh:path mdl:parent ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:message "has not exactly one parent" ] ;
+    sh:property [ sh:path mdl:parent ;
+                  sh:or ( [ sh:class mdl:Hub ] [ sh:class mdl:Link ] [ sh:class mdl:TransactionLink ] ) ;
+                  sh:message "has a parent that is not a hub or link of the model" ] ;
+    sh:property [ sh:path mdl:source ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:message "has not exactly one source" ] ;
+    sh:property [ sh:path mdl:source ; sh:class mdm:Source ;
+                  sh:message "names a source that is not in the model" ] ;
+    sh:property [ sh:path mdl:hasAttribute ; sh:minCount 1 ;
+                  sh:message "has no attributes" ] .
+
+mdlsh:AttributeShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Attribute ;
+    sh:property [ sh:path mdl:datatype ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:message "has not exactly one datatype" ] ;
+    sh:property [ sh:path mdl:datatype ; sh:datatype xsd:string ;
+                  sh:pattern "^(text|integer|bigint|double|boolean|date|timestamp|decimal\\([1-9][0-9]?,[0-9][0-9]?\\))$" ;
+                  sh:message "has a datatype the model does not know (text, integer, bigint, double, boolean, date, timestamp, decimal(p,s))" ] .
+
+mdlsh:ColumnShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Column ;
+    sh:property [ sh:path mdl:inSource ; sh:class mdm:Source ;
+                  sh:message "belongs to a source that is not in the model" ] .
+
+# A measure is an attribute of a transaction link or of a satellite.
+mdlsh:MeasureShape
+    a sh:NodeShape ;
+    sh:class mdl:Attribute ;
+    sh:property [
+        sh:path [ sh:inversePath mdl:hasAttribute ] ;
+        sh:minCount 1 ;
+        sh:or ( [ sh:class mdl:TransactionLink ] [ sh:class mdl:Satellite ] ) ;
+    ] .
+
+mdlsh:TimeShape
+    a sh:NodeShape ;
+    sh:class mdl:Attribute ;
+    sh:property [ sh:path mdl:datatype ; sh:minCount 1 ; sh:pattern "^(date|timestamp)$" ] .
+
+mdlsh:MetricShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Metric ;
+    sh:property mdlsh:EvidenceProperty ;
+    sh:property [ sh:path mdl:measure ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:message "has not exactly one measure" ] ;
+    sh:property [ sh:path mdl:measure ; sh:node mdlsh:MeasureShape ;
+                  sh:message "measures a column that is not a declared attribute of a transaction link or a satellite" ] ;
+    sh:property [ sh:path mdl:aggregation ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:in ( "count" "count_distinct" "sum" "average" "min" "max" "median" "sum_boolean" ) ;
+                  sh:message "has no known aggregation" ] ;
+    sh:property [ sh:path mdl:answers ; sh:minCount 1 ;
+                  sh:message "answers no question" ] ;
+    sh:property [ sh:path mdl:timeDimension ; sh:maxCount 1 ; sh:node mdlsh:TimeShape ;
+                  sh:message "has a time that is not a date or timestamp attribute of the measure's link or satellite" ] ;
+    sh:property [ sh:path mdl:groupBy ; sh:class mdl:Hub ;
+                  sh:message "is grouped by a hub that is not in the model" ] .
+
+# Whatever claims to answer a question names one in the model's questions file.
+mdlsh:AnswersShape
+    a sh:NodeShape ;
+    sh:targetSubjectsOf mdl:answers ;
+    sh:property [ sh:path mdl:answers ; sh:class mdl:Question ;
+                  sh:message "answers a question that is not in the questions file" ] .
+
+mdlsh:PointInTimeShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:PointInTime ;
+    sh:property mdlsh:EvidenceProperty ;
+    sh:property [ sh:path mdl:hub ; sh:minCount 1 ; sh:maxCount 1 ; sh:class mdl:Hub ;
+                  sh:message "is over a hub that is not in the model" ] .
+
+mdlsh:BridgeShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Bridge ;
+    sh:property mdlsh:EvidenceProperty ;
+    sh:property [ sh:path mdl:throughLink ; sh:minCount 1 ;
+                  sh:or ( [ sh:class mdl:Link ] [ sh:class mdl:TransactionLink ] ) ;
+                  sh:message "goes through a link that is not in the model" ] .
+
+mdlsh:CheckShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Check ;
+    sh:property mdlsh:EvidenceProperty ;
+    sh:property [ sh:path mdl:target ; sh:minCount 1 ; sh:maxCount 1 ; sh:class mdl:Attribute ;
+                  sh:message "tests an attribute that is not declared in the model" ] ;
+    sh:property [ sh:path mdl:datatype ; sh:maxCount 1 ;
+                  sh:pattern "^(text|integer|bigint|double|boolean|date|timestamp|decimal\\([1-9][0-9]?,[0-9][0-9]?\\))$" ;
+                  sh:message "has a datatype the model does not know" ] .
+
+# Who accepted an element is a person.
+mdlsh:AcceptedShape
+    a sh:NodeShape ;
+    sh:targetSubjectsOf mdl:acceptedBy ;
+    sh:property [ sh:path mdl:acceptedBy ; sh:maxCount 1 ; sh:class prov:Person ;
+                  sh:message "was accepted by someone who is not a person" ] .

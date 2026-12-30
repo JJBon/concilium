@@ -1,0 +1,23 @@
+# MQ05 For each element of the model, which profile fact or question supports it, and who
+# accepted it?
+# Parameters: none. One row per element and question it answers (?question unbound when it
+# answers none); ?acceptedBy is unbound while no person has accepted it.
+PREFIX mdl: <https://w3id.org/concilium/model#>
+PREFIX mdm: <https://w3id.org/concilium/core#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+SELECT ?kind ?element ?evidence ?question ?acceptedBy WHERE {
+  ?e mdl:evidence ?evidence ; rdfs:label ?element ; a ?type .
+  VALUES (?type ?kind) {
+    (mdm:Source "source") (mdl:Hub "hub") (mdl:Link "link") (mdl:TransactionLink "link")
+    (mdl:Satellite "satellite") (mdl:PointInTime "point-in-time") (mdl:Bridge "bridge")
+    (mdl:Metric "metric") (mdl:Check "check")
+  }
+  OPTIONAL { ?e mdl:answers/skos:notation ?question }
+  OPTIONAL { ?e mdl:acceptedBy/rdfs:label ?acceptedBy }
+}
+ORDER BY ?kind ?element ?question

@@ -1,0 +1,16 @@
+# MQ03 Which satellite holds attribute A, for which hub or link, from which source?
+# Parameters: ?attribute (the attribute's name, a plain literal)
+PREFIX mdl: <https://w3id.org/concilium/model#>
+PREFIX mdm: <https://w3id.org/concilium/core#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+SELECT ?satellite ?parent ?source ?datatype WHERE {
+  ?s a mdl:Satellite ; rdfs:label ?satellite ; mdl:parent/rdfs:label ?parent ;
+     mdl:source/rdfs:label ?source ; mdl:hasAttribute ?a .
+  ?a rdfs:label ?attribute ; mdl:datatype ?datatype .
+}
+ORDER BY ?satellite

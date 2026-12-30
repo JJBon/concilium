@@ -158,18 +158,27 @@ def measure(path: str | Path, columns, *, within=None, max_rows: int | None = No
 
 
 def _read(
-    path: Path, sample: int, within=None, max_rows: int | None = None
+    path: Path,
+    sample: int,
+    within=None,
+    max_rows: int | None = None,
+    *,
+    into: DuckDBBackend | None = None,
+    table: str = "t",
 ) -> tuple[DuckDBBackend, str, list[str], list[str], int, int]:
     """The file's rows (all, or a repeatable sample) copied as text into a secure in-memory
     database: (backend, format, columns, columns skipped, rows in the file, rows profiled).
-    Each value is cut after MAX_VALUE_CHARS + 1 characters."""
+    Each value is cut after MAX_VALUE_CHARS + 1 characters. ``into``: copy into this database
+    (as ``table``) instead of a new one; it is left open on an error (its owner closes it)."""
     import duckdb
 
     _relation(path)  # a known format, before the file is looked at
     real = exact_file(path, within)  # one regular file, never a pattern (see backend)
     fmt, rel = _relation(real)
     reader = _reader()
-    db = DuckDBBackend(None)
+    db = into if into is not None else DuckDBBackend(None)
+    owned = into is None
+    tab = quote_ident(table)
     try:
         names = [d[0] for d in reader.execute(f"SELECT * FROM {rel} LIMIT 0").description]
         cols = [c for c in names if _PLAIN.match(c)]
@@ -184,24 +193,26 @@ def _read(
         if total > sample:
             query += f" USING SAMPLE reservoir({int(sample)} ROWS) REPEATABLE ({SAMPLE_SEED})"
         db.con.execute(
-            "CREATE TABLE t AS SELECT "
+            f"CREATE TABLE {tab} AS SELECT "
             + ", ".join(f"CAST(NULL AS VARCHAR) AS {quote_ident(c)}" for c in cols)
             + " WHERE FALSE"
         )
         cur = reader.execute(query)
         while rows := cur.fetchmany(50_000):
-            db.insert_rows("t", cols, rows)
+            db.insert_rows(table, cols, rows)
     except duckdb.Error as e:
-        db.con.close()
+        if owned:
+            db.con.close()
         first = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
         # only the first line: DuckDB's reader errors go on to quote the offending row
         raise ValueError(f"cannot read {path.name}: {first}") from None
     except BaseException:
-        db.con.close()
+        if owned:
+            db.con.close()
         raise
     finally:
         reader.close()
-    profiled = db.query("SELECT count(*) AS n FROM t")[0]["n"]
+    profiled = db.query(f"SELECT count(*) AS n FROM {tab}")[0]["n"]
     return db, fmt, cols, skipped, int(total), int(profiled)
 
 
