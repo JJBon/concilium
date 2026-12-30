@@ -185,3 +185,27 @@ def test_a_rebuilt_datatype_casts_the_history_strictly(tmp_path):
         (12, "12"),
         (None, "555 0101"),  # not lost
     ]
+
+
+def test_golden_time_never_goes_backwards():
+    """Review 3 (p01): a caller's now in the past ended a row before it started; the same now
+    twice made an empty row. The satellite takes such a time as 1 microsecond after its latest."""
+    from datetime import timedelta, timezone
+
+    warnings.simplefilter("ignore")
+    e = Engine(typed_members())
+    e.add_records([rec("1", "a@x.org", "Ann", "1")], now=T(5))
+    e.add_records([rec("2", "a@x.org", "Ann", "2", when="2026-02-09")], now=T(1))  # backwards
+    e.add_records([rec("3", "a@x.org", "Ann", "3", when="2026-02-10")], now=T(1))  # again
+    rows = e.golden("current", history=True)
+    us = timedelta(microseconds=1)
+    assert [(r["valid_from"], r["valid_to"], r["phone"]) for r in rows] == [
+        (T(5), T(5) + us, "1"),
+        (T(5) + us, T(5) + 2 * us, "2"),
+        (T(5) + 2 * us, None, "3"),
+    ]
+    assert all(r["valid_to"] is None or r["valid_to"] > r["valid_from"] for r in rows)
+    # a time with an offset is taken in UTC: 12:00+05:00 is 07:00
+    e.add_records([rec("4", "a@x.org", "Ann", "4", when="2026-02-11")],
+                  now=datetime(2026, 3, 6, 12, tzinfo=timezone(timedelta(hours=5))))  # fmt: skip
+    assert e.golden("current")[0]["valid_from"] == datetime(2026, 3, 6, 7)

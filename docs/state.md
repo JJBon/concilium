@@ -309,6 +309,11 @@ ends.
 
 - The times are **transaction time** (when the engine's view changed), not the sources'
   `observed_at`.
+- **The times never go backwards.** An operation whose time (`now`, given by the caller or read
+  from the clock) is not later than the satellite's latest change is recorded 1 microsecond
+  after that change, so no row ends before it starts and none is empty; the operation itself
+  is not refused (a clock stepped back must not stop the engine). A `now` with a time zone is
+  taken in UTC.
 - `Engine.golden(view)` gives the current rows; `as_of=` the rows valid at a time;
   `history=True` every row. The current row of an old id finds the entity that absorbed it.
 - A store made before the satellites gets one row per entity, valid from when it is opened. A

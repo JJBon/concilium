@@ -15,7 +15,7 @@ import uuid
 import warnings
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -129,6 +129,9 @@ def _writes(fn):
 
     @functools.wraps(fn)
     def run(self, *args, **kwargs):
+        now = kwargs.get("now")
+        if isinstance(now, datetime) and now.tzinfo is not None:  # the engine keeps UTC
+            kwargs["now"] = now.astimezone(UTC).replace(tzinfo=None)
         with self.db.writer(), self.db.transaction():
             outer = not self._in_op
             self._in_op = True
@@ -1146,8 +1149,24 @@ class Engine:
     def _golden(self, now: datetime, *, full: bool) -> None:
         """Move each view's golden satellite on: the current row of an entity in scope ends
         now if the entity is gone (merged away, or not reloaded) or anything in it changed,
-        and the entity's new row starts now."""
+        and the entity's new row starts now.
+
+        The satellites' time never goes backwards: a ``now`` that is not later than their
+        latest change (a caller's ``now`` in the past, a clock stepped back, or two operations
+        at one instant) is taken as 1 microsecond after it, so that no row ends before it
+        starts and none is empty."""
         db = self.db
+        latest = max(
+            (
+                r["t"]
+                for t in self.golden_tables.values()
+                for r in db.query(f"SELECT GREATEST(MAX(valid_from), MAX(valid_to)) AS t FROM {t}")
+                if r["t"] is not None
+            ),
+            default=None,
+        )
+        if latest is not None and now <= latest:
+            now = latest + timedelta(microseconds=1)
         cols = [c for c, _ in sql.golden_layout(self.et)]
         data = [c for c in cols if c not in sql.GOLDEN_TIMES]
         same = " AND ".join(
