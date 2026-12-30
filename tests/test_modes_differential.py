@@ -34,6 +34,9 @@ def definition(variant: int) -> EntityType:
         },
         "views": [{"name": "current"}, {"name": "confirmed_only", "only_confirmed": True}],
         "blocking": {"max_block_size": 4},
+        # references to this type's own entities: a parent by key, an earlier record by id
+        "references": {"parent": {"type": "org", "by": "key"},
+                       "branch_of": {"type": "org", "by": "record_id"}},
     }  # fmt: skip
     if variant >= 1:
         d["key_guard"] = {"fields": ["name", "postcode"]}
@@ -45,7 +48,7 @@ def definition(variant: int) -> EntityType:
 
 
 FIELDS = ["record_id", "source", "reg", "name", "postcode", "phone", "status", "updated_at",
-          "corrects"]  # fmt: skip
+          "corrects", "parent", "branch_of"]  # fmt: skip
 
 
 def records(rng: random.Random, n: int) -> list[dict]:
@@ -58,7 +61,9 @@ def records(rng: random.Random, n: int) -> list[dict]:
              "phone": rng.choice(["1", "2", None]),
              "status": rng.choice(["confirmed", "proposed"]),
              "updated_at": f"2026-01-{rng.randint(1, 9):02d}",
-             "corrects": f"r{rng.randrange(i):02d}" if i and rng.random() < 0.15 else None}  # fmt: skip
+             "corrects": f"r{rng.randrange(i):02d}" if i and rng.random() < 0.15 else None,
+             "parent": rng.choice([None, None, "K1", "k2", "K9"]),
+             "branch_of": rng.choice([None, "r00", "r03", "r99"])}  # fmt: skip
         out.append(r)
     return out
 

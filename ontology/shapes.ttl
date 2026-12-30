@@ -211,3 +211,24 @@ mdmsh:RevisionShape
               $this mdm:supersedes ?old .
               FILTER NOT EXISTS { $this mdm:resolves ?item . ?old mdm:resolves ?item . }
             }""" ] .
+
+# A reference comes from one record and field, names one entity type, and says how it was
+# resolved: a resolved one refers to exactly one entity, an unresolved one to none.
+mdmsh:ReferenceShape
+    a sh:NodeShape ;
+    sh:targetClass mdm:Reference ;
+    sh:property [ sh:path mdm:fromRecord ; sh:minCount 1 ; sh:maxCount 1 ; sh:class mdm:SourceRecord ] ;
+    sh:property [ sh:path mdm:referenceField ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path mdm:referencedType ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path mdm:resolution ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:in ( mdm:byRecordId mdm:byBusinessKey mdm:byEntityId mdm:byAlias
+                          mdm:notFound mdm:ambiguousKey mdm:typeMissing mdm:incomparableKey ) ] ;
+    sh:or (
+        [ sh:property [ sh:path mdm:resolution ;
+                        sh:in ( mdm:byRecordId mdm:byBusinessKey mdm:byEntityId mdm:byAlias ) ] ;
+          sh:property [ sh:path mdm:refersTo ; sh:minCount 1 ; sh:maxCount 1 ; sh:class mdm:Entity ] ]
+        [ sh:property [ sh:path mdm:resolution ;
+                        sh:in ( mdm:notFound mdm:ambiguousKey mdm:typeMissing mdm:incomparableKey ) ] ;
+          sh:property [ sh:path mdm:refersTo ; sh:maxCount 0 ] ]
+    ) ;
+    sh:message "A resolved reference refers to exactly one entity; an unresolved one to none." .

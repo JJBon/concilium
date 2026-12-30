@@ -277,6 +277,22 @@ class Attribute:
     datatype: str = "text"
 
 
+REFERENCE_BY = ("record_id", "key", "entity_id")
+
+
+@dataclass(frozen=True)
+class Reference:
+    """A field whose value names a thing of another entity type in the same store (or of this
+    one): by the referenced type's record id, by its business key (compared in normal form, so
+    both types must normalise it the same way), or by a stable entity id it issued (an old id
+    is followed through its aliases). The engine resolves it to the referenced type's stable
+    entity id (``<type>__references``)."""
+
+    field: str
+    type: str
+    by: str = "record_id"
+
+
 @dataclass(frozen=True)
 class View:
     name: str
@@ -322,6 +338,7 @@ class EntityType:
     field_normalisers: tuple[tuple[str, str], ...] = ()  # field -> normaliser name
     vocab_files: tuple[tuple[str, str], ...] = ()  # extra vocabulary name -> file path
     views: tuple[View, ...] = (View("current"), View("confirmed_only", only_confirmed=True))
+    references: tuple[Reference, ...] = ()
     extra: dict = field(default_factory=dict, compare=False)
     definition_path: str | None = field(default=None, compare=False)  # the TOML file, if any
 
@@ -355,6 +372,7 @@ class EntityType:
         if self.lookalike_guard:
             cols += list(self.lookalike_guard.flat_fields)
         cols += list(self.model_fields)
+        cols += [r.field for r in self.references]
         return list(dict.fromkeys(cols))
 
     def compared_fields(self) -> list[str]:
@@ -380,6 +398,7 @@ class EntityType:
         compared in normal form by a rule or the key guard, the key fields, and every attribute."""
         out: dict[str, tuple[str, str | None]] = {}
         fields = list(self.key_fields) + self.normalised_fields() + list(self.attribute_names)
+        fields += [r.field for r in self.references if r.by == "key"]
         for f in fields:
             out.setdefault(self.norm_column(f), (f, self.normaliser_of(f)))
         for r in self.match_rules + self.candidate_rules:
@@ -534,6 +553,7 @@ class EntityType:
             field_normalisers=field_norms,
             vocab_files=vocab_files,
             views=views,
+            references=_references(d.get("references", {})),
         )
         if any(c.startswith(NORM_PREFIX) for c in et.input_columns()):
             raise ConfigError(f"field names may not start with {NORM_PREFIX!r}")
@@ -584,6 +604,27 @@ def _entity_name(name) -> str:
             "entity name: no double underscore, not starting with tmp_, at most 40 characters"
         )
     return name
+
+
+def _references(spec) -> tuple[Reference, ...]:
+    """``[references.<field>]``: ``type`` (the referenced entity type) and ``by`` (record_id,
+    key or entity_id; record_id by default)."""
+    if not isinstance(spec, dict):
+        raise ConfigError("references: a table of field = {type, by}")
+    out = []
+    for f, r in sorted(spec.items()):
+        _ident(f, "references field")
+        if not isinstance(r, dict) or set(r) - {"type", "by"} or "type" not in r:
+            raise ConfigError(f"references.{f}: a table with type and by")
+        try:
+            target = _entity_name(r["type"])
+        except ConfigError:
+            raise ConfigError(f"references.{f}.type: the name of an entity type") from None
+        by = r.get("by", "record_id")
+        if by not in REFERENCE_BY:
+            raise ConfigError(f"references.{f}.by: one of {REFERENCE_BY}")
+        out.append(Reference(f, target, by))
+    return tuple(out)
 
 
 def _key_guard(spec, match_rules, key_fields) -> KeyGuard | None:
@@ -1061,6 +1102,7 @@ def _no_bookkeeping_overlap(et: EntityType) -> None:
         if g:
             uses += [(f, f"a {what} field") for f in g.flat_fields]
     uses += [(f, "a model field") for f in et.model_fields]
+    uses += [(r.field, "a reference field") for r in et.references]
     for f, what in uses:
         if f in roles:
             raise ConfigError(

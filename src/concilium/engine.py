@@ -57,6 +57,7 @@ class Tables:
     oversized_blocks: str  # blocks too big to compare pairwise (sql.blocks)
     definition: str  # the fingerprint of the definition the store was built with
     intake_issues: str  # records whose observed_at did not parse, by record id
+    references: str  # a view: each reference field resolved to the referenced entity id
 
     @classmethod
     def of(cls, et: EntityType) -> Tables:
@@ -71,6 +72,11 @@ class OversizedBlockWarning(UserWarning):
 class IntakeWarning(UserWarning):
     """Some records' ``observed_at`` does not parse as a timestamp: it is kept empty, so they
     never win ``most_recent`` (see ``Engine.intake_issues``)."""
+
+
+class ReferenceWarning(UserWarning):
+    """References by business key that cannot be compared: the referenced type normalises its
+    key another way, or its key has several fields. They stay unresolved (``incomparable``)."""
 
 
 class DanglingCorrectionWarning(UserWarning):
@@ -310,6 +316,32 @@ class Engine:
             [[k, _canon(x)] for k, x in sorted(self._sections().items())],
         )
         self._stale = None
+        self._bind_references()
+
+    def _bind_references(self) -> None:
+        """(Re)make this type's references view, and that of every type in the store whose
+        references name this one: this type's tables may have just been made, or its key's
+        normal form changed. A view is resolved when read, so merges and splits need nothing."""
+        own = self.et.name
+        for name in _definition_types(self.db):
+            refs = (_stored_sections(self.db, name) or {}).get("references") or {}
+            if name != own and not any(r["type"] == own for r in refs.values()):
+                continue
+            states = _reference_states(self.db, refs)
+            if not refs:
+                self.db.drop_view(f"{name}__references")
+                continue
+            self.db.create_view(f"{name}__references", sql.references(name, states))
+            odd = [r["field"] for r in states if r["state"] == "incomparable"]
+            if name == own and odd:
+                warnings.warn(
+                    f"references {', '.join(odd)} of {own!r}: the referenced business key is "
+                    "normalised another way than the field (or has several fields), so these "
+                    "references stay unresolved ('incomparable'); give the field the key's "
+                    "normaliser, or refer by record_id",
+                    ReferenceWarning,
+                    stacklevel=5,
+                )
 
     def _changed_message(self, changes: list[str]) -> str:
         if getattr(self.db, "path", None):
@@ -1069,9 +1101,39 @@ class Engine:
             "oversized_blocks": n(f"SELECT COUNT(*) AS n FROM {self.t.oversized_blocks}"),
             "unparsed_observed_at": n(f"SELECT COUNT(*) AS n FROM {self.t.intake_issues}"),
         }
+        if self.et.references:
+            out["unresolved_references"] = n(
+                f"SELECT COUNT(*) AS n FROM ({self._references_sql()}) x WHERE status <> 'resolved'"
+            )
         if self.et.typed_attributes:  # view values whose text does not cast to the datatype
             out["uncast_values"] = sum(sum(f["values"].values()) for f in self.cast_failures())
         return out
+
+    def _references_sql(self) -> str:
+        section = definition_sections(self.et, self._norm_keys).get("references") or {}
+        return sql.references(self.et.name, _reference_states(self.db, section))
+
+    def references(self) -> list[dict[str, Any]]:
+        """Each reference of this type's records, resolved to the referenced type's stable
+        entity id as of now (``<type>__references``): record_id, field, referenced_type,
+        entity_id, resolved_by (``record_id``, ``key``, ``entity_id`` or ``alias``) and status
+        (``resolved``, or why not: ``not_found``, ``ambiguous`` (a key in several entities),
+        ``type_missing``, ``incomparable``). A record with no value in a field has no
+        reference there."""
+        if not self.et.references:
+            return []
+        return self.db.query(
+            f"SELECT * FROM ({self._references_sql()}) x ORDER BY record_id, field"
+        )
+
+    def unresolved_references(self) -> list[dict[str, Any]]:
+        """The references that do not resolve, by record id and field (never by value), with
+        the reason."""
+        return [
+            {k: r[k] for k in ("record_id", "field", "referenced_type", "status")}
+            for r in self.references()
+            if r["status"] != "resolved"
+        ]
 
     def oversized_blocks(self) -> list[dict[str, Any]]:
         """Blocks with more than ``max_block_size`` records, which no rule compares pairwise:
@@ -1879,6 +1941,8 @@ class Engine:
         }.items():
             rows = self.db.query(f"SELECT {cols} FROM {table}")
             out[table] = [tuple(r.values()) for r in rows]
+        if self.et.references:
+            out[self.t.references] = [tuple(r.values()) for r in self.references()]
         if canonical:
             out = self._canonical(out)
         return {t: sorted(rows, key=_sort_key) for t, rows in out.items()}
@@ -1905,6 +1969,11 @@ class Engine:
             (conf[c], v, m(e, ent), a, d) for c, v, e, a, d in snap[self.t.conflicts]
         ]
         out[self.t.claims] = [(m(c, conf), *rest) for c, *rest in snap[self.t.claims]]
+        if self.t.references in snap:  # a reference to this type's own entities is renamed too
+            out[self.t.references] = [
+                (r, f, t, m(e, ent) if t == self.et.name else e, *rest)
+                for r, f, t, e, *rest in snap[self.t.references]
+            ]
         return out
 
     def to_rdf(self, base: str = "urn:concilium:"):
@@ -1981,6 +2050,66 @@ def definition_sections(et: EntityType, norm_keys: Mapping[str, str]) -> dict[st
     # sections that only a definition using them has, so that a store made before them opens
     if et.typed_attributes:
         out["datatypes"] = {a.name: a.datatype for a in et.typed_attributes}
+    if et.references:  # what <type>__references is made from (also by the referenced type)
+        out["references"] = {
+            r.field: {
+                "type": r.type,
+                "by": r.by,
+                **(
+                    {
+                        "normal form": {
+                            "normaliser": norm_id(r.field, et.normaliser_of(r.field)),
+                            "word replacements": [list(x) for x in et.replacements],
+                        }
+                    }
+                    if r.by == "key"
+                    else {}
+                ),
+            }
+            for r in et.references
+        }
+    return out
+
+
+def _definition_types(db: Backend) -> list[str]:
+    """The entity types whose definition the store keeps."""
+    rows = db.query(
+        "SELECT DISTINCT table_name FROM information_schema.tables WHERE table_name LIKE "
+        "'%\\_\\_definition' ESCAPE '\\' ORDER BY table_name"
+    )
+    return [r["table_name"][: -len("__definition")] for r in rows]
+
+
+def _stored_sections(db: Backend, type_name: str) -> dict[str, Any] | None:
+    table = f"{type_name}__definition"
+    if not db.has_table(table):
+        return None
+    rows = db.query(f"SELECT section, content FROM {table}")
+    return {r["section"]: json.loads(r["content"]) for r in rows}
+
+
+def _reference_states(db: Backend, section: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Each reference of a stored ``references`` section, with whether it can be resolved:
+    ``ok``, ``type_missing`` (the referenced type has no tables in this store yet) or
+    ``incomparable`` (by key: the referenced type normalises its key another way, as its stored
+    definition says, or its key has several fields)."""
+    out = []
+    for field, r in sorted(section.items()):
+        t, by, state = r["type"], r["by"], "ok"
+        if not (db.has_table(f"{t}__records") and db.has_table(f"{t}__entities")):
+            state = "type_missing"
+        elif by == "entity_id" and not db.has_table(f"{t}__aliases"):
+            state = "type_missing"
+        elif by == "key":
+            theirs = _stored_sections(db, t) or {}
+            keys = (theirs.get("key") or {}).get("fields") or []
+            norms = theirs.get("normalisers") or {}
+            form = r["normal form"]
+            same = len(keys) == 1 and norms.get(keys[0]) == form["normaliser"]
+            if same and form["normaliser"] == "builtin:text":
+                same = (norms.get("word replacements") or []) == form["word replacements"]
+            state = "ok" if same else "incomparable"
+        out.append({"field": field, "type": t, "by": by, "state": state})
     return out
 
 

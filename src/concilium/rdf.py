@@ -202,7 +202,35 @@ def export(engine: Engine, base: str = "urn:concilium:") -> Graph:
     for row in db.query(f"SELECT view, entity_id, attribute, record_id FROM {t.lineage}"):
         v = iri("value", f"{row['view']}|{row['entity_id']}|{row['attribute']}")
         g.add((v, PROV.wasDerivedFrom, iri("record", row["record_id"])))
+
+    # references to entities of other types (or this one), as resolved now
+    for row in engine.references():
+        ref = iri("reference", f"{row['record_id']}|{row['field']}")
+        g.add((ref, RDF.type, MDM.Reference))
+        g.add((ref, MDM.fromRecord, iri("record", row["record_id"])))
+        g.add((ref, MDM.referenceField, Literal(row["field"])))
+        g.add((ref, MDM.referencedType, Literal(row["referenced_type"])))
+        how = row["resolved_by"] if row["status"] == "resolved" else row["status"]
+        g.add((ref, MDM.resolution, RESOLUTION[how]))
+        if row["entity_id"] is not None:
+            target = URIRef(
+                f"{base}{row['referenced_type']}/entity/{quote(str(row['entity_id']), safe='')}"
+            )
+            g.add((target, RDF.type, MDM.Entity))
+            g.add((ref, MDM.refersTo, target))
     return g
+
+
+RESOLUTION = {
+    "record_id": MDM.byRecordId,
+    "key": MDM.byBusinessKey,
+    "entity_id": MDM.byEntityId,
+    "alias": MDM.byAlias,
+    "not_found": MDM.notFound,
+    "ambiguous": MDM.ambiguousKey,
+    "type_missing": MDM.typeMissing,
+    "incomparable": MDM.incomparableKey,
+}
 
 
 def _typed(value, datatype: str) -> Literal:

@@ -53,6 +53,12 @@ ex:rec-10 a mdm:SourceRecord ; mdm:fromSource ex:web     ; mdm:resolvesTo ex:ent
 ex:rec-11 a mdm:SourceRecord ; mdm:fromSource ex:web     ; mdm:resolvesTo ex:entity-5 .
 ex:rec-12 a mdm:SourceRecord ; mdm:fromSource ex:crm     ; mdm:resolvesTo ex:entity-5 .
 
+# References: rec-11 names its parent organisation by business key; rec-12's parent is not loaded
+ex:ref-11-parent a mdm:Reference ; mdm:fromRecord ex:rec-11 ; mdm:referenceField "parent_ref" ;
+    mdm:referencedType "organisation" ; mdm:refersTo ex:entity-1 ; mdm:resolution mdm:byBusinessKey .
+ex:ref-12-parent a mdm:Reference ; mdm:fromRecord ex:rec-12 ; mdm:referenceField "parent_ref" ;
+    mdm:referencedType "organisation" ; mdm:resolution mdm:notFound .
+
 # Match decisions by rule
 ex:match-1 a mdm:MatchDecision ; mdm:deciderKind mdm:byRule ; mdm:usedRule ex:rule-exact-key ;
     mdm:aboutRecord ex:rec-1, ex:rec-2 ; mdm:sameEntity true .

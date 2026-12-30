@@ -992,6 +992,71 @@ def view_values(et: EntityType, surv: str, grp: str, applied: str, previous: str
     )
 
 
+# ------------------------------------------------------------------ references
+#
+# A reference field names a thing of another entity type (or of this one) in the same store.
+# <type>__references resolves each reference to the referenced type's stable entity id when it
+# is read, so a merge or a split of the referenced type moves the reference with no recompute:
+# a record id or a key is looked up in the referenced type's current entities, an entity id
+# through its aliases.
+
+REFERENCE_STATUSES = ("resolved", "not_found", "ambiguous", "type_missing", "incomparable")
+
+
+def references(type_name: str, refs: list[dict]) -> str:
+    """Every reference of the type's records: record_id, field, referenced_type, entity_id,
+    resolved_by (record_id, key, entity_id or alias; NULL unless resolved) and status (see
+    ``REFERENCE_STATUSES``). ``refs``: per reference field its ``field``, ``type``, ``by`` and
+    ``state`` (``ok``, ``type_missing`` or ``incomparable``: keys the two types do not normalise
+    the same way, or a key of several fields)."""
+    records = f"{type_name}__records"
+    parts = []
+    for r in refs:
+        f, t, by, state = r["field"], r["type"], r["by"], r["state"]
+        col = f"r.{qi(NORM_PREFIX + f) if by == 'key' else qi(f)}"
+        head = f"SELECT r.record_id, {q(f)} AS field, {q(t)} AS referenced_type, "
+        where = f" WHERE r.{qi(f)} IS NOT NULL"
+        if state != "ok":
+            parts.append(
+                f"{head}CAST(NULL AS VARCHAR) AS entity_id, CAST(NULL AS VARCHAR) AS resolved_by, "
+                f"{q(state)} AS status FROM {records} r{where}"
+            )
+            continue
+        ents = f"{t}__entities"
+        if by == "record_id":
+            m = f"{ents}"
+            on = f"m.record_id = {col}"
+            eid, how = "m.entity_id", "CASE WHEN m.entity_id IS NOT NULL THEN 'record_id' END"
+            status = "CASE WHEN m.entity_id IS NULL THEN 'not_found' ELSE 'resolved' END"
+        elif by == "key":  # a key held apart in several entities (the key guard) is ambiguous
+            m = (
+                f"(SELECT x.key_norm, MIN(e.entity_id) AS entity_id, COUNT(DISTINCT e.entity_id) "
+                f"AS n FROM {t}__records x JOIN {ents} e ON e.record_id = x.record_id WHERE "
+                "x.key_norm IS NOT NULL GROUP BY x.key_norm)"
+            )
+            on = f"m.key_norm = {col}"
+            eid, how = "CASE WHEN m.n = 1 THEN m.entity_id END", "CASE WHEN m.n = 1 THEN 'key' END"
+            status = (
+                "CASE WHEN m.n IS NULL THEN 'not_found' WHEN m.n > 1 THEN 'ambiguous' "
+                "ELSE 'resolved' END"
+            )
+        else:  # an entity id it issued: in use, or absorbed by a merge (an alias)
+            m = (
+                f"(SELECT DISTINCT entity_id AS id, entity_id FROM {ents} UNION ALL SELECT "
+                f"a.alias_id, a.entity_id FROM {t}__aliases a WHERE a.entity_id IN (SELECT "
+                f"entity_id FROM {ents}))"
+            )
+            on = f"m.id = {col}"
+            eid = "m.entity_id"
+            how = "CASE WHEN m.id = m.entity_id THEN 'entity_id' WHEN m.id IS NOT NULL THEN 'alias' END"
+            status = "CASE WHEN m.id IS NULL THEN 'not_found' ELSE 'resolved' END"
+        parts.append(
+            f"{head}{eid} AS entity_id, {how} AS resolved_by, {status} AS status FROM {records} r "
+            f"LEFT JOIN {m} m ON {on}{where}"
+        )
+    return " UNION ALL ".join(parts)
+
+
 # ------------------------------------------------------------------ typed values
 #
 # An attribute may declare a datatype. Its text form stays what is matched, chosen, shown and

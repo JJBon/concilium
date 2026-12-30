@@ -153,6 +153,55 @@ asked: the record says what it corrects.
   arrives (batch and incremental runs agree in any order). It is listed by
   `Engine.dangling_corrections()` and announced with a `DanglingCorrectionWarning`.
 
+## Several entity types, and references between them
+
+A store holds any number of entity types, each with its own `Engine` over the same database
+(one backend, or one per thread on the same file) and the same writer lock. Each type has its
+own tables, so its stable ids, decisions, queue and definition fingerprint are its own: a
+reload or a changed definition of one leaves the others as they were, and two types may use the
+same record ids. Entity ids are unique within a type; a reader that mixes types names the type
+with the id (the RDF export does: `<base><type>/entity/<id>`).
+
+A definition may declare **reference fields**: a field whose value names a thing of another
+entity type (or of its own) in the same store.
+
+```toml
+[references.member_ref]
+type = "member"
+by = "record_id"       # the member's record id (the default)
+
+[references.member_email]
+type = "member"
+by = "key"             # the member's business key, compared in normal form
+
+[references.member_entity]
+type = "member"
+by = "entity_id"       # a stable id the member type issued (an old one through its aliases)
+```
+
+`<type>__references` is a **view** over the referencing records and the referenced type's
+current entities: record_id, field, referenced_type, entity_id, resolved_by (`record_id`, `key`,
+`entity_id`, or `alias` for an id a merge absorbed) and status. It is resolved when it is read,
+so a merge or a split of the referenced type moves every reference with nothing recomputed: a
+record id or key follows its record to the entity that holds it now, and an old entity id
+follows its alias to the id that kept its records. `Engine.references()` gives the same rows.
+
+- **Unresolved** references are counted (`stats()["unresolved_references"]`) and listed by
+  record id and field with the reason (`Engine.unresolved_references()`), never by value:
+  `not_found`; `ambiguous` (a key carried by records of two or more entities, kept apart by a
+  guard or a person); `type_missing` (the referenced type has no tables in this store yet: the
+  view is made again when they appear); `incomparable`.
+- **By key** compares the field's normal form with the referenced records' key normal form, so
+  both must be made the same way: the field's normaliser (or the built-in text normal form with
+  the same word replacements) must be the one the referenced type's stored definition names for
+  its key, and the key must be one field. Otherwise every reference of that field is
+  `incomparable`, and a `ReferenceWarning` says so when the store is opened; refer by record id
+  instead, or give the field the key's normaliser.
+- A record with no value in a reference field has no reference there.
+- The referenced type's definition is read from the store (`<type>__definition`), not from its
+  file; when it is stored again (a new store, a rebuild), every view that refers to it is made
+  again.
+
 ## Transactions and one writer
 
 Every public operation that writes (`load_batch`, `add_record`, `add_records`, `resolve`,

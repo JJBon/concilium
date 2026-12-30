@@ -84,6 +84,72 @@ mdm:corrects
     mdm:answers "CQ10" .
 
 #################################################################
+# References between entity types
+#################################################################
+
+mdm:Reference
+    a owl:Class ;
+    rdfs:label "reference"@en ;
+    rdfs:comment "A field of a source record that names a thing of an entity type (another one, or its own) in the same store: by its record id, its business key or a stable entity id. Resolved to that type's entity as of the export, so merges and splits of the referenced type move it."@en ;
+    mdm:answers "CQ18" .
+
+mdm:fromRecord
+    a owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain mdm:Reference ;
+    rdfs:range mdm:SourceRecord ;
+    rdfs:label "from record"@en ;
+    mdm:answers "CQ18" .
+
+mdm:referenceField
+    a owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain mdm:Reference ;
+    rdfs:range xsd:string ;
+    rdfs:label "reference field"@en ;
+    rdfs:comment "The field of the record that holds the reference, as the entity type definition names it."@en ;
+    mdm:answers "CQ18" .
+
+mdm:referencedType
+    a owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain mdm:Reference ;
+    rdfs:range xsd:string ;
+    rdfs:label "referenced type"@en ;
+    rdfs:comment "The name of the entity type the reference names a thing of."@en ;
+    mdm:answers "CQ18" .
+
+mdm:refersTo
+    a owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain mdm:Reference ;
+    rdfs:range mdm:Entity ;
+    rdfs:label "refers to"@en ;
+    rdfs:comment "The entity of the referenced type the reference resolves to; absent when it does not resolve."@en ;
+    mdm:answers "CQ18" .
+
+mdm:ReferenceResolution
+    a skos:ConceptScheme ;
+    skos:prefLabel "reference resolutions"@en ;
+    mdm:answers "CQ18" .
+
+mdm:byRecordId       a skos:Concept ; skos:inScheme mdm:ReferenceResolution ; skos:prefLabel "by record id"@en .
+mdm:byBusinessKey    a skos:Concept ; skos:inScheme mdm:ReferenceResolution ; skos:prefLabel "by business key"@en .
+mdm:byEntityId       a skos:Concept ; skos:inScheme mdm:ReferenceResolution ; skos:prefLabel "by entity id"@en .
+mdm:byAlias          a skos:Concept ; skos:inScheme mdm:ReferenceResolution ; skos:prefLabel "through an alias"@en ;
+    skos:definition "An entity id that a merge absorbed, followed to the id that kept its records."@en .
+mdm:notFound         a skos:Concept ; skos:inScheme mdm:ReferenceResolution ; skos:prefLabel "not found"@en .
+mdm:ambiguousKey     a skos:Concept ; skos:inScheme mdm:ReferenceResolution ; skos:prefLabel "ambiguous key"@en ;
+    skos:definition "The business key is carried by records of more than one entity (kept apart by a guard or a person)."@en .
+mdm:typeMissing      a skos:Concept ; skos:inScheme mdm:ReferenceResolution ; skos:prefLabel "type missing"@en .
+mdm:incomparableKey  a skos:Concept ; skos:inScheme mdm:ReferenceResolution ; skos:prefLabel "incomparable key"@en ;
+    skos:definition "The referenced type normalises its business key another way than the field, or its key has several fields."@en .
+
+mdm:resolution
+    a owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain mdm:Reference ;
+    rdfs:range skos:Concept ;
+    rdfs:label "resolution"@en ;
+    rdfs:comment "How the reference was resolved, or why it was not (a concept of mdm:ReferenceResolution)."@en ;
+    mdm:answers "CQ18" .
+
+#################################################################
 # Rules
 #################################################################
 
