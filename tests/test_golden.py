@@ -145,3 +145,21 @@ def test_a_rebuilt_definition_keeps_the_history_it_can(tmp_path):
                                                                 (T(3), None)]  # fmt: skip
     assert "joined_on" not in rows[0] and rows[0]["phone"] is None  # "555 0101" is no integer
     assert rows[-1]["phone__text"] == "555 0102" and rows[-1]["phone"] is None
+
+
+@pytest.mark.parametrize("name", ["valid_from", "valid_to", "Valid_From", "VALID_TO", "Entity_Id",
+                                  "Record_ID"])  # fmt: skip
+def test_the_golden_columns_are_reserved_in_any_case(name):
+    """Review 3 (p11): an attribute named valid_to was accepted, then every write failed."""
+    from concilium.config import ConfigError
+
+    with pytest.raises(ConfigError, match=f"attribute name '{name}' is reserved"):
+        member_type(attributes={name: {"survivorship": ["most_recent"]}})
+
+
+@pytest.mark.parametrize("suffix", ["__text", "__status", "__rule", "__decision_id", "__records"])
+def test_the_golden_suffixes_are_refused_in_plain_words(suffix):
+    from concilium.config import ConfigError
+
+    with pytest.raises(ConfigError, match=f"<attribute>{suffix}"):
+        member_type(attributes={f"name{suffix}": {"survivorship": ["most_recent"]}})

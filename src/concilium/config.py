@@ -54,6 +54,10 @@ RESERVED = {
     "key_norm",
     "entity_id",
 }
+# the golden satellites' own columns, and the suffixes of an attribute's columns there
+GOLDEN_COLUMNS = ("entity_id", "valid_from", "valid_to")
+GOLDEN_SUFFIXES = ("__text", "__status", "__rule", "__decision_id", "__records")
+RESERVED |= set(GOLDEN_COLUMNS)
 
 
 class ConfigError(ValueError):
@@ -487,12 +491,15 @@ class EntityType:
         attributes = []
         for name, spec in d.get("attributes", {}).items():
             _ident(name, "attribute name")
-            if name in RESERVED:
-                raise ConfigError(f"attribute name {name!r} is reserved")
+            if name.lower() in RESERVED:  # DuckDB compares column names in any case
+                raise ConfigError(
+                    f"attribute name {name!r} is reserved (in any case): the engine's own "
+                    f"columns are {', '.join(sorted(RESERVED))}"
+                )
             if "__" in name:
                 raise ConfigError(
                     f"attribute name {name!r}: no double underscore (the golden satellites name "
-                    "their columns <attribute>__<what>)"
+                    f"an attribute's columns <attribute>{', <attribute>'.join(GOLDEN_SUFFIXES)})"
                 )
             unknown = sorted(set(spec) - {"survivorship", "datatype"})
             if unknown:

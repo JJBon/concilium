@@ -14,6 +14,8 @@ from .config import (
     CANNOT_LINK,
     CORRECTION,
     CORRECTS,
+    GOLDEN_COLUMNS,
+    GOLDEN_SUFFIXES,
     KEY_GUARD,
     KEYLESS_BRIDGE,
     LOOKALIKE,
@@ -1211,17 +1213,18 @@ GOLDEN_TIMES = ("valid_from", "valid_to")
 
 def golden_layout(et: EntityType) -> list[tuple[str, str]]:
     """The columns of a golden satellite and their SQL types, in order."""
+    # the names are config.GOLDEN_COLUMNS and GOLDEN_SUFFIXES, which no attribute may take
     cols = [("entity_id", "VARCHAR"), ("valid_from", "TIMESTAMP"), ("valid_to", "TIMESTAMP")]
+    types = {"__text": "VARCHAR", "__status": "VARCHAR", "__rule": "VARCHAR",
+             "__decision_id": "VARCHAR", "__records": "VARCHAR[]"}  # fmt: skip
     for a in et.attributes:
         cols.append((a.name, sql_type(a.datatype)))
-        if a.datatype != "text":
-            cols.append((f"{a.name}__text", "VARCHAR"))
         cols += [
-            (f"{a.name}__status", "VARCHAR"),
-            (f"{a.name}__rule", "VARCHAR"),
-            (f"{a.name}__decision_id", "VARCHAR"),
-            (f"{a.name}__records", "VARCHAR[]"),
+            (f"{a.name}{x}", types[x])
+            for x in GOLDEN_SUFFIXES
+            if x != "__text" or a.datatype != "text"
         ]
+    assert [c for c, _ in cols[:3]] == list(GOLDEN_COLUMNS)
     return cols
 
 

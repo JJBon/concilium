@@ -287,6 +287,12 @@ record id only.
 | `<attribute>__decision_id` | the person's decision that chose it, a pointer into `<type>__decisions` |
 | `<attribute>__records` | the records behind it (its lineage then), sorted |
 
+These names are reserved: no attribute may be named `entity_id`, `valid_from` or `valid_to`, in
+any case (DuckDB compares column names in any case), and no attribute name has a double
+underscore, so none ends in `__text`, `__status`, `__rule`, `__decision_id` or `__records`. A
+definition that does is refused in those words. **Upgrading**: a store whose definition has an
+attribute named `valid_from` or `valid_to` must rename it (and rebuild) before it opens.
+
 A row ends, and the entity's next row starts, at the operation that changed anything in it: a
 value, its status, the rule or decision behind it, or the records behind it (MQ07 asks which
 value held on a date and from which records). An operation that changes nothing for an entity
