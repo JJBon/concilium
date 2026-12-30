@@ -13,6 +13,29 @@ A short log of what is done and what is next. Newest first.
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
 
+## 2026-12-30: modelling phase 2, fixes from review 3
+
+The third review (phases 1 and 2) found these with probes on made-up data; each probe is now a
+regression test. Details in docs/state.md.
+
+- **The export** leaves out `<type>__record_versions` (every version of every record): it holds
+  only the golden satellites, references and id registry, checked against a list of tables and
+  columns. `concilium export` waits for a store another process holds (`--busy-timeout`), then
+  stops with a plain error; `Engine.export` exports through a running engine. A Parquet export
+  is one directory, swapped in whole.
+- **Timestamps** are ISO 8601 and kept in UTC: an offset is converted, no offset is UTC, and
+  `infinity`, `epoch`, `24:00` and other forms do not parse. Versions are ordered on the instant.
+- **Names**: `valid_from`, `valid_to` and `entity_id` are reserved for attributes in any case,
+  and type, view and attribute names that differ only in case are refused (DuckDB's names
+  ignore case, so they would share tables).
+- **Golden history** rebuilt for a new datatype keeps the text and casts it strictly, and the
+  satellites' time never goes backwards (a `now` in the past is taken as just after the latest
+  change).
+- **Ingest with versions** refuses one unorderable line, not the batch, and counts replays
+  apart.
+- Read-only opens of old stores export RDF and show the golden rows; unknown attribute and view
+  names are plain errors.
+
 ## 2026-12-30: modelling phase 2, the engine side
 
 From docs/design/modelling.md, phase 2: what the engine needs before a warehouse is generated
