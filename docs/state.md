@@ -339,6 +339,18 @@ lineage, questions or decisions (`concilium.export.EXPORTED`; a test checks ever
 and column against a list). The engine's own connection cannot write files; a separate
 connection writes the export.
 
+- **While the engine runs.** `concilium export` opens the store read-only. While another process
+  has it open for writing, DuckDB lets no other process open it, so the command waits and
+  retries for up to `--busy-timeout` seconds (30 by default), then stops with a plain error
+  (exit 3). `concilium mcp` and `concilium ingest` close the store after each tool call and each
+  batch, so an export runs in the next gap. An application that keeps its engine open exports
+  through it: `Engine.export(out)` uses the engine's own connection. There is no MCP tool for it:
+  the server writes no file an agent names.
+- **dbt reads the export, read-only.** Attach it (`ATTACH 'concilium.duckdb' AS concilium
+  (READ_ONLY)`, or a dbt-duckdb `attach` entry with `read_only: true`) and build the warehouse
+  in another file: the next export replaces the whole file, and any model built into it would
+  be lost.
+
 ## Transactions and one writer
 
 Every public operation that writes (`load_batch`, `add_record`, `add_records`, `resolve`,

@@ -28,12 +28,13 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .backend import DuckDBBackend, quote_ident, quote_literal
+from .backend import DuckDBBackend, WriterBusy, quote_ident, quote_literal
 
 _PLAIN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # every table of a type the export copies (after its golden satellites); nothing else is
@@ -61,6 +62,37 @@ def tables_to_export(db: DuckDBBackend, types: Sequence[str] | None = None) -> l
         out += [(t, n) for n in sorted(names) if n.startswith(f"{t}__golden_")]
         out += [(t, f"{t}__{x}") for x in ("references", *REGISTRY) if f"{t}__{x}" in names]
     return out
+
+
+def export_file(
+    store: str | Path,
+    out: str | Path,
+    *,
+    types: Sequence[str] | None = None,
+    format: str | None = None,
+    busy_timeout: float = 30.0,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict[str, int]:
+    """``export`` from a store file, opened read-only for the export and closed after it.
+    While another process has the file open for writing (DuckDB then lets no other process
+    open it), wait and retry for up to ``busy_timeout`` seconds, then raise ``WriterBusy``.
+    ``concilium mcp`` and ``concilium ingest`` close the file between tool calls and batches,
+    so an export waits for the next gap; an application that keeps its engine open exports
+    through it instead (``Engine.export``)."""
+    end, wait = clock() + busy_timeout, 0.05
+    while True:
+        try:
+            db = DuckDBBackend(store, read_only=True)
+            break
+        except WriterBusy:
+            if clock() >= end:
+                raise
+            time.sleep(min(wait, max(0.0, end - clock())))
+            wait = min(wait * 2, 1.0)
+    try:
+        return export(db, out, types=types, format=format)
+    finally:
+        db.con.close()
 
 
 def export(

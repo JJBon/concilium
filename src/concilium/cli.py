@@ -86,6 +86,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     ex.add_argument("--type", action="append", dest="types", help="only this entity type")
     ex.add_argument("--format", choices=["duckdb", "parquet"], help="default: from --out")
+    ex.add_argument(
+        "--busy-timeout",
+        type=float,
+        default=30.0,
+        help="while another process holds the store for writing, wait up to this many seconds "
+        "(default 30)",
+    )
     dc = sub.add_parser(
         "decide",
         help="a person answers one steward question (or revises a decision) in the terminal; "
@@ -226,16 +233,28 @@ def main(argv: list[str] | None = None) -> int:
     from .backend import DuckDBBackend
 
     if args.cmd == "export":
-        from .export import export
+        from .backend import WriterBusy
+        from .export import export_file
 
-        db = DuckDBBackend(args.db, read_only=True)
         try:
-            counts = export(db, args.out, types=args.types, format=args.format)
-        except ValueError as e:
+            counts = export_file(
+                args.db,
+                args.out,
+                types=args.types,
+                format=args.format,
+                busy_timeout=args.busy_timeout,
+            )
+        except WriterBusy as e:
+            print(
+                f"error: {e}; waited {args.busy_timeout:g} s. concilium mcp and concilium ingest "
+                "close the store between calls, so try again (or a longer --busy-timeout); an "
+                "application that keeps its engine open exports through it (Engine.export)",
+                file=sys.stderr,
+            )
+            return 3
+        except (ValueError, OSError) as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
-        finally:
-            db.con.close()
         print(json.dumps(counts))
         return 0
 

@@ -133,3 +133,75 @@ def test_the_export_holds_only_the_allowed_tables_and_columns(tmp_path):
         "concilium_export": ["table_name", "entity_type", "rows", "exported_at"],
     }  # fmt: skip
     assert {t: sorted(c) for t, c in got.items()} == {t: sorted(c) for t, c in want.items()}
+
+
+HOLD = """
+import sys, time, warnings
+warnings.simplefilter("ignore")
+sys.path[:0] = sys.argv[3:]
+from test_several_types import MEMBERS, member_type
+from concilium import DuckDBBackend, Engine
+e = Engine(member_type(), DuckDBBackend(sys.argv[1]))
+e.add_records(MEMBERS)
+open(sys.argv[1] + ".ready", "w").close()
+time.sleep(float(sys.argv[2]))
+"""
+
+
+def hold(path, seconds):
+    """Another process that keeps the store open for writing for ``seconds``."""
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+
+    import concilium
+
+    paths = [str(Path(concilium.__file__).parents[1]), str(Path(__file__).parent)]
+    p = subprocess.Popen([sys.executable, "-c", HOLD, str(path), str(seconds), *paths])
+    ready = Path(f"{path}.ready")
+    for _ in range(600):
+        if ready.exists() or p.poll() is not None:
+            break
+        time.sleep(0.05)
+    assert ready.exists(), "the holding process did not start"
+    return p
+
+
+def test_export_while_another_process_holds_the_store(tmp_path, capsys):
+    """Review 3 (p06): the command failed with a traceback. It waits for the store, then says
+    in plain words that it stayed busy and how to export (exit 3)."""
+    from concilium.backend import WriterBusy
+    from concilium.export import export_file
+
+    path = tmp_path / "s.duckdb"
+    p = hold(path, 30)
+    try:
+        with pytest.raises(WriterBusy):
+            export_file(path, tmp_path / "w.duckdb", busy_timeout=0.2)
+        code = cli.main(["export", "--db", str(path), "--out", str(tmp_path / "w.duckdb"),
+                         "--busy-timeout", "0.2"])  # fmt: skip
+        err = capsys.readouterr().err
+        assert code == 3 and "Traceback" not in err
+        assert err.startswith("error: ") and "Engine.export" in err
+    finally:
+        p.kill()
+        p.wait()
+
+
+def test_export_waits_for_the_store_to_be_free(tmp_path):
+    from concilium.export import export_file
+
+    path = tmp_path / "s.duckdb"
+    p = hold(path, 1.5)
+    try:
+        counts = export_file(path, tmp_path / "w.duckdb", busy_timeout=60)
+    finally:
+        p.wait()
+    assert counts["member__golden_current"] == 3
+
+
+def test_an_engine_exports_through_its_own_connection(store, tmp_path):
+    path, db, m, ln = store
+    counts = m.export(tmp_path / "w.duckdb")
+    assert counts["member__golden_current"] == 3 and "loan__references" in counts

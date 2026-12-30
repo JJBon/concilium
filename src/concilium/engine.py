@@ -13,7 +13,7 @@ import hashlib
 import json
 import uuid
 import warnings
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1522,6 +1522,21 @@ class Engine:
             "SELECT entity_id, attribute, value, rule, decision_id, status, conflict_id, "
             f"changed_at FROM {self.t.values} WHERE {where} ORDER BY entity_id, attribute"
         )
+
+    def export(
+        self,
+        out: str | Path,
+        *,
+        types: Sequence[str] | None = None,
+        format: str | None = None,
+    ) -> dict[str, int]:
+        """Write the store's outputs (every type's golden satellites, references and id
+        registry) to a separate DuckDB file or Parquet directory for a warehouse to read
+        (see ``concilium.export``), through this engine's connection: the way to export while
+        this process keeps the store open, which no other process can open then."""
+        from .export import export
+
+        return export(self.db, out, types=types, format=format)
 
     def golden(
         self,
