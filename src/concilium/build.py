@@ -208,7 +208,7 @@ def build(
     from .backend import DuckDBBackend, WriterBusy
     from .config import ConfigError
     from .engine import DefinitionChanged
-    from .model import load_model
+    from .model import check_model, load_model
     from .model_dbt import MARKER
     from .model_store import load, summary
 
@@ -227,6 +227,15 @@ def build(
         m = load_model(model_path)
     except ConfigError as e:
         raise BuildFailed("load", str(e)) from None
+    acceptance = check_model(m).not_accepted
+    if acceptance:
+        listed = ", ".join(acceptance[:5])
+        more = f", and {len(acceptance) - 5} more" if len(acceptance) > 5 else ""
+        raise BuildFailed(
+            "model acceptance",
+            f"{len(acceptance)} elements are not yet accepted by a person: {listed}{more}. "
+            "A person must review the model and set accepted_by before building.",
+        )
     if not (dbt_dir / MARKER).is_file():
         raise BuildFailed(
             "dbt build",
