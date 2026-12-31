@@ -77,7 +77,9 @@ def manifest_graph(manifest: dict, run_results: dict | None = None) -> Graph:
         g.add((s, RDF.type, {"model": DBT.Model, "test": DBT.Test, "source": DBT.Source,
                              "seed": DBT.Seed}[kind]))  # fmt: skip
         g.add((s, DBT.name, Literal(n["name"])))
-        g.add((s, DBT.file, Literal(n.get("original_file_path", ""))))
+        # dbt writes the path with backslashes on Windows: forward slashes, the same everywhere
+        file = str(n.get("original_file_path", "")).replace("\\", "/")
+        g.add((s, DBT.file, Literal(file)))
         implements(s, _meta(n))
         if uid in status:
             st, fails = status[uid]
