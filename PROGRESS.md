@@ -89,7 +89,7 @@ Next: rollups across links (#33), bridge tables, and phase 5.
 
 ### The fourth review of phase 4, and its fixes
 
-5 must-fix, 9 should-fix, 8 minor findings, each with a probe; each fix has a test
+The review is [docs/reviews/2026-12-31-fourth-review.md](docs/reviews/2026-12-31-fourth-review.md): 5 must-fix, 9 should-fix, 8 minor findings, each with a probe; each fix has a test
 (`tests/test_semantic_layer.py`, `test_model_shapes.py`, `test_model_regressions.py`,
 `test_store_busy.py`).
 
