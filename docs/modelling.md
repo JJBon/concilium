@@ -3,8 +3,11 @@
 From raw files to a **Data Vault model as code**: a `model.toml` with hubs, links, satellites, a
 point-in-time table, data checks and metrics, each with the evidence behind it. Concilium
 **suggests** the model from measured facts; a **person** accepts or edits each element. Nothing is
-generated from a model nobody accepted. The design, and the phases still to come (the golden
-satellites in the vault, bridges, MetricFlow metrics), are in [design/modelling.md](design/modelling.md).
+generated from a model nobody accepted. From the accepted model Concilium generates a dbt project:
+the raw vault, the business vault (golden satellites by stable entity id, point-in-time tables),
+the reconciled links, and a MetricFlow semantic layer whose metrics answer the model's questions,
+all checked against the model through the ontology. The design, and the phases still to come
+(bridges, the stewardship dry run), are in [design/modelling.md](design/modelling.md).
 
 ```
 concilium profile members.csv events.csv loans.csv        # each file, then across the files
@@ -12,6 +15,8 @@ concilium model suggest members.csv events.csv loans.csv --questions questions.m
 concilium model check model.toml                          # the form, the shapes, the files' headers
 concilium model generate model.toml --out dbt             # the dbt project of the accepted model
 concilium model check model.toml --dbt dbt --parse        # the dbt project against the model
+concilium build model.toml --db store.duckdb --dbt dbt    # load, export, dbt build, check
+cd dbt && mf query --metrics late_fees --group-by member  # a metric, by stable entity id
 ```
 
 The worked example is a made-up library in [`examples/library/`](../examples/library/): its
@@ -221,7 +226,7 @@ datavault4dbt from dbt Hub, so it needs the network once; nothing else does.
 It refuses, and writes nothing, while an element it would generate is an `ask` or a `draft`,
 naming each one; `--allow-drafts` writes a first look from the drafts (the project's
 `concilium-generated.json` says so). An element nobody accepted is left out, with what depends
-on it; metrics and bridges are left out too (the semantic layer is phase 4), and listed.
+on it, and listed; so are bridges (not generated yet) and a metric on a link's satellite.
 Generating again replaces what it wrote before and removes what it no longer writes; a folder
 it did not write is refused. Edit the model, not the project.
 
@@ -250,13 +255,22 @@ What the project holds (`concilium.model_dbt` has the details):
   (`sat_<sat>_v0`, insert-only: a changed source row is a new satellite row on the next load;
   `sat_<sat>` adds the current flag).
 - `models/business_vault/`: the point-in-time table per hub of `[[business_vault]] pit`, over
-  its satellites, with the control snapshot (one row per day).
-- `models/semantic/`: views of the hubs and links without datavault4dbt's ghost records, and
-  the time spine, for the semantic layer to come.
-- `models/reconciled/`: with `--vars '{concilium_export: export.duckdb}'`, each link's rows with
-  the stable entity id of each hub they point to, from a Concilium export
-  (`concilium model load`, then `concilium export`); off without it, so the vault builds without
-  Concilium.
+  its satellites, with the control snapshot (one row per day): which version each source held
+  on a business date. With an export, the **golden satellite** of each hub (`sat_<hub>_golden`):
+  Concilium's reconciled values by stable entity id, with when Concilium held each (`valid_from`,
+  `valid_to`) and the records behind each value (`<attribute>__records`), one current row per
+  entity (a test counts the others).
+- `models/reconciled/`: with `--vars '{concilium_export: export.duckdb}'` (a Concilium export:
+  `concilium model load`, then `concilium export`; `concilium build` does both), each link's
+  rows with the stable entity id of each hub they point to, and a transaction link's payload
+  (`<link>_entities`), and each hub's stable ids (`<hub>_ids`: every id Concilium gave, its
+  origin, and `current_id`, the id that holds its records now). This is the only layer that
+  joins stable ids. It, the golden satellites and the semantic layer are off without an export,
+  so the vault builds without Concilium.
+- `models/semantic/`: views of the hubs and links without datavault4dbt's ghost records, the
+  time spine, and, with an export, the views the semantic models are on: `<hub>_current` (one
+  row per stable entity id, its current reconciled values) and `<link>_facts` (each reconciled
+  row). `_semantic_models.yml` holds MetricFlow's semantic models and metrics (next section).
 - Contracts: every vault model's columns and types, enforced by dbt. Each attribute's type comes
   from its datatype by the one strict cast rule (`concilium.datatypes`, the same as the
   profiler's and the engine's): a text that is not one fails a `concilium_casts` test, by count.
@@ -268,9 +282,66 @@ What the project holds (`concilium.model_dbt` has the details):
 - `profiles.yml`: DuckDB with `TimeZone` set to UTC (the warehouse file is
   `$CONCILIUM_WAREHOUSE`, default `warehouse.duckdb`); dbt's usage statistics are off.
 
-The library gives 28 models (plus `loan_entities` with an export) and 42 tests; on a
-second load with one changed member row, that member's satellite gains one row and nothing else
+The library gives 28 models without an export and 36 with one (two golden satellites, two id
+models, `loan_entities`, three semantic views), 3 semantic models and 3 metrics; on a second
+load with one changed member row, that member's satellite gains one row and nothing else
 changes. Run dbt from the project folder: the source paths are relative to it.
+
+### The semantic layer: MetricFlow
+
+The semantic models and metrics are generated from the accepted model, never written by hand,
+and are on the semantic views only (never on a vault table, whose ghost records metrics would
+count):
+
+- **A semantic model per hub**, its primary entity the hub keyed by **stable entity id**
+  (`entity_id`), its dimensions the hub's current reconciled values (a date or timestamp a time
+  dimension, anything else categorical) and `reconciled_at`. Since every link row points to a
+  stable id, a merge or a split decided by a person moves what points to it at the next build,
+  with nothing recomputed in dbt (MQ08).
+- **A semantic model per link** with reconciled rows: its primary entity the link row, a
+  foreign entity per hub it joins (the stable id it points to, named as the hub's entity so
+  that MetricFlow joins them), its dates and texts as dimensions, `loaded_at`, and a measure per
+  column and aggregation the metrics use (`late_fee_sum`), in time by the metric's `time`.
+- **A simple metric per `[[metrics]]` element**: its measure, the question it answers as its
+  description, its `grain` as its default grain. A metric's `by` hubs are not part of the
+  metric: they are what it can be grouped by, through the entities (the check makes sure they
+  join).
+
+Every semantic model, entity, dimension, measure and metric carries `meta.concilium`, its
+element's IRI. Ask MetricFlow from the project folder, after a build from an export:
+
+```
+cd dbt
+mf query --metrics loans_per_month --group-by metric_time__month --order metric_time__month
+mf query --metrics late_fees --group-by member,member__name --order -late_fees --limit 5
+```
+
+MetricFlow runs on the warehouse file, offline. On the library it answers Q2 to Q4 as
+`answers.json` says (`tests/test_semantic_layer.py`): 11 months of loans, 19.78 days on
+average, 162.50 in late fees across 61 members.
+
+### Build: `concilium build`
+
+```
+concilium build model.toml --db store.duckdb --dbt dbt [--export FILE] [--load-date DAY]
+```
+
+One build, in order, stopping at the first step that fails with a plain message (exit 1 when
+dbt or the check found a problem, 2 on an error, 3 when the store is busy), and printing counts
+only:
+
+1. **load**: the model's files into the store (`concilium model load`): the engine matches and
+   reconciles each hub, keeping people's decisions; open items are counted, never decided;
+2. **export**: the store's golden satellites, references and stable ids to
+   `dbt/concilium-export.duckdb` (or `--export`), which dbt reads, never the store itself;
+3. **dbt build** with that export (vault, business vault, reconciled, semantic; a failed data
+   test stops the build, named, never with its rows), then `mf validate-configs`;
+4. **check**: `concilium model check --dbt`, semantic layer included.
+
+The project is generated beforehand and its packages fetched once (`dbt deps`). After a person
+decides an open item (`concilium decide`), the next build moves what the decision changes: on
+the library, deciding that EV-025 and M0057 are one member moves M0057's 4 loans to that member
+in `late_fees` (60 members, 5.75 for that one), and revising it splits them again.
 
 ### Check the project against the model
 
@@ -284,7 +355,15 @@ takes; all of them for a project generated from drafts), and checks it with the 
 `ontology/dbt-shapes.ttl`: every hub, link, satellite and point-in-time table has its one dbt
 model with its tests, every link and satellite depends on its parents, every attribute has its
 column in the type its datatype gives, every vault model enforces its contract, every check has
-its tests, and every dbt node (seeds too) implements an element of the model. A hand edit is named:
+its tests, and every dbt node (seeds too) implements an element of the model. It also reads
+MetricFlow's `target/semantic_manifest.json` onto RDF (`dbt:SemanticModel`, `dbt:Entity`,
+`dbt:Dimension`, `dbt:Measure`, `dbt:Metric`) and checks, when the project was parsed with an
+export: every hub has its golden satellite and its one semantic model, keyed by the stable entity
+id, on its semantic view, with a dimension of the right type per attribute; every reconciled link
+its semantic model, with an entity that joins each hub's; every metric its one MetricFlow metric,
+of the model's aggregation of its column, in the right semantic model, in time by its `time`, at
+its `grain`, and joinable to each hub of its `by`; and every semantic node traces back to an
+element. A hand edit is named:
 
 ```
 The dbt project in dbt does not match the model 'library' (3):
@@ -293,8 +372,20 @@ The dbt project in dbt does not match the model 'library' (3):
   - hub 'member': its hub model hub_member has no unique test on its hash key hk_member_h
 ```
 
-and the command exits with 1. `--parse` runs `dbt parse` first, so the manifest is the
-project's as it is now. `--tests` lists, per attribute, the data tests on it and how many rows
+and the command exits with 1. In the semantic layer, a metric added by hand, a measure whose
+aggregation was changed or a dimension of the wrong type are named the same way:
+
+```
+  - MetricFlow metric 'fees_by_hand' (models/semantic/_semantic_models.yml): implements no element of the model (it has no meta.concilium): drift; ...
+  - attribute 'joined_on' of satellite 'member_members': its dimension joined_on in the semantic model member is categorical: its datatype date needs a time dimension
+  - metric 'late_fees': its MetricFlow metric late_fees measures the max of late_fee (late_fee_sum); the model says the sum of late_fee
+```
+
+and a measure dropped while a metric uses it is refused by `dbt parse` itself, by name. `--parse`
+runs `dbt parse` first, so the manifest is the project's as it is now; it parses with the
+export's layers on (`--export FILE`, default `dbt/concilium-export.duckdb`; dbt reads only its
+name), so they are checked too. A manifest parsed without an export has them off, and the check
+says it did not check them. `--tests` lists, per attribute, the data tests on it and how many rows
 broke each at the last run (from `target/run_results.json`; MQ06). The Python form is
 `concilium.dbt_check.check_dbt(model, directory)`.
 
@@ -334,3 +425,12 @@ them against the library's answer key. MQ06 (the data tests on each attribute, a
 each) and MQ11 (the dbt nodes that implement each element, and any node that traces back to
 none) run on the model's graph joined with its dbt project's (`concilium.dbt_check.joined_graph`;
 `ontology/queries/mq06.rq`, `mq11.rq`); `tests/test_model_dbt.py` checks them on the library.
+On the project parsed with an export, MQ04 also names each metric's MetricFlow metric, measure
+and semantic model; MQ07 (`mq07.rq`) says where a hub attribute's reconciled value is on a date
+and from which records (the golden satellite's value, records and validity columns, its
+dimension, and the point-in-time table for each source's version on a business date); MQ08
+(`mq08.rq`) says, for a hub, which link rows and metrics follow a merge or a split and through
+which stable id (`<hub>_ids.current_id`, `<link>_entities.<column>__entity_id`, the link's
+semantic model's entity); MQ11 covers the semantic models and metrics. The rows themselves stay
+in the warehouse: `tests/test_semantic_layer.py` runs the SQL and `mf query` the queries point
+to, through a merge and a split.

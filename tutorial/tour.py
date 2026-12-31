@@ -862,12 +862,9 @@ KINDS = {
 
 
 def _open_elements(data: dict) -> list[tuple[str, dict, str]]:
-    """The elements a person has still to accept (metrics stay drafts: a later lesson)."""
-    return [
-        (s, item, name)
-        for s, item, name in _elements(data)
-        if s != "metrics" and not item.get("accepted_by")
-    ]
+    """The elements a person has still to accept (a metric's draft too: accepting it confirms
+    the drafted measure)."""
+    return [(s, item, name) for s, item, name in _elements(data) if not item.get("accepted_by")]
 
 
 def cmd_review(args) -> int:
@@ -876,7 +873,7 @@ def cmd_review(args) -> int:
     data = read_toml(args.model)
     todo = _open_elements(data)
     if not todo:
-        print("Every element (but the metrics) is accepted already.")
+        print("Every element is accepted already.")
         return 0
     print(f"{len(todo)} element(s) wait for a person. Read each why; answer each ask.\n")
     for n, (section, item, name) in enumerate(todo, start=1):
@@ -888,12 +885,12 @@ def cmd_review(args) -> int:
                 "   Accepting it as drafted answers yes; to answer no, edit the element first "
                 "(for the link loan: take events.attendee_id out of refers_to)."
             )
-    drafts = [name for s, _, name in _elements(data) if s == "metrics"]
-    if drafts:
-        print(
-            f"\nThe {len(drafts)} metric(s) ({', '.join(drafts)}) stay drafts: the semantic "
-            "layer is a later phase, and generate leaves them out."
-        )
+        if section == "metrics":
+            m = item.get("measure", {})
+            print(
+                f"   measure: the {m.get('agg')} of {m.get('column')} on "
+                f"{m.get('link') or m.get('satellite')}; accepting it confirms the draft"
+            )
     print(
         "\nNothing is accepted yet: only you accept. When you have read them, run this yourself:\n"
     )
@@ -923,7 +920,7 @@ def cmd_accept(args) -> int:
     data = tomllib.loads(text)
     todo = _open_elements(data)
     if not todo:
-        print("Every element (but the metrics) is accepted already.")
+        print("Every element is accepted already.")
         return 0
     asks = [name for _, item, name in todo if item.get("ask")]
     if not args.yes:
@@ -938,11 +935,12 @@ def cmd_accept(args) -> int:
             return 1
     for _, item, _ in todo:
         item.pop("ask", None)
+        item.pop("draft", None)
         item["accepted_by"] = person
     first = text.splitlines()[0][2:] if text.startswith("# ") else "A model."
     header = [
         first,
-        f"Reviewed and accepted by {person} (tutorial/tour.py accept); the metrics stay drafts.",
+        f"Reviewed and accepted by {person} (tutorial/tour.py accept).",
         "Check it with: concilium model check <this file>",
     ]
     tmp = path.with_suffix(".toml.tmp")  # the file must still be a model before it replaces

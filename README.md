@@ -168,7 +168,7 @@ flowchart LR
     D --> F["model load<br/>reconcile"] --> G(["person decides<br/>open items"]):::person --> H["export"]
     E --> I["dbt build"]
     H --> I
-    I --> J{"model check --dbt<br/>SHACL"}:::gate --> K["metrics<br/>phase 4"]:::planned
+    I --> J{"model check --dbt<br/>SHACL"}:::gate --> K["MetricFlow metrics<br/>by stable entity id"]
 ```
 
 | Component | Role | Code |
@@ -178,7 +178,7 @@ flowchart LR
 | Modelling | profile, suggest, check, generate, check the project | `crossprofile.py`, `model_suggest.py`, `model_dbt.py` |
 | MDM engine | matching, stable ids, survivorship, golden views, lineage, steward queue | `engine.py`, `cluster.py`, `sql.py`, `backend.py`, `steward.py` |
 | Data Vault | raw vault and business vault, by datavault4dbt on DuckDB through a shipped shim | generated project, `dbt/datavault4dbt_duckdb_shim` |
-| Semantic layer | semantic views and time spine now; MetricFlow metrics in phase 4 (#6) | `models/semantic` |
+| Semantic layer | MetricFlow semantic models and metrics generated from the model, keyed by stable entity id, checked against it; `concilium build` runs load, export, dbt and the check | `models/semantic`, `build.py` |
 | Interfaces | CLI, Python API, MCP server (agents propose, people decide) | `cli.py`, `mcp_server.py` |
 
 ## Quick start

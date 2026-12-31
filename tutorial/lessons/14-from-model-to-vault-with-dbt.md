@@ -8,8 +8,9 @@ items), a link for the loans between them, satellites for what is said about the
 `concilium model suggest` drafted the model with a reason on every element; **you** accept it.
 Concilium then **generates** a dbt project from what you accepted, nothing written by hand, and
 dbt builds the vault in DuckDB: it loads the sample data (`dbt seed`), builds the tables and
-runs their tests. Concilium's store reconciles who is who, and dbt joins its stable ids back in.
-Last, the **ontology check** reads the project as dbt understands it and compares it with the
+runs their tests. Concilium's store reconciles who is who, and dbt joins its stable ids back in; the model's
+metrics become **MetricFlow** metrics on those stable ids, so a decision about who is who moves
+the numbers. Last, the **ontology check** reads the project as dbt understands it and compares it with the
 model, so a hand edit cannot drift unseen.
 
 It is like building from an architect's plan: the plan is checked and signed first (the model,
@@ -68,23 +69,25 @@ element that waits for you, and records nothing:
 python tutorial/tour.py review .mdm-tutor/library/model.toml
 ```
 <!-- person: the learner accepts the elements -->
-<!-- expect: 19 element(s) wait for a person -->
+<!-- expect: 22 element(s) wait for a person -->
 <!-- expect: ASK: 16 rows of loans (5%) point to events.attendee_id -->
 <!-- expect: Answered the ask of loan as drafted -->
 
 It ends with the command you type yourself to accept them: `tour.py accept`, which writes your name
 as `accepted_by` on each element and takes out the ask you answered. In Claude Code type `!`
 and then the command, with `--yes` and `--person "Your Name"`: the agent never accepts for you.
-The three metrics stay drafts: they are for the semantic layer, a later phase. Now generate:
+The three metrics are drafts too: accepting them confirms the drafted measure (Q4's
+`late_fees` is the sum of `late_fee`, by member). Now generate:
 
 ```bash
 concilium model generate .mdm-tutor/library/model.toml --out .mdm-tutor/library/dbt --seed
 ```
-<!-- expect: (from accepted elements): 29 models, 3 seeds -->
-<!-- expect: metric 'late_fees': metrics are generated in phase 4 -->
+<!-- expect: (from accepted elements): 36 models, 3 seeds -->
 
 `--seed` copies the three files into the project's `seeds/`, for `dbt seed`: the project holds
-its sample data, and its sources point at the seeded tables.
+its sample data, and its sources point at the seeded tables. 8 of the 36 models (the golden
+satellites, the reconciled and the semantic ones) are built from Concilium's export, and stay
+off until step 6 gives them one.
 
 ### 3. Build the vault with dbt
 
@@ -245,11 +248,40 @@ python tutorial/tour.py sql .mdm-tutor/library/dbt/warehouse.duckdb "select r.re
 Now both records are one entity with 8 loans. The vault did not change: EV-025 and M0057 are
 still two hub rows, since the sources gave two emails.
 
-### 8. The ontology check catches a hand edit
+### 8. One build, and a metric by stable id
+
+`concilium build` does steps 6 and 7's chain in one command: load the files into the store
+(your decision stays), export, `dbt build` with the export, and the ontology check. It stops at
+the first step that fails and prints counts only:
+
+```bash
+concilium build .mdm-tutor/library/model.toml --db .mdm-tutor/library/store.duckdb --dbt .mdm-tutor/library/dbt
+```
+<!-- expect: 1/4 load: 505 records of 3 types -->
+<!-- expect: MetricFlow's checks passed -->
+<!-- expect: 4/4 check: the project matches the model (36 models, 3 semantic models, 3 metrics -->
+
+Q4 asks for the late fees by member. MetricFlow answers it from the semantic layer, where a
+member is a stable entity id; ask for the member you just decided about:
+
+```bash
+cd .mdm-tutor/library/dbt
+mf query --metrics late_fees,loans_per_month --group-by member,member__name --where "{{ Dimension('member__name') }} = 'Quinn Eastholm'"
+cd -
+```
+<!-- expect: Quinn Eastholm -->
+<!-- expect: 5.75 -->
+
+One row: 8 loans and 5.75 in late fees (3.25 and 2.50 before your decision, two rows). Nobody
+recomputed anything in dbt: the loans point to the member's stable id, and your decision
+changed which records that id holds.
+
+### 9. The ontology check catches a hand edit
 
 `concilium model check --dbt` reads the project as dbt parsed it (`target/manifest.json`) as
 RDF, and checks it against the model with SHACL: one model per hub, link and satellite, their
-tests, each attribute's column and type, and every dbt node traced to an element.
+tests, each attribute's column and type, each metric's MetricFlow metric and measure, and every
+dbt node traced to an element.
 
 ```bash
 concilium model check .mdm-tutor/library/model.toml --dbt .mdm-tutor/library/dbt
@@ -282,13 +314,14 @@ concilium model check .mdm-tutor/library/model.toml --dbt .mdm-tutor/library/dbt
 ## What to look for
 
 - **Nothing without a person.** `generate` refused the draft and named all 20 reasons; after
-  your `accept`, it wrote 29 models. The metrics stayed drafts and were left out, by name.
+  your `accept`, it wrote 36 models and the three metrics.
 - **Resolved before hashing.** A missing key is resolved by name and phone before the vault
   hashes it (4 attendees), and a row that stays unknown is held and counted (1), so no row
   lands on datavault4dbt's "unknown" key.
 - **The vault keeps what the sources said; the store says who is who.** Two Rosa Linds, a
   household phone, EV-025 and M0057: the vault keys are the emails. Your decision changed the
-  reconciled `loan_entities` (8 loans each), not the hubs.
+  reconciled `loan_entities` (8 loans each), not the hubs, and so the metric `late_fees`:
+  one member with 5.75.
 - **History is insert-only.** The second load added one satellite row; the PIT answers "which
   phone, as of that day?".
 - **Seeds.** `dbt seed` loaded the three files as tables, every column as text, as the sources

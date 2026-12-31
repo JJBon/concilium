@@ -57,6 +57,32 @@ project is generated again. `tour.py reset .mdm-tutor/` removes every lesson's s
 - `tests/test_tutorial.py` runs lesson 14's commands with dbt installed (its `dbt deps` uses
   the cached datavault4dbt) and skips them, with a reason, without it.
 
+## 2026-12-31: modelling phase 4, the business vault and the semantic layer (#6)
+
+From docs/design/modelling.md, phase 4. Details in docs/modelling.md, section 6.
+
+- **Golden satellites** in the business vault (`sat_<hub>_golden`, from the export): Concilium's
+  reconciled values by stable entity id, when Concilium held each, and the records behind each
+  value; a test counts any entity with more than one current row. The reconciled layer gains
+  `<hub>_ids` (every stable id, its origin and the id that holds its records now) and a
+  transaction link's payload; it stays the only layer that joins stable ids.
+- **The semantic layer**, generated from the accepted model: a MetricFlow semantic model per hub
+  (entity: the hub, keyed by stable entity id; dimensions: its current golden values) and per
+  reconciled link (foreign entities to the hubs; measures), and a metric per accepted
+  `[[metrics]]` element, all with `meta.concilium`. Bridges are not generated yet.
+- **The check reads MetricFlow's semantic manifest** as RDF (`dbt.ttl` extended) and checks it
+  with SHACL: a metric added by hand, a measure of another aggregation or a dimension of the
+  wrong type is refused by name. MQ07 and MQ08 have their queries; MQ04 and MQ11 cover the
+  semantic layer.
+- **`concilium build`**: load, export, `dbt build` (then `mf validate-configs`) and the check,
+  in order, stopping at the first failure, counts only.
+- On the library, MetricFlow answers Q2-Q4 as the answer key says; a merge of EV-025 and M0057
+  decided by the test (as a person) moves M0057's 4 loans in `late_fees` at the next build, and
+  revising it splits them again (`tests/test_semantic_layer.py`). Lesson 14 shows the build and
+  the metric.
+
+Next: bridges, and phase 5.
+
 ## 2026-12-30: modelling phase 3, the generated dbt project (#5)
 
 From docs/design/modelling.md, phase 3. Details in docs/modelling.md, section 6.

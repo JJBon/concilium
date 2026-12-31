@@ -138,6 +138,26 @@ def _main(argv: list[str] | None = None) -> int:
         help="while another process holds the store for writing, wait up to this many seconds "
         "(default 30)",
     )
+    bd = sub.add_parser(
+        "build",
+        help="build a model's warehouse in order: model load (the engine reconciles), export, "
+        "dbt build (vault, business vault, reconciled, semantic), model check --dbt; stops at "
+        "the first failure; counts only",
+    )
+    bd.add_argument("model", help="the model file (TOML)")
+    bd.add_argument("--db", required=True, help="the DuckDB file that keeps the engine's state")
+    bd.add_argument(
+        "--dbt", required=True, metavar="DIR",
+        help="the generated dbt project (concilium model generate; dbt deps run once)",
+    )  # fmt: skip
+    bd.add_argument(
+        "--export", help="where the export is written (default: DIR/concilium-export.duckdb)"
+    )
+    bd.add_argument(
+        "--load-date",
+        help="the day of this load, YYYY-MM-DD: the point-in-time tables' last snapshot "
+        "(default: today)",
+    )
     dc = sub.add_parser(
         "decide",
         help="a person answers one steward question (or revises a decision) in the terminal; "
@@ -272,6 +292,13 @@ def _main(argv: list[str] | None = None) -> int:
         help="with --dbt: run dbt parse in DIR first (needs concilium[dbt]), so a hand edit is seen",
     )
     mk.add_argument(
+        "--export",
+        metavar="FILE",
+        help="with --parse: the `concilium export` the project is built from (default: "
+        "DIR/concilium-export.duckdb, as concilium build writes it); dbt parse reads only its "
+        "name, so the layers built from it (golden satellites, reconciled, semantic) are checked",
+    )
+    mk.add_argument(
         "--tests",
         action="store_true",
         help="with --dbt: per attribute, the data tests that apply to it and how many rows broke "
@@ -369,6 +396,8 @@ def _main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "decide":
         return _decide(args)
+    if args.cmd == "build":
+        return _build(args)
     if args.cmd == "mcp":
         try:
             from .mcp_server import serve
@@ -661,6 +690,20 @@ def _model(args) -> int:
     return 0
 
 
+def _build(args) -> int:
+    """``concilium build``: 0 when every step passed, 1 when dbt or the check found a problem, 2
+    on an error, 3 when the store is busy."""
+    from .build import BuildFailed, build
+
+    try:
+        build(args.model, db=args.db, dbt_dir=args.dbt, export=args.export,
+              load_date=args.load_date)  # fmt: skip
+    except BuildFailed as e:
+        print(f"error: {e.step}: {e}", file=sys.stderr)
+        return e.code
+    return 0
+
+
 def _model_check_dbt(m, args) -> int:
     """``model check --dbt``: 0 when the project matches the model, 1 when not, 2 on an error."""
     import subprocess
@@ -671,8 +714,12 @@ def _model_check_dbt(m, args) -> int:
         from .model_dbt import dbt_env, dbt_executable
 
         try:
+            from .build import EXPORT_NAME, export_vars
+
+            export = args.export or Path(args.dbt) / EXPORT_NAME
             done = subprocess.run(
-                [dbt_executable(), "parse"], cwd=args.dbt, capture_output=True, text=True,
+                [dbt_executable(), "parse", "--vars", export_vars(export)], cwd=args.dbt,
+                capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=600,
                 env=dbt_env(DBT_PROFILES_DIR=str(Path(args.dbt).resolve())),
             )  # fmt: skip
