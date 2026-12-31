@@ -50,19 +50,20 @@ def text_normal_form(expr: str) -> str:
 
 
 @lru_cache(maxsize=1)
-def _ident_map() -> str:
-    """Every character outside ASCII whose identifier normal form is not empty, as a DuckDB
-    MAP literal (about 1,900 entries), from the Python normaliser itself."""
+def _ident_table() -> tuple[tuple[str, str], ...]:
+    """Every character outside ASCII whose identifier normal form is not empty (about 1,900),
+    from the Python normaliser itself, grouped by what it becomes: ("A", "ÀÁÂ..."), ("SS",
+    "ß..."), about 220 groups."""
     from .normalise import ident
 
-    pairs = []
+    groups: dict[str, list[str]] = {}
     for c in range(0x80, 0x110000):
         if 0xD800 <= c <= 0xDFFF:
             continue
         v = ident(chr(c))
         if v:
-            pairs.append(f"{q(chr(c))}: {q(v)}")
-    return "MAP {" + ", ".join(pairs) + "}"
+            groups.setdefault(v, []).append(chr(c))
+    return tuple((v, "".join(cs)) for v, cs in sorted(groups.items()))
 
 
 def ident_sql(expr: str) -> str:
@@ -70,16 +71,24 @@ def ident_sql(expr: str) -> str:
     case, accents folded, compatibility forms such as fullwidth or circled digits to their
     plain letter or digit) in SQL, empty as NULL. ASCII text takes a plain regular expression;
     other text is put in NFC and mapped character by character through the Python normaliser's
-    own table (``_ident_map``), so the two agree (tests/fixtures/ident-cases.csv). They differ
-    only where NFKC composes a compatibility character with a combining mark that follows it,
-    which no identifier written by a system holds."""
+    own table (``_ident_table``: one ``regexp_replace`` per text the characters become), so the
+    two agree (tests/fixtures/ident-cases.csv). It uses no lambda, MAP or long ``translate``:
+    their syntax, results or speed differ between DuckDB versions (1.1 to 2.0). They differ only
+    where NFKC composes a compatibility character with a combining mark that follows it, which
+    no identifier written by a system holds."""
     x = f"CAST({expr} AS VARCHAR)"
     ascii_ = f"regexp_replace(upper({x}), '[^0-9A-Z]', '', 'g')"
+    groups = _ident_table()
+    nfc = f"nfc_normalize({x})"
+    mapped = nfc
+    for v, chars in groups:
+        mapped = f"regexp_replace({mapped}, {q('[' + chars + ']')}, {q(v)}, 'g')"
+    # text with none of those characters skips the replacements; then only ASCII letters and
+    # digits stay
+    every = q("[" + "".join(chars for _, chars in groups) + "]")
     rest = (
-        f"array_to_string(list_transform(string_split(regexp_replace(nfc_normalize({x}), "
-        "'[\\x00-\\x2F\\x3A-\\x40\\x5B-\\x60\\x7B-\\x7F]', '', 'g'), ''), lambda c: CASE WHEN "
-        f"regexp_full_match(c, '[0-9A-Za-z]') THEN upper(c) ELSE coalesce({_ident_map()}[c], '') "
-        "END), '')"
+        f"upper(regexp_replace(CASE WHEN regexp_matches({nfc}, {every}) THEN {mapped} ELSE "
+        f"{nfc} END, '[^0-9A-Za-z]', '', 'g'))"
     )
     return (
         f"NULLIF(CASE WHEN {x} IS NULL THEN NULL WHEN regexp_full_match({x}, '[\\x00-\\x7F]*') "
