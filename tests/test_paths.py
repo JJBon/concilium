@@ -1,0 +1,37 @@
+"""Paths on Windows (issue #19): a file on another drive has no relative path (CI's Windows
+runner keeps the repository on D: and temporary files on C:), and paths that go into files
+are written with forward slashes, which every system reads. Simulated so that it runs on
+every system."""
+
+import os
+from pathlib import Path
+
+import pytest
+
+from concilium.model_suggest import suggest_model
+
+LIBRARY = Path(__file__).resolve().parents[1] / "examples" / "library"
+FILES = [LIBRARY / n for n in ("members.csv", "events.csv", "loans.csv")]
+
+
+def test_a_draft_next_to_files_on_another_drive(monkeypatch, tmp_path):
+    def other_drive(path, start=None):
+        raise ValueError("path is on mount 'D:', start on mount 'C:'")
+
+    monkeypatch.setattr(os.path, "relpath", other_drive)
+    s = suggest_model(FILES, questions=LIBRARY / "questions.md", relative_to=tmp_path)
+    assert f'questions = "{(LIBRARY / "questions.md").resolve().as_posix()}"' in s["toml"]
+    assert "\\" not in s["toml"].split("[[hubs]]")[0]  # every path, with forward slashes
+
+
+def test_the_dbt_project_reads_its_data_with_forward_slashes(tmp_path):
+    pytest.importorskip("yaml", reason="reads the generated dbt_project.yml")
+    import yaml
+
+    from concilium.model import load_model
+    from concilium.model_dbt import generate
+
+    out = tmp_path / "dbt"
+    generate(load_model(LIBRARY / "model.toml"), out, allow_drafts=True, data_dir=LIBRARY)
+    data = yaml.safe_load((out / "dbt_project.yml").read_text(encoding="utf-8"))
+    assert data["vars"]["concilium_data"] == LIBRARY.as_posix()

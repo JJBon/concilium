@@ -531,8 +531,9 @@ def _project(w: _Writer, m: Model, data_dir: str | Path | None, seed: bool = Fal
             data = str(base)
         if Path(data).parts[:3] == ("..", "..", ".."):  # far away: the absolute path
             data = str(base)
+        data = Path(data).as_posix()  # forward slashes, which DuckDB reads on every system
     else:
-        data = str(data_dir)
+        data = Path(data_dir).as_posix()
     project = {
         "name": m.name,
         "version": "0.1.0",

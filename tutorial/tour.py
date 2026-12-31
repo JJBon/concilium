@@ -98,10 +98,10 @@ def toml_text(d: dict, prefix: tuple[str, ...] = ()) -> str:
 def shown_path(path: str | Path) -> str:
     """A path as a person would type it: relative to the current folder when inside it."""
     p = Path(path).resolve()
-    try:
-        return str(p.relative_to(Path.cwd()))
+    try:  # with forward slashes, as the lessons show it (Windows reads them too)
+        return p.relative_to(Path.cwd()).as_posix()
     except ValueError:
-        return str(path)
+        return Path(path).as_posix()
 
 
 def definition_file(args) -> str:
