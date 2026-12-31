@@ -101,7 +101,23 @@ jobs:
       - name: Generate, build and check the dbt project; tutorial lesson 14 (synthetic data only)
         run: >-
           pytest -q -rs tests/test_model_generate.py tests/test_model_dbt.py
-          tests/test_dbt_check.py tests/test_tutorial.py
+          tests/test_dbt_check.py tests/test_semantic_layer.py tests/test_tutorial.py
+
+  dbt-floor:  # the dbt extra at the DuckDB floor: dbt-duckdb installs with duckdb 1.1
+    runs-on: ubuntu-latest
+    env:
+      CONCILIUM_REQUIRE: dbt
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install with dbt and the lowest duckdb pyproject allows
+        run: |
+          pip install -e '.[dev,dbt]' 'duckdb==1.1.*'
+          pip show duckdb | grep -E '^(Name|Version)'
+      - name: Build the library with dbt and MetricFlow at duckdb 1.1 (synthetic data only)
+        run: pytest -q -rs tests/test_model_dbt.py tests/test_semantic_layer.py
 
   windows:
     runs-on: windows-latest
@@ -135,7 +151,7 @@ jobs:
       - name: Generate, build and check the dbt project; tutorial lesson 14 (synthetic data only)
         run: >-
           pytest -q -rs tests/test_model_generate.py tests/test_model_dbt.py
-          tests/test_dbt_check.py tests/test_tutorial.py
+          tests/test_dbt_check.py tests/test_semantic_layer.py tests/test_tutorial.py
 
   wheel:
     runs-on: ubuntu-latest
@@ -194,7 +210,7 @@ jobs:
 
   ci-passed:  # the required jobs only; mcp-latest is not one
     if: always()
-    needs: [core, splink, mcp, dbt, wheel, minimum]
+    needs: [core, splink, mcp, dbt, dbt-floor, wheel, minimum]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed
@@ -203,5 +219,6 @@ jobs:
           test "${{ needs.splink.result }}" = success
           test "${{ needs.mcp.result }}" = success
           test "${{ needs.dbt.result }}" = success
+          test "${{ needs['dbt-floor'].result }}" = success
           test "${{ needs.wheel.result }}" = success
           test "${{ needs.minimum.result }}" = success

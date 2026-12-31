@@ -2,7 +2,7 @@
 
 *Concilium* is Latin for an assembly or council: the place where the sources meet and agree.
 
-**Concilium** is an ontology-driven master data management (MDM) engine for Python: import it, point it at your own tables and run it on your own compute. It profiles your data, drafts a Data Vault model checked against an ontology, generates the dbt project, and reconciles records into stable entities with lineage and a queue for the decisions a person must make. It uses record-linkage libraries such as Splink rather than replacing them. Three independent reviews are in [docs/reviews/](docs/reviews/), with their findings and fixes in PROGRESS.md.
+**Concilium** is an ontology-driven master data management (MDM) engine for Python: import it, point it at your own tables and run it on your own compute. It profiles your data, drafts a Data Vault model checked against an ontology, generates the dbt project, and reconciles records into stable entities with lineage and a queue for the decisions a person must make. It uses record-linkage libraries such as Splink rather than replacing them. Four independent reviews are in [docs/reviews/](docs/reviews/), with their findings and fixes in PROGRESS.md.
 
 **Status:** alpha. The API and file formats may still change; known issues are listed below, and
 what is done is in [PROGRESS.md](https://github.com/JJBon/concilium/blob/main/PROGRESS.md).
@@ -129,9 +129,10 @@ flowchart LR
     end
 
     subgraph DBT["Generated dbt project"]
-        stg["staging"] --> rv["raw vault<br/>datavault4dbt"] --> bv["business vault"]
+        stg["staging"] --> rv["raw vault<br/>datavault4dbt"] --> bv["business vault<br/>PIT, golden satellites"]
         rv --> rec["reconciled<br/>stable entity ids"]
-        rv --> sem["semantic layer<br/>MetricFlow"]:::planned
+        bv --> sem["semantic layer<br/>MetricFlow"]
+        rec --> sem
     end
 
     person(["Person"]):::person
@@ -163,7 +164,7 @@ flowchart LR
     D --> F["model load<br/>reconcile"] --> G(["person decides<br/>open items"]):::person --> H["export"]
     E --> I["dbt build"]
     H --> I
-    I --> J{"model check --dbt<br/>SHACL"}:::gate --> K["metrics<br/>phase 4"]:::planned
+    I --> J{"model check --dbt<br/>SHACL"}:::gate --> K["MetricFlow metrics<br/>by stable entity id"]
 ```
 
 | Component | Role | Code |
@@ -173,7 +174,7 @@ flowchart LR
 | Modelling | profile, suggest, check, generate, check the project | `crossprofile.py`, `model_suggest.py`, `model_dbt.py` |
 | MDM engine | matching, stable ids, survivorship, golden views, lineage, steward queue | `engine.py`, `cluster.py`, `sql.py`, `backend.py`, `steward.py` |
 | Data Vault | raw vault and business vault, by datavault4dbt on DuckDB through a shipped shim | generated project, `dbt/datavault4dbt_duckdb_shim` |
-| Semantic layer | semantic views and time spine now; MetricFlow metrics in phase 4 (#6) | `models/semantic` |
+| Semantic layer | MetricFlow semantic models and metrics generated from the model, keyed by stable entity id, checked against it; `concilium build` runs load, export, dbt and the check | `models/semantic`, `build.py` |
 | Interfaces | CLI, Python API, MCP server (agents propose, people decide) | `cli.py`, `mcp_server.py` |
 
 ## Quick start
@@ -317,13 +318,15 @@ from the model (`concilium model entities` writes them). See
 dbt project of the accepted elements only: staging with missing keys and references resolved
 first, then hubs, links, satellites and the point-in-time table with datavault4dbt 2.4.0 and a
 small DuckDB shim shipped with Concilium, contracts typed by the same strict cast rule as the
-engine, data tests that report counts, `meta.concilium` on every node, and, with an export, each
-link row's stable entity ids. It refuses while an element is an `ask` or a `draft`.
-`concilium model check model.toml --dbt dbt` reads dbt's manifest as RDF and checks it with SHACL
-against the model, so a hand edit that drops a test or a column is refused by name. The semantic
-layer (MetricFlow metrics from the model's) is designed in
-[docs/design/modelling.md](https://github.com/JJBon/concilium/blob/main/docs/design/modelling.md)
-and not built yet.
+engine, data tests that report counts, `meta.concilium` on every node, and, with an export, a
+golden satellite per hub and each link row's stable entity ids, and the MetricFlow semantic
+models and metrics of the model's `[[metrics]]`, keyed by stable entity id. It refuses while an
+element is an `ask` or a `draft`. `concilium model check model.toml --dbt dbt` reads dbt's
+manifest and MetricFlow's semantic manifest as RDF and checks them with SHACL against the model,
+so a hand edit that drops a test or a column, adds a metric or changes a measure is refused by
+name. `concilium build model.toml --db store.duckdb --dbt dbt` runs the load, the export, `dbt
+build` and that check in order; after a person decides a merge, the next build moves the
+metrics with it.
 
 ## What the numbers mean
 

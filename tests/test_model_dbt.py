@@ -182,7 +182,7 @@ def test_the_generated_project_matches_its_model(built):
 
     tmp, out = built
     m = load_model(tmp / "library" / "model.toml")
-    r = check_dbt(m, out)
+    r = check_dbt(m, out, vault_only=True)  # built without an export: the vault alone
     assert r.violations == []
     assert r.counts["models"] == 28 and r.counts["tests"] > 40  # loan_entities: export only
     # MQ06: every check's tests, and how many rows broke each at the last run (counts only)
@@ -192,7 +192,11 @@ def test_the_generated_project_matches_its_model(built):
     assert phone == {("not_null", 0)}
     fee = {x["kind"] for x in rows if x["attribute"] == "late_fee"}
     assert fee == {"not_null", "concilium_casts"}
-    assert all(x["status"] == "pass" for x in rows)
+    # the loan id's unique check tests the reconciled rows (one per record id, review 4 M5),
+    # which are built only with an export: not run here
+    assert [(x["test"], x["status"]) for x in rows if x["status"] != "pass"] == [
+        ("unique_loan_entities_loan_id", None)
+    ]
     # MQ11: every hub, link, satellite and attribute has a dbt node; no node traces to nothing
     from concilium.ontology import ontology_dir
 
@@ -235,6 +239,8 @@ def test_a_hand_edit_is_refused_by_name(built, tmp_path):
 
     r = check_dbt(load_model(tmp / "library" / "model.toml"), edited)
     assert r.violations == [
+        "models/raw_vault/_raw_vault.yml: not what was generated (edited by hand): edit the "
+        "model and generate again",
         "attribute 'phone' of satellite 'member_members': no column of sat_member_members_v0 "
         "implements it with the contract type VARCHAR",
         "dbt model 'by_hand' (models/raw_vault/by_hand.sql): implements no element of the "
@@ -273,11 +279,11 @@ def test_a_seeded_project_builds_the_same_vault(built, packages, tmp_path):
     assert all_counts(out) == all_counts(plain)
     assert count(out, "SELECT COUNT(*) FROM members") == 60  # the seeded table, all text
     m = load_model(tmp_path / "library" / "model.toml")
-    assert check_dbt(m, out).violations == []
+    assert check_dbt(m, out, vault_only=True).violations == []
     # a seed nobody generated is drift, named
     (out / "seeds" / "extra.csv").write_text("a,b\n1,2\n", encoding="utf-8")
     assert dbt(out, "parse").returncode == 0
-    assert check_dbt(m, out).violations == [
+    assert check_dbt(m, out, vault_only=True).violations == [
         "dbt seed 'extra' (seeds/extra.csv): implements no element of the model (it has no "
         "meta.concilium): drift; add the element to the model and generate again, or remove "
         "the node"

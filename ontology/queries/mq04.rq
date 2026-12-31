@@ -1,20 +1,29 @@
 # MQ04 Which metrics are defined, from which measures of which link or satellite, and which
 # question does each answer?
+# On the model's graph; on the model joined with its dbt project
+# (concilium.dbt_check.joined_graph), also the MetricFlow metric that implements each, its
+# measure and the semantic model that holds it (unbound on the model alone).
 # Parameters: none
 PREFIX mdl: <https://w3id.org/concilium/model#>
 PREFIX mdm: <https://w3id.org/concilium/core#>
+PREFIX dbt: <https://w3id.org/concilium/dbt#>
 PREFIX prov: <http://www.w3.org/ns/prov#>
 PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
 PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
 
-SELECT ?metric ?aggregation ?measure ?of ?question ?text ?draft WHERE {
+SELECT ?metric ?aggregation ?measure ?of ?question ?text ?draft ?mfMetric ?mfMeasure ?semanticModel
+WHERE {
   ?m a mdl:Metric ; rdfs:label ?metric ; mdl:aggregation ?aggregation ; mdl:measure ?a ;
      mdl:answers ?q .
   ?a rdfs:label ?measure . ?owner mdl:hasAttribute ?a ; rdfs:label ?of .
   ?q skos:notation ?question ; rdfs:label ?text .
   OPTIONAL { ?m mdl:draft ?d }
   BIND (COALESCE(?d, false) AS ?draft)
+  OPTIONAL {
+    ?mm a dbt:Metric ; dbt:implements ?m ; dbt:name ?mfMetric ; dbt:usesMeasure ?ms .
+    ?ms dbt:name ?mfMeasure . ?sm dbt:hasMeasure ?ms ; dbt:name ?semanticModel .
+  }
 }
 ORDER BY ?question ?metric

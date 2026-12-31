@@ -303,7 +303,7 @@ def test_s8_a_decimal_too_long_for_38_digits_stays_text(tmp_path):
         [[f"A{i:03d}", "1" * 30 + "." + "2" * 10] for i in range(5)],
     )
     p = profile_files([tmp_path / "a.csv"])
-    assert p["files"][0]["columns"]["x"]["datatype"] == "text"
+    assert p["files"][0]["columns"]["column_x"]["datatype"] == "text"  # a name MetricFlow takes
 
 
 # ------------------------------------------------------------------ S9: model check
@@ -471,3 +471,58 @@ def test_dump_keeps_renamed_columns_round_trip(tmp_path):
     d["sources"][0]["columns"] = {"member_no": "Member No"}
     assert tomllib.loads(dump_model(d)) == d
     assert load_model  # imported for the module's API
+
+
+# ------------------------------------------------------------------ review 4: S4, S6
+
+
+def test_review4_s4_suggest_drafts_names_metricflow_takes(tmp_path):
+    """p15: a header MetricFlow cannot take as a name (upper case, a trailing underscore, one
+    letter, a double underscore) is drafted under one it takes, and the draft checks."""
+    write(
+        tmp_path / "members.csv",
+        ["member_no", "Signed_Up_On", "tier_", "x", "late__fee", "updated_at"],
+        [
+            [f"M{i:04d}", "2026-01-01", f"t{i % 3}", "a", "1.5", "2026-01-01 10:00:00"]
+            for i in range(40)
+        ],  # fmt: skip
+    )
+    s = suggest_model([tmp_path / "members.csv"], relative_to=tmp_path)
+    cols = s["model"]["sources"][0]["columns"]
+    assert cols == {"signed_up_on": "Signed_Up_On", "tier": "tier_", "column_x": "x",
+                    "late_fee": "late__fee"}  # fmt: skip
+    m = parse_model(tomllib.loads(s["toml"]), base_dir=tmp_path)
+    r = check_model(m)
+    assert r.conforms, r.violations
+
+
+def test_review4_s6_suggest_drafts_contact_columns_as_personal(tmp_path):
+    """S6: a phone, an email or a person's name is drafted personal, with the reason in the
+    why, so the semantic layer never lists it; a plain `name` (of anything) is not."""
+    write(
+        tmp_path / "members.csv",
+        ["member_no", "name", "full_name", "email", "mobile_phone", "tier", "updated_at"],
+        [
+            [
+                f"M{i:04d}",
+                f"Oak {i}",
+                f"Ann Oak{i}",
+                f"a{i}@x.org",
+                f"555-01{i:02d}",
+                f"t{i % 3}",
+                "2026-01-01 10:00:00",
+            ]
+            for i in range(40)
+        ],  # fmt: skip
+    )
+    write(
+        tmp_path / "loans.csv",
+        ["loan_id", "member_no", "item_code", "loaned_on", "days"],
+        [[f"L{i:04d}", f"M{i % 40:04d}", f"BK-{i % 7}", "2026-02-01", 7] for i in range(80)],
+    )
+    s = suggest_model([tmp_path / "members.csv", tmp_path / "loans.csv"], relative_to=tmp_path)
+    sat = next(x for x in s["model"]["satellites"] if x["source"] == "members")
+    assert sat["personal"] == ["full_name", "email", "mobile_phone"]
+    assert "look personal (contact or identity)" in sat["why"]
+    m = parse_model(tomllib.loads(s["toml"]), base_dir=tmp_path)
+    assert check_model(m).conforms

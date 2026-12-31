@@ -57,6 +57,73 @@ project is generated again. `tour.py reset .mdm-tutor/` removes every lesson's s
 - `tests/test_tutorial.py` runs lesson 14's commands with dbt installed (its `dbt deps` uses
   the cached datavault4dbt) and skips them, with a reason, without it.
 
+## 2026-12-31: modelling phase 4, the business vault and the semantic layer (#6)
+
+From docs/design/modelling.md, phase 4. Details in docs/modelling.md, section 6.
+
+- **Golden satellites** in the business vault (`sat_<hub>_golden`, from the export): Concilium's
+  reconciled values by stable entity id, when Concilium held each, and the records behind each
+  value; a test counts any entity with more than one current row. The reconciled layer gains
+  `<hub>_ids` (every stable id, its origin and the id that holds its records now) and a
+  transaction link's payload; it stays the only layer that joins stable ids.
+- **The semantic layer**, generated from the accepted model: a MetricFlow semantic model per hub
+  (entity: the hub, keyed by stable entity id; dimensions: its current golden values) and per
+  reconciled link (foreign entities to the hubs; measures), and a metric per accepted
+  `[[metrics]]` element, all with `meta.concilium`. A link's semantic model is MetricFlow's
+  bridge (junction) model: metrics on loans slice by member and by item. A metric at one hub's
+  grain sliced by another hub's dimension through a link (members by borrowed item category)
+  needs a declared pre-aggregation: issue #33, `[[rollups]]`. Data Vault bridge tables are not
+  generated yet.
+- **The check reads MetricFlow's semantic manifest** as RDF (`dbt.ttl` extended) and checks it
+  with SHACL: a metric added by hand, a measure of another aggregation or a dimension of the
+  wrong type is refused by name. MQ07 and MQ08 have their queries; MQ04 and MQ11 cover the
+  semantic layer.
+- **`concilium build`**: load, export, `dbt build` (then `mf validate-configs`) and the check,
+  in order, stopping at the first failure, counts only.
+- On the library, MetricFlow answers Q2-Q4 as the answer key says; a merge of EV-025 and M0057
+  decided by the test (as a person) moves M0057's 4 loans in `late_fees` at the next build, and
+  revising it splits them again (`tests/test_semantic_layer.py`). Lesson 14 shows the build and
+  the metric.
+
+Next: rollups across links (#33), bridge tables, and phase 5.
+
+### The fourth review of phase 4, and its fixes
+
+The review is [docs/reviews/2026-12-31-fourth-review.md](docs/reviews/2026-12-31-fourth-review.md): 5 must-fix, 9 should-fix, 8 minor findings, each with a probe; each fix has a test
+(`tests/test_semantic_layer.py`, `test_model_shapes.py`, `test_model_regressions.py`,
+`test_store_busy.py`).
+
+- **M1, M2, M3, S5, S8: the project is held to exactly what the generator writes.** The check
+  renders the semantic models and metrics again from the accepted model and compares every node
+  and every field MetricFlow reads (the relation, `expr`, types, aggregation, filters, time
+  dimension and grain, non-additive dimension, `fill_nulls_with`, meta) with the parsed one, as
+  RDF (`dbt:ExpectedNode`, `dbt:FoundNode`, `dbtsh:GeneratedSemanticShape`): a missing, added
+  or changed node is named. With an export, any disabled node of the project is named; without
+  one, the check fails unless `--vault-only`.
+- **S2:** `concilium-generated.json` records each generated file's hash (LF line ends), so a hand
+  edit to any generated file, the SQL included, is named.
+- **M4:** a metric on a hub's satellite is refused by the model shapes (and so by generate);
+  measures are keyed by their attribute's IRI.
+- **M5 (option B):** `ldts` stays the business date (`observed_at`); datavault4dbt's high-water
+  mark is off on every hub, link and `_v0` satellite, so a back-dated loan is loaded;
+  `<link>_entities` holds one row per record id (its current version), where the `unique` check
+  now is; `concilium build` compares the engine's counts per source and per link with the
+  warehouse's. The convention (`ldts` the load time, with a business-time layer) is issue #34.
+- **S1:** the build is all or nothing: it builds into a copy of the warehouse and swaps it, the
+  export and `target/` in only when everything passed.
+- **S3:** a model with no metric builds (no MetricFlow check, said). **S4:** names MetricFlow
+  refuses are refused by the model shapes, and `model suggest` drafts names it takes. **S6:**
+  `personal = [...]` on a satellite or link keeps an attribute out of the semantic layer;
+  `model suggest` drafts contact and identity columns so, with the reason; a hub with no
+  satellite shows no key as a dimension; the project has a `.gitignore` for the data. **S7:**
+  the control snapshot builds on DuckDB 1.1, and CI runs dbt at that floor. The semantic views
+  test one row per stable id and per record id.
+- Minor: m1 (`--load-date` checked first; dbt's exit 2 is exit 2; a timeout says so), m2 (the
+  build's load errors leave the record id out), m3 (`build --busy-timeout`), m4 (MetricFlow's
+  exit code), m5 and m6 (deviations recorded in design section 11; MQ07's times are processing
+  times), m8 (a count over no rows is 0). Not done: m7, reference IRIs are positional (from
+  phase 1; changing them changes MQ02 and MQ08's answers, a change of its own).
+
 ## 2026-12-30: modelling phase 3, the generated dbt project (#5)
 
 From docs/design/modelling.md, phase 3. Details in docs/modelling.md, section 6.

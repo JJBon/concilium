@@ -8,8 +8,8 @@ block names text the output must contain; `<!-- exit: N -->` names the exit code
 each printed command, with `--yes --person "Test Person"`, right after the command that printed
 it.
 
-Lesson 14 runs dbt (concilium[dbt]) from its project folder (`cd DIR`, then `cd -`); without
-dbt its blocks are skipped. Its `dbt deps` fetches datavault4dbt from dbt Hub once (the only
+Lesson 14 runs dbt and MetricFlow's mf (concilium[dbt]) from its project folder (`cd DIR`, then
+`cd -`); without dbt its blocks are skipped. Its `dbt deps` fetches datavault4dbt from dbt Hub once (the only
 network use), kept in pytest's cache with test_model_dbt.py's copy.
 """
 
@@ -35,7 +35,7 @@ from conftest import HAVE
 
 from concilium import Engine, EntityType, GuardError, Model, Person
 from concilium import cli as concilium_cli
-from concilium.model_dbt import dbt_env, dbt_executable
+from concilium.model_dbt import dbt_env, dbt_executable, mf_executable
 
 ROOT = Path(__file__).resolve().parents[1]
 TUTORIAL = ROOT / "tutorial"
@@ -147,7 +147,7 @@ def run_dbt(argv: list[str]) -> tuple[int, str]:
     for k in ("DBT_PROFILES_DIR", "DBT_PROJECT_DIR", "CONCILIUM_WAREHOUSE"):
         env.pop(k, None)
     done = subprocess.run(
-        [DBT, *argv[1:]], env=env, capture_output=True, text=True, encoding="utf-8",
+        [DBT if argv[0] == "dbt" else mf_executable(), *argv[1:]], env=env, capture_output=True, text=True, encoding="utf-8",
         errors="replace", timeout=900,
     )  # fmt: skip
     if argv == ["dbt", "deps"] and done.returncode == 0:
@@ -198,7 +198,7 @@ def run_command(cmd: str, state: Path) -> tuple[int, str]:
                     _DIRS.append(Path.cwd())
                     os.chdir(argv[1])
                 code = 0
-            elif argv[0] == "dbt":
+            elif argv[0] in ("dbt", "mf"):
                 code, text = run_dbt(argv)
                 print(text)
             else:
@@ -812,7 +812,8 @@ def test_lesson_14_accept_is_the_person_s_step(tmp_path, monkeypatch, capsys):
     assert tour.main(["accept", str(model), "--person", TEST_PERSON, "--yes"]) == 0
     data = tomllib.loads(model.read_text(encoding="utf-8"))
     assert all(x.get("accepted_by") == TEST_PERSON for x in data["hubs"] + data["links"])
-    assert all(x.get("draft") and "accepted_by" not in x for x in data["metrics"])
+    # the metrics too: accepting a metric confirms its drafted measure
+    assert all(not x.get("draft") and x["accepted_by"] == TEST_PERSON for x in data["metrics"])
     assert not any("ask" in x for s, xs in data.items() if s != "model" for x in xs)
 
 

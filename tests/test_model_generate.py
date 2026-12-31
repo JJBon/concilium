@@ -49,17 +49,23 @@ def test_an_open_question_or_a_draft_blocks_by_name(tmp_path):
     assert plan(load_model(path), allow_drafts=True).drafts
 
 
-def test_draft_metrics_do_not_block_the_vault_they_come_in_phase_4(tmp_path):
+def test_a_draft_metric_blocks_by_name_and_an_unaccepted_one_is_left_out(tmp_path):
     path = accept(tmp_path / "lib")
-    path.write_text(
-        path.read_text(encoding="utf-8").replace(
-            'name = "late_fees"', 'name = "late_fees"\ndraft = true'
-        ),
-        encoding="utf-8",
-    )
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace('name = "late_fees"', 'name = "late_fees"\ndraft = true'),
+                    encoding="utf-8")  # fmt: skip
+    with pytest.raises(GenerateRefused) as e:
+        plan(load_model(path))
+    assert e.value.reasons[0] == "metric 'late_fees' is a draft (draft = true)"
+    path = accept(tmp_path / "lib2", leave={"metrics": {"late_fees"}})
     p = plan(load_model(path))
-    assert "metric 'late_fees': metrics are generated in phase 4 (the semantic layer)" in p.left_out
-    assert not p.drafts
+    assert "metric 'late_fees': not accepted by a person (accepted_by)" in p.left_out
+    assert [x.name for x in p.model.metrics] == ["loans_per_month", "average_loan_days"]
+    _, w = render(load_model(path), tmp_path / "out")
+    sem = w.data["models/semantic/_semantic_models.yml"]
+    assert [x["name"] for x in sem["metrics"]] == ["loans_per_month", "average_loan_days"]
+    loan = next(x for x in sem["semantic_models"] if x["name"] == "loan")
+    assert [x["name"] for x in loan["measures"]] == ["loan_id_count", "days_average"]
 
 
 def test_only_accepted_elements_and_what_depends_on_them(tmp_path):
@@ -113,12 +119,25 @@ def test_every_node_names_the_element_it_implements(accepted, tmp_path):
         assert c["config"]["meta"]["concilium"].startswith(base), (owner, c["name"])
     for owner, name, body in tests:
         assert body["config"]["meta"]["concilium"].startswith(base), (owner, name)
-    for s in sources:  # the files of the model's sources, and the export's references
-        want = (
-            f"{base}link/loan" if s["name"] == "loan__references" else f"{base}source/{s['name']}"
-        )
-        assert s["config"]["meta"]["concilium"] == want
-    assert len(models) == 29 and len(tests) > 40
+    for s in sources:  # the files of the model's sources, and the export's tables
+        owner = s["name"].split("__")[0]
+        want = {
+            "loan": f"{base}link/loan",
+            "member": f"{base}hub/member",
+            "item": f"{base}hub/item",
+        }.get(owner, f"{base}source/{s['name']}")
+        assert s["config"]["meta"]["concilium"] == want, s["name"]
+    assert len(models) == 36 and len(tests) > 40
+    # the semantic layer: every semantic model, entity, dimension, measure and metric too
+    sem = w.data["models/semantic/_semantic_models.yml"]
+    for sm in sem["semantic_models"]:
+        assert sm["config"]["meta"]["concilium"].startswith(base), sm["name"]
+        for part in ("entities", "dimensions", "measures"):
+            for x in sm.get(part, []):
+                assert x["config"]["meta"]["concilium"].startswith(base), (sm["name"], x["name"])
+    assert [x["config"]["meta"]["concilium"] for x in sem["metrics"]] == [
+        f"{base}metric/{n}" for n in ("loans_per_month", "average_loan_days", "late_fees")
+    ]
 
 
 def test_contracts_follow_the_one_cast_rule(accepted, tmp_path):
@@ -197,8 +216,8 @@ def test_cli_generate(tmp_path, capsys):
     out = tmp_path / "dbt"
     assert cli.main(["model", "generate", str(path), "--out", str(out)]) == 0
     text = capsys.readouterr().out
-    assert re.search(r"from accepted elements\): 29 models", text)
-    assert "left out (3)" in text  # the three metrics: phase 4
+    assert re.search(r"from accepted elements\): 36 models", text)
+    assert "left out" not in text
     draft = tmp_path / "draft"
     args = ["model", "generate", str(LIBRARY / "model.toml"), "--out", str(draft)]
     assert cli.main([*args, "--allow-drafts"]) == 0

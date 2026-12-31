@@ -17,6 +17,7 @@ PORTED = {
     "date_format",
     "ghost_record_per_datatype",
     "control_snap_v0",
+    "sat_v0",
 }
 
 

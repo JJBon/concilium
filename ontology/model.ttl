@@ -318,6 +318,14 @@ mdl:hasAttribute
 # Datatype properties
 #################################################################
 
+mdl:personal
+    a owl:DatatypeProperty ;
+    rdfs:domain mdl:Attribute ;
+    rdfs:range xsd:boolean ;
+    rdfs:label "personal"@en ;
+    rdfs:comment "An attribute about a person (a phone, an email): it stays in the vault and the golden satellite, and is never a dimension of the semantic layer, so MetricFlow cannot list it (the satellite's or link's `personal` list)."@en ;
+    mdm:answers "MQ03", "MQ07" .
+
 mdl:datatype
     a owl:DatatypeProperty ;
     rdfs:range xsd:string ;

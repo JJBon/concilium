@@ -68,6 +68,26 @@ KEY_UNIQUE = 0.95  # of a key's values held by one record only
 KEY_FILLED = 0.5
 
 _WORD = re.compile(r"[a-z]+")
+# column names that look like a person's contact or identity: drafted as personal, so never a
+# dimension of the semantic layer (the person can take one out of the list)
+_PERSONAL = re.compile(
+    r"(^|_)(e_?mail|mail|phone|mobile|cell|tel|telephone|fax|address|street|postcode|post_code|"
+    r"zip|zipcode|birth|birthday|birthdate|dob|ssn|passport|national_id|iban|first_name|"
+    r"last_name|surname|full_name|given_name|family_name)($|_)"
+)
+
+
+def _personal(attrs: dict[str, Any], why: str) -> tuple[list[str], str]:
+    """The attributes whose names look personal, and the why with the reason."""
+    found = [c for c in attrs if _PERSONAL.search(c.lower())]
+    if found:
+        why += (
+            f"; {', '.join(found)} look{'s' if len(found) == 1 else ''} personal (contact or "
+            "identity): personal, so never a dimension of the semantic layer"
+        )
+    return found, why
+
+
 _AGG_WORDS = [  # (aggregation, phrases); the first that matches wins
     ("rate", ("rate", "share of", "percentage", "percent", "proportion", "fraction")),
     ("average", ("average", "mean", "typical")),
@@ -754,6 +774,9 @@ class _Suggester:
         if normalise:
             link["normalise"] = normalise
         link["payload"] = payload
+        personal, why = _personal(payload, why)
+        if personal:
+            link["personal"] = personal
         link["why"] = why
         if asks:
             link["ask"] = " ".join(asks)
@@ -803,13 +826,16 @@ class _Suggester:
                     + "; ".join(" + ".join(grp) for grp in groups)
                     + "): one satellite, or one per rate of change?"
                 )
-        sat = {
+        personal, why = _personal(attrs, why)
+        sat: dict[str, Any] = {
             "name": f"{h['name']}_{fname}",
             "parent": h["name"],
             "source": fname,
             "attributes": attrs,
-            "why": why,
         }
+        if personal:
+            sat["personal"] = personal
+        sat["why"] = why
         if ask:
             sat["ask"] = ask
         return sat

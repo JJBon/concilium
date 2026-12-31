@@ -127,7 +127,7 @@ why = "profile: these columns change together, about once a year per member"
 
 [[business_vault]]
 pit = ["member"]                    # point-in-time over the member satellites and its golden record
-bridges = []                        # pre-joined paths through many-to-many links, where needed
+bridges = []                        # Data Vault bridge tables (pre-joined paths for BI); not generated yet
 
 [[metrics]]
 name = "loans_per_month"
@@ -176,7 +176,7 @@ words, and the person accepts, edits or drops it, one at a time (as the `mdm-mod
 | transaction link | a file with many rows per key, a unique row id, a date, numeric columns, and columns that are links |
 | satellite | descriptive columns of one hub from one source; columns that change together go together |
 | point-in-time table | a hub with more than one satellite, or values that change over time |
-| bridge | a path through a many-to-many link that a metric needs |
+| bridge | a Data Vault bridge table: a pre-joined path across hubs and links, for performance and BI (a metric across a link at another hub's grain needs a rollup instead, #33) |
 | metric | a question in `questions.md` that asks for a count, sum, average or rate, matched to a measure; the agent drafts it and the person accepts it, since a question's meaning cannot be measured |
 | data tests | datatype and required-ness from the profile (with the share of rows that break them today) |
 | stewardship | see section 8 |
@@ -215,7 +215,7 @@ Core and `dbt-duckdb` until the packages above are known to work on v2. Versions
 | model **contracts** (`contract: {enforced: true}`) | attribute datatypes | dbt refuses to build a model whose columns or types differ from the contract |
 | data **tests** | `[[checks]]` and the SHACL constraints | `required` -> `not_null`; `unique` -> `unique`; allowed values -> `accepted_values`; a link -> `relationships`; datatype and pattern -> a small generic test shipped with the project; Concilium records counts of broken rows only, never their values |
 | golden satellites (`sat_*_golden`) | Concilium per hub | Concilium reads the raw vault, reconciles, and writes view values, decisions and aliases into the same DuckDB file; dbt declares them as sources |
-| point-in-time and bridge models | `[[business_vault]]` | datavault4dbt's PIT over the hub's satellites and its golden satellite; bridges where a metric crosses a many-to-many link |
+| point-in-time and bridge models | `[[business_vault]]` | datavault4dbt's PIT over the hub's satellites and its golden satellite; bridge tables for BI later; a link's semantic model is already MetricFlow's bridge (junction) model, and a metric at one hub's grain sliced by another hub's dimension needs a declared rollup (#33) |
 | semantic models and metrics (YAML) | hubs, links, `[[metrics]]` | an entity per hub, keyed by **stable entity id** (merges and splits follow the aliases: MQ08); measures from transaction links; dimensions from the golden satellite through the PIT (MQ07) |
 | `entity.toml` per hub | hubs | today's engine format |
 
@@ -331,6 +331,36 @@ the first build must move that member's loans in `late_fees` (MQ08).
 
 A review after phases 2 and 4. If phase 0 shows the shim is too large, the fallback is Concilium's own
 small vault macros, with the same shapes.
+
+### Deviations from this design, and what is deferred
+
+Recorded after the fourth review of phase 4:
+
+- **`ldts` is the business date, and the high-water mark is off.** The generated staging sets
+  datavault4dbt's load date to the source's `observed_at`, so a point-in-time table answers "what
+  did each source hold on this business date". Data Vault's convention is the load time. With a
+  business date as `ldts`, datavault4dbt's high-water mark (load only rows newer than the latest
+  one loaded) drops a back-dated row, so `disable_hwm` is set on every hub, link,
+  non-historized link and `_v0` satellite, and rows are added by hash key or hash diff alone;
+  `concilium build` compares the engine's record counts per source and per link with the
+  warehouse's. Deferred, issue #34: `ldts` the load time (the convention, with the high-water
+  mark back on), and a business-time layer for the point-in-time tables.
+- **A transaction link's reconciled rows are its current rows.** `<link>_entities` holds one row
+  per record id, its latest version in staging, so a corrected transaction counts once; the
+  `unique` check on the record id tests it there, not on the non-historized link, which keeps
+  every version.
+- **Hub dimensions are Type 1.** A hub's semantic model shows the current reconciled value
+  (`<hub>_current`); a metric grouped by a hub's attribute groups by today's value, not the
+  value when the transaction happened. History is in the golden satellite (`valid_from`,
+  `valid_to`, processing times: when Concilium held each value) and the point-in-time table
+  (business dates). Deferred with #34.
+- **No metric on a hub's satellite.** It would measure the golden satellite's current value per
+  entity, in time by reconciliation, not the satellite's rows: refused by the model shapes.
+- **Bridges** are not generated yet: a link's semantic model is MetricFlow's junction model;
+  a metric across a link at another hub's grain needs a rollup (#33).
+- **The engine reads the source files**, not the raw vault (section 10 planned reading hub input
+  from the raw vault); the counts compared at each build tie the two together.
+- **Personal attributes** (`personal = [...]` on a satellite or link) are never dimensions.
 
 ## 12. Open questions for the maintainer
 
