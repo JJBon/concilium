@@ -121,6 +121,46 @@ def test_the_windows_message_in_any_language_is_recognised(monkeypatch, tmp_path
     assert not _locked_by_another_program(str(store), "IO Error: something else")
 
 
+def test_a_lock_on_the_bytes_is_recognised_in_any_language(monkeypatch, tmp_path):
+    """DuckDB on Windows opens the file shared and locks its bytes: opening succeeds and only
+    reading fails, with ERROR_LOCK_VIOLATION (33). A Spanish message gives no English word to
+    match, so the read must be what recognises it (simulated, so it runs on every system)."""
+    import io
+
+    import concilium.backend as backend
+
+    store = tmp_path / "s.duckdb"
+    store.write_bytes(b"x")
+    spanish = (
+        f'IO Error: Cannot open file "{store}": El proceso no tiene acceso al archivo porque otro '
+        "proceso tiene bloqueada una parte del archivo."
+    )
+
+    class Locked(io.BytesIO):
+        def read(self, *a):
+            e = PermissionError(13, "Permission denied")
+            e.winerror = 33
+            raise e
+
+    real_open = open
+
+    def locked_bytes(f, *a, **k):
+        return Locked() if str(f) == str(store) else real_open(f, *a, **k)
+
+    monkeypatch.setattr(backend.os, "name", "nt")
+    monkeypatch.setattr("builtins.open", locked_bytes)
+    assert _locked_by_another_program(str(store), spanish)
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="the byte lock is how DuckDB holds a file on Windows"
+)
+def test_a_real_holder_is_recognised_without_the_message(held):
+    """On Windows, with a real second process holding the store, the file alone tells: no
+    English word in the message is needed (the tester's Windows was in Spanish)."""
+    assert _locked_by_another_program(str(held), "IO Error: (mensaje en otro idioma)")
+
+
 def test_a_free_store_opens(tmp_path):
     db = DuckDBBackend(tmp_path / "free.duckdb")
     db.con.close()
