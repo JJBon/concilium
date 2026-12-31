@@ -280,8 +280,9 @@ changed which records that id holds.
 
 `concilium model check --dbt` reads the project as dbt parsed it (`target/manifest.json`) as
 RDF, and checks it against the model with SHACL: one model per hub, link and satellite, their
-tests, each attribute's column and type, each metric's MetricFlow metric and measure, and every
-dbt node traced to an element.
+tests, each attribute's column and type, the semantic layer exactly as the model generates it
+(every field MetricFlow reads), each generated file as it was written, and every dbt node
+traced to an element.
 
 ```bash
 concilium model check .mdm-tutor/library/model.toml --dbt .mdm-tutor/library/dbt

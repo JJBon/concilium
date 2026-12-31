@@ -332,6 +332,36 @@ the first build must move that member's loans in `late_fees` (MQ08).
 A review after phases 2 and 4. If phase 0 shows the shim is too large, the fallback is Concilium's own
 small vault macros, with the same shapes.
 
+### Deviations from this design, and what is deferred
+
+Recorded after the fourth review of phase 4:
+
+- **`ldts` is the business date, and the high-water mark is off.** The generated staging sets
+  datavault4dbt's load date to the source's `observed_at`, so a point-in-time table answers "what
+  did each source hold on this business date". Data Vault's convention is the load time. With a
+  business date as `ldts`, datavault4dbt's high-water mark (load only rows newer than the latest
+  one loaded) drops a back-dated row, so `disable_hwm` is set on every hub, link,
+  non-historized link and `_v0` satellite, and rows are added by hash key or hash diff alone;
+  `concilium build` compares the engine's record counts per source and per link with the
+  warehouse's. Deferred, issue #34: `ldts` the load time (the convention, with the high-water
+  mark back on), and a business-time layer for the point-in-time tables.
+- **A transaction link's reconciled rows are its current rows.** `<link>_entities` holds one row
+  per record id, its latest version in staging, so a corrected transaction counts once; the
+  `unique` check on the record id tests it there, not on the non-historized link, which keeps
+  every version.
+- **Hub dimensions are Type 1.** A hub's semantic model shows the current reconciled value
+  (`<hub>_current`); a metric grouped by a hub's attribute groups by today's value, not the
+  value when the transaction happened. History is in the golden satellite (`valid_from`,
+  `valid_to`, processing times: when Concilium held each value) and the point-in-time table
+  (business dates). Deferred with #34.
+- **No metric on a hub's satellite.** It would measure the golden satellite's current value per
+  entity, in time by reconciliation, not the satellite's rows: refused by the model shapes.
+- **Bridges** are not generated yet: a link's semantic model is MetricFlow's junction model;
+  a metric across a link at another hub's grain needs a rollup (#33).
+- **The engine reads the source files**, not the raw vault (section 10 planned reading hub input
+  from the raw vault); the counts compared at each build tie the two together.
+- **Personal attributes** (`personal = [...]` on a satellite or link) are never dimensions.
+
 ## 12. Open questions for the maintainer
 
 Decided: dbt Core on `dbt-duckdb`; datavault4dbt for the vault, with a DuckDB shim; MetricFlow for the

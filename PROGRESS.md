@@ -87,6 +87,43 @@ From docs/design/modelling.md, phase 4. Details in docs/modelling.md, section 6.
 
 Next: rollups across links (#33), bridge tables, and phase 5.
 
+### The fourth review of phase 4, and its fixes
+
+5 must-fix, 9 should-fix, 8 minor findings, each with a probe; each fix has a test
+(`tests/test_semantic_layer.py`, `test_model_shapes.py`, `test_model_regressions.py`,
+`test_store_busy.py`).
+
+- **M1, M2, M3, S5, S8: the project is held to exactly what the generator writes.** The check
+  renders the semantic models and metrics again from the accepted model and compares every node
+  and every field MetricFlow reads (the relation, `expr`, types, aggregation, filters, time
+  dimension and grain, non-additive dimension, `fill_nulls_with`, meta) with the parsed one, as
+  RDF (`dbt:ExpectedNode`, `dbt:FoundNode`, `dbtsh:GeneratedSemanticShape`): a missing, added
+  or changed node is named. With an export, any disabled node of the project is named; without
+  one, the check fails unless `--vault-only`.
+- **S2:** `concilium-generated.json` records each generated file's hash (LF line ends), so a hand
+  edit to any generated file, the SQL included, is named.
+- **M4:** a metric on a hub's satellite is refused by the model shapes (and so by generate);
+  measures are keyed by their attribute's IRI.
+- **M5 (option B):** `ldts` stays the business date (`observed_at`); datavault4dbt's high-water
+  mark is off on every hub, link and `_v0` satellite, so a back-dated loan is loaded;
+  `<link>_entities` holds one row per record id (its current version), where the `unique` check
+  now is; `concilium build` compares the engine's counts per source and per link with the
+  warehouse's. The convention (`ldts` the load time, with a business-time layer) is issue #34.
+- **S1:** the build is all or nothing: it builds into a copy of the warehouse and swaps it, the
+  export and `target/` in only when everything passed.
+- **S3:** a model with no metric builds (no MetricFlow check, said). **S4:** names MetricFlow
+  refuses are refused by the model shapes, and `model suggest` drafts names it takes. **S6:**
+  `personal = [...]` on a satellite or link keeps an attribute out of the semantic layer;
+  `model suggest` drafts contact and identity columns so, with the reason; a hub with no
+  satellite shows no key as a dimension; the project has a `.gitignore` for the data. **S7:**
+  the control snapshot builds on DuckDB 1.1, and CI runs dbt at that floor. The semantic views
+  test one row per stable id and per record id.
+- Minor: m1 (`--load-date` checked first; dbt's exit 2 is exit 2; a timeout says so), m2 (the
+  build's load errors leave the record id out), m3 (`build --busy-timeout`), m4 (MetricFlow's
+  exit code), m5 and m6 (deviations recorded in design section 11; MQ07's times are processing
+  times), m8 (a count over no rows is 0). Not done: m7, reference IRIs are positional (from
+  phase 1; changing them changes MQ02 and MQ08's answers, a change of its own).
+
 ## 2026-12-30: modelling phase 3, the generated dbt project (#5)
 
 From docs/design/modelling.md, phase 3. Details in docs/modelling.md, section 6.
