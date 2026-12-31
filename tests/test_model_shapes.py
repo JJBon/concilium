@@ -154,3 +154,21 @@ def test_accepted_elements_and_open_questions():
             e.pop("draft", None)
     r = check_model(parse_model(d, base_dir=LIBRARY))
     assert r.conforms and r.open == [] and r.not_accepted == []
+
+
+def test_a_versions_column_other_than_observed_at_is_refused():
+    """The loader refuses it in plain words; the shapes refuse a graph that says so too."""
+    from rdflib import RDF, URIRef
+
+    from concilium.model import check_graph, model_graph
+    from concilium.ontology import MDL
+
+    m = parse_model(copy.deepcopy(DRAFT), base_dir=LIBRARY)
+    g = model_graph(m)
+    assert check_graph(g) == []
+    events = URIRef(m.base + "source/events")
+    signed = URIRef(m.base + "source/events/column/signed_up_on")
+    g.add((signed, RDF.type, MDL.Column))
+    g.add((events, MDL.versionedBy, signed))
+    got = check_graph(g)
+    assert any("has a versions column that is not its observed_at column" in v for v in got), got

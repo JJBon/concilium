@@ -80,6 +80,10 @@ class Source(Element):
     file: str
     record_id: tuple[str, ...]
     observed_at: str | None = None
+    # the column that orders a record's versions, for a source whose record id repeats (one
+    # row per version): the entity definition then keeps versions ([intake] versions = true),
+    # which the engine orders by observed_at, so it is that column
+    versions: str | None = None
     # plain name: the file's own column name, for a column whose name is not plain
     columns: dict[str, str] = field(default_factory=dict)
 
@@ -425,17 +429,30 @@ def _where(section: str, d: dict, i: int) -> str:
 
 def _source(d: dict, i: int) -> Source:
     w = _where("sources", d, i)
-    _keys(d, w, {"name", "file", "record_id"}, {"observed_at", "columns"} | _COMMON)
+    _keys(d, w, {"name", "file", "record_id"}, {"observed_at", "versions", "columns"} | _COMMON)
     cols = d.get("columns", {})
     if not isinstance(cols, dict):
         raise ConfigError(f'{w} columns: a table, plain_name = "the file\'s column name"')
     columns = {_name(k, f"{w} columns"): _str(v, f"{w} columns.{k}") for k, v in cols.items()}
     if len(set(columns.values())) != len(columns):
         raise ConfigError(f"{w} columns: two plain names for one column of the file")
+    record_id = _names(d["record_id"], f"{w} record_id")
+    observed_at = _name(d["observed_at"], f"{w} observed_at") if "observed_at" in d else None
+    versions = _name(d["versions"], f"{w} versions") if "versions" in d else None
+    if versions is not None:
+        if versions != observed_at:
+            raise ConfigError(
+                f"{w} versions: {versions!r} is not the source's observed_at "
+                f"({observed_at!r}); a record's versions are ordered by its observed_at, so "
+                "versions names that column"
+            )
+        if versions in record_id:
+            raise ConfigError(f"{w} versions: {versions!r} is part of the record id")
     return Source(
         file=_str(d["file"], f"{w} file"),
-        record_id=_names(d["record_id"], f"{w} record_id"),
-        observed_at=_name(d["observed_at"], f"{w} observed_at") if "observed_at" in d else None,
+        record_id=record_id,
+        observed_at=observed_at,
+        versions=versions,
         columns=columns,
         **_common(d, w),
     )
@@ -740,6 +757,8 @@ def model_graph(model: Model) -> Graph:
             g.add((n, MDL.recordId, column(s.name, c)))
         if s.observed_at:
             g.add((n, MDL.observedAt, column(s.name, s.observed_at)))
+        if s.versions:
+            g.add((n, MDL.versionedBy, column(s.name, s.versions)))
 
     for h in model.hubs:
         n = iri.hub(h.name)

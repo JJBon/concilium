@@ -663,6 +663,8 @@ class _Suggester:
         s["record_id"] = key[0] if len(key) == 1 else key
         if obs:
             s["observed_at"] = obs
+        if f["version_time"]:  # one row per version of a record: keep them as versions
+            s["versions"] = f["version_time"]
         if renamed:
             s["columns"] = dict(renamed)
         s["why"] = why

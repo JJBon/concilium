@@ -203,6 +203,14 @@ mdl:observedAt
     rdfs:comment "The source's column with the time its system last changed a record."@en ;
     mdm:answers "MQ07" .
 
+mdl:versionedBy
+    a owl:ObjectProperty ;
+    rdfs:domain mdm:Source ;
+    rdfs:range mdl:Column ;
+    rdfs:label "versioned by"@en ;
+    rdfs:comment "For a source whose record id repeats, one row per version of a record: the column that orders the versions, the source's observed at column. Its records are kept as versions (the entity definition's [intake] versions)."@en ;
+    mdm:answers "MQ07" .
+
 mdl:inSource
     a owl:ObjectProperty ;
     rdfs:domain mdl:Column ;

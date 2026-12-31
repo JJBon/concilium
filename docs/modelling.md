@@ -125,7 +125,7 @@ concilium model check model.toml [--data DIR] [--rdf model.ttl]
 | Section | Keys |
 |---|---|
 | `[model]` | `name`; `questions` (the questions file, relative to the model file; at most 64 kB); `base` (the absolute IRI the RDF form uses; default `urn:concilium:model:<name>/`) |
-| `[[sources]]` | `name`, `file`, `record_id` (a column or a list), `observed_at`, `columns` (`plain_name = "the file's column name"`, for columns whose name is not plain) |
+| `[[sources]]` | `name`, `file`, `record_id` (a column or a list), `observed_at`, `versions` (for a source with one row per version of a record: the column that orders them, which is `observed_at`; `model suggest` sets it when the record id repeats), `columns` (`plain_name = "the file's column name"`, for columns whose name is not plain) |
 | `[[hubs]]` | `name`, `business_key` (columns), `sources` (those whose rows carry the key), `key_columns` (per source, when named otherwise: one column per part of the key, in its order), `when_key_missing`, `entity` |
 | `[[links]]` | `name`, `hubs`, `kind` (`relationship` or `transaction`), `from = { source, columns }` (one column per hub, in order), `refers_to` (per column, the `source.column` record ids it holds), `payload` (`column = "datatype"`) |
 | `[[satellites]]` | `name`, `parent` (a hub or link), `source`, `attributes` (`column = "datatype"`) |
