@@ -1,0 +1,27 @@
+# Generated from model.toml by `concilium model entities`: do not edit it here; edit the model
+# and generate it again (a test checks that the two agree). See docs/modelling.md.
+
+[entity]
+name = "item"
+
+[fields]
+record_id = "record_id"
+source = "source"
+observed_at = "observed_at"
+
+[key]
+fields = ["item_code"]
+
+[sources]
+precedence = ["loans"]
+
+[[match_rules]]
+name = "item_code"
+kind = "normalised"
+fields = ["item_code"]
+
+[attributes.item_code]
+survivorship = ["most_recent"]
+
+[[views]]
+name = "current"
