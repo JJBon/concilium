@@ -13,6 +13,46 @@ A short log of what is done and what is next. Newest first.
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
 
+## 2026-12-30: modelling, phase 1 (suggest a Data Vault model for several files)
+
+Phase 1 of [docs/design/modelling.md](docs/design/modelling.md); user guide in
+[docs/modelling.md](docs/modelling.md).
+
+- **Worked example**: a made-up library in `examples/library/` (members, events, loans; written
+  by a seeded `generate.py`), its questions (Q1-Q4) and an answer key for MQ01-MQ05 with the
+  planted hazards: two members named alike, an email in capitals, phone changes as new versions,
+  attendees without email, a household phone, loans by attendee id for people only in the events
+  system, and a possible duplicate that borrowed under its attendee id.
+- **Cross-file profiling**: `concilium profile FILE FILE...` adds shapes and datatypes, unique
+  row ids (pairs too, and versions with the columns that changed), inclusion dependencies in the
+  engine's normal form, and name pairs found in two files. Counts only.
+- **`concilium model suggest`** (CLI, `concilium.model_suggest.suggest_model`, MCP
+  `model_suggest`): a draft `model.toml` with a `why` from measured evidence on every element,
+  an `ask` where the evidence is weak, and draft metrics only for questions asking for a count,
+  sum or average. On the library it drafts the design's model: hubs `member` (by email, with a
+  name + phone rule for a missing key) and `item`, the transaction link `loan` (asking about the
+  16 loans by attendee id), two satellites, a point-in-time table for `member`, and
+  `loans_per_month`, `average_loan_days` and `late_fees` for Q2-Q4.
+- **The model file and its RDF form**: `concilium.model` loads and checks the form
+  (`ConfigError`), maps it one to one onto the new `mdl:` module (`ontology/model.ttl`, every term
+  traced to MQ01-MQ11), and `concilium model check` validates it with `ontology/model-shapes.ttl`,
+  in plain words.
+- **MQ01-MQ05** as SPARQL (`ontology/queries/mq0*.rq`), tested against the answer key.
+- **The `mdm-model` skill** goes through a multi-file draft one element at a time; the person
+  sets `accepted_by`, never the agent.
+- **Fixes from the third review** (each probe a regression test in
+  `tests/test_model_regressions.py`): cross-file profiling compares only candidate pairs of
+  columns, at most 2000, and says what it left out (3 files of 40 columns: 80 s before, about
+  2.7 s now); inclusions are measured on every distinct value, not the sample, and a weak
+  reference keeps an `ask`; columns named like `Member No` are kept under a plain name
+  (`[[sources]] columns`); small whole-number ids are compared; datatypes are only `text`,
+  `integer`, `decimal(p,s)`, `date`, `timestamp`, `boolean`, suggested only when every value casts
+  strictly (`concilium.datatypes`: ISO 8601, offsets to UTC), and refused otherwise by the loader
+  and the shapes; `model check` reads the source files' headers (`--data DIR`); MQ01 pairs each
+  part of a composite key with its own columns; `[model] base` must be an absolute IRI; `--rdf`
+  is written whole or not at all; a file named twice is refused; the questions file is read once,
+  bounded, as opened.
+
 ## 2026-12-30: fixes from the second review, before 0.1.0a1
 
 An independent review of the release candidate found these with probes (synthetic data); each

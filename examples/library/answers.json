@@ -1,0 +1,64 @@
+{
+  "about": "Answer key for the made-up library example (members.csv, events.csv, loans.csv, questions.md; written by generate.py). Every name, email, phone and id is invented. It gives the model `concilium model suggest` must draft, as the answers of the modelling competency questions MQ01-MQ05 (ontology/queries/mq01.rq ... mq05.rq) on its RDF form, and the evidence each element must cite. Evidence is checked by the facts it must contain, not word for word.",
+  "files": {
+    "members.csv": "The membership system: 60 rows, 57 members. member_no + updated_at is the row id: three members changed phone in 2026, each a second row.",
+    "events.csv": "The events system: 40 attendees, its own attendee_id; email missing on 5 rows.",
+    "loans.csv": "Loans: 300 rows, loan_id unique; member_ref is a member number on 284 loans and an events attendee id on 16; item_code repeats (108 items)."
+  },
+  "hazards": [
+    {"what": "Two members named alike (M0012 and M0041, Rosa Lind) with different emails and phones.", "expect": "Not merged: the key is email, and name alone is not a key (MQ01 evidence: a name value held by several records of members); the missing-key rule name + phone does not join them (their phones differ)."},
+    {"what": "An email typed in capitals in the events system (EV-009).", "expect": "Found only in the engine's normal form: the hub's evidence says 1 value is found only normalised, so the key is compared normalised."},
+    {"what": "Three members changed phone (M0007, M0023, M0035): second rows in members.csv; M0007 came to an event (EV-004) before the change, so events has the old phone.", "expect": "Rows are versions (row id member_no + updated_at); the satellite member_members says phone changed on 3 records, name and joined_on never; a point-in-time table for member, which shows the old phone before 2026-06-10 (phase 4)."},
+    {"what": "Five attendees with no email; four of them are members with the same name and phone.", "expect": "A missing-key rule on name + phone for the hub member."},
+    {"what": "Two attendees, not members, share a household phone (EV-029, EV-030).", "expect": "Phone is not taken as a key."},
+    {"what": "16 loans point to attendee ids (EV-025 to EV-028) of people found only in the events system.", "expect": "The link loan's member reference is found for 95% of loans in members.member_no and 100% with events.attendee_id: refers_to names both, and an ask puts the 16 loans to the person instead of choosing."},
+    {"what": "EV-025 has the name and phone of member M0057 but another email, and borrowed 4 loans under the attendee id.", "expect": "A possible duplicate for a person (phase 2); a merge decided by a person moves those loans in late_fees (MQ08, phase 4)."}
+  ],
+  "MQ01": [
+    {"hub": "item", "key": "item_code", "sources": ["loans.item_code"], "evidence": ["loans.item_code is a code", "108 values", "found in no other file"]},
+    {"hub": "member", "key": "email", "sources": ["events.email", "members.email"], "evidence": ["members.email is an email", "filled on 100% of 60 rows", "filled on 88% of 40 rows", "20 values found in both", "1 of them only in the engine's normal form", "name is a name (1 value held by several records of members)", "5 events rows without email", "name + phone", "25 combinations"], "when_key_missing": ["name", "phone"]}
+  ],
+  "MQ02": [
+    {"link": "loan", "kind": "transaction", "hub": "member", "file": "loans.csv", "column": "member_ref", "refers_to": ["events.attendee_id", "members.member_no"]},
+    {"link": "loan", "kind": "transaction", "hub": "item", "file": "loans.csv", "column": "item_code", "refers_to": []}
+  ],
+  "MQ02_evidence": {"loan": ["loan_id is unique on every row (300 of 300)", "284 of 300 rows of loans (95%) found in members.member_no", "16 of 300 rows of loans (5%) found in events.attendee_id", "100% in any of them"]},
+  "MQ02_ask": {"loan": ["16 rows of loans", "events.attendee_id"]},
+  "MQ03": {
+    "phone": [
+      {"satellite": "member_events", "parent": "member", "source": "events", "datatype": "text"},
+      {"satellite": "member_members", "parent": "member", "source": "members", "datatype": "text"}
+    ],
+    "joined_on": [
+      {"satellite": "member_members", "parent": "member", "source": "members", "datatype": "date"}
+    ],
+    "late_fee": []
+  },
+  "MQ03_evidence": {"member_members": ["changed phone on 3", "never name, joined_on"]},
+  "MQ04": [
+    {"metric": "loans_per_month", "aggregation": "count", "measure": "loan_id", "of": "loan", "question": "Q2", "draft": true, "time": "loaned_on", "grain": "month"},
+    {"metric": "average_loan_days", "aggregation": "average", "measure": "days", "of": "loan", "question": "Q3", "draft": true, "time": "loaned_on"},
+    {"metric": "late_fees", "aggregation": "sum", "measure": "late_fee", "of": "loan", "question": "Q4", "draft": true, "time": "loaned_on", "by": ["member"]}
+  ],
+  "MQ04_unanswered": {"Q1": "asks for no count, sum, average or rate: answered by the hub member and its satellites"},
+  "MQ05": {
+    "elements": {
+      "source": ["events", "loans", "members"],
+      "hub": ["item", "member"],
+      "link": ["loan"],
+      "satellite": ["member_events", "member_members"],
+      "point-in-time": ["pit_member"],
+      "metric": ["average_loan_days", "late_fees", "loans_per_month"],
+      "check": 10
+    },
+    "answers": {"member": ["Q1", "Q4"], "loan": ["Q2", "Q3"], "loans_per_month": ["Q2"], "average_loan_days": ["Q3"], "late_fees": ["Q4"]},
+    "evidence": {
+      "members": ["member_no + updated_at is unique on every row", "3 with more than one version"],
+      "pit_member": ["2 satellites", "3 of its members records have more than one version"],
+      "late_fees": ["Q4 asks", "how much", "late_fee matches"],
+      "average_loan_days": ["Q3 asks", "average", "days is a duration"],
+      "loans_per_month": ["Q2 asks", "how many", "a count of loan_id", "by month"]
+    },
+    "accepted_by": "nobody yet: the draft is accepted by a person, who sets accepted_by on each element"
+  }
+}

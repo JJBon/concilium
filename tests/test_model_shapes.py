@@ -1,0 +1,156 @@
+"""The model shapes accept the library draft and refuse each kind of malformed model, in plain
+words."""
+
+import copy
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from concilium import cli
+from concilium.model import check_model, dump_model, parse_model
+
+LIBRARY = Path(__file__).resolve().parents[1] / "examples" / "library"
+DRAFT = tomllib.loads((LIBRARY / "model.toml").read_text())
+
+
+def violations(fn):
+    d = copy.deepcopy(DRAFT)
+    fn(d)
+    return check_model(parse_model(d, base_dir=LIBRARY)).violations
+
+
+def test_the_draft_conforms():
+    assert violations(lambda d: None) == []
+
+
+def _hub(d, name):
+    return next(h for h in d["hubs"] if h["name"] == name)
+
+
+def _remove_question_file(d):
+    d["model"].pop("questions")
+
+
+CASES = {
+    "a hub with no business key": (
+        lambda d: _hub(d, "item").__setitem__("business_key", []),
+        "hub 'item': has no business key",
+    ),
+    "a hub from a source not in the model": (
+        lambda d: _hub(d, "item").__setitem__("sources", ["catalogue"]),
+        "hub 'item': names a source that is not in the model ('catalogue')",
+    ),
+    "a link to a hub that does not exist": (
+        lambda d: d["links"][0].__setitem__("hubs", ["member", "itme"]),
+        "reference 2 of link 'loan': joins a hub that is not in the model ('itme')",
+    ),
+    "a link that joins one hub": (
+        lambda d: d["links"][0].update(
+            hubs=["member"], **{"from": {"source": "loans", "columns": ["member_ref"]}}
+        ),
+        "link 'loan': joins fewer than two hubs",
+    ),
+    "a link from a source not in the model": (
+        lambda d: d["links"][0]["from"].__setitem__("source", "loanz"),
+        "link 'loan': names a source that is not in the model ('loanz')",
+    ),
+    "a satellite whose parent does not exist": (
+        lambda d: d["satellites"][0].__setitem__("parent", "memer"),
+        "satellite 'member_members': has a parent that is not a hub or link of the model ('memer')",
+    ),
+    "a satellite with no attributes": (
+        lambda d: d["satellites"][1].__setitem__("attributes", {}),
+        "satellite 'member_events': has no attributes",
+    ),
+    "a metric measuring an undeclared column": (
+        lambda d: d["metrics"][2]["measure"].__setitem__("column", "fee"),
+        "metric 'late_fees': measures a column that is not a declared attribute of a "
+        "transaction link or a satellite",
+    ),
+    "a metric on a link that is not a transaction link": (
+        lambda d: d["links"][0].__setitem__("kind", "relationship"),
+        "metric 'loans_per_month': measures a column that is not a declared attribute",
+    ),
+    "a metric answering a question not in the file": (
+        lambda d: d["metrics"][0].__setitem__("question", "Q9"),
+        "metric 'loans_per_month': answers a question that is not in the questions file ('Q9')",
+    ),
+    "metrics with no questions file": (
+        _remove_question_file,
+        "metric 'late_fees': answers a question that is not in the questions file ('Q4')",
+    ),
+    "a metric timed by a column that is not a date": (
+        lambda d: d["metrics"][1].__setitem__("time", "days"),
+        "metric 'average_loan_days': has a time that is not a date or timestamp attribute",
+    ),
+    "a metric grouped by an unknown hub": (
+        lambda d: d["metrics"][2].__setitem__("by", ["borrower"]),
+        "metric 'late_fees': is grouped by a hub that is not in the model ('borrower')",
+    ),
+    "an element with no evidence": (
+        lambda d: d["satellites"][1].pop("why"),
+        "satellite 'member_events': has no evidence: give a why",
+    ),
+    "a source with no evidence": (
+        lambda d: d["sources"][2].__setitem__("why", " "),
+        "source 'loans': has no evidence",
+    ),
+    "a check on an attribute that does not exist": (
+        lambda d: d["checks"][0].__setitem__("target", "member_members.nickname"),
+        "check 'member_members.nickname': tests an attribute that is not declared in the model",
+    ),
+    "a point-in-time over a hub that does not exist": (
+        lambda d: d["business_vault"][0].__setitem__("pit", ["patron"]),
+        "point-in-time 'pit_patron': is over a hub that is not in the model ('patron')",
+    ),
+    "a bridge through a link that does not exist": (
+        lambda d: d["business_vault"][0].__setitem__(
+            "bridges", [{"name": "b", "links": ["lend"], "why": "a metric crosses it"}]
+        ),
+        "bridge 'b': goes through a link that is not in the model ('lend')",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_a_malformed_model_is_refused(case):
+    change, message = CASES[case]
+    found = violations(change)
+    assert any(v.startswith(message) for v in found), found
+
+
+def test_cli_check_refuses_with_plain_words(tmp_path, capsys):
+    d = copy.deepcopy(DRAFT)
+    d["links"][0]["hubs"] = ["member", "itme"]
+    d["model"]["questions"] = str(LIBRARY / "questions.md")
+    for s in d["sources"]:
+        s["file"] = str(LIBRARY / s["file"])
+    p = tmp_path / "model.toml"
+    p.write_text(dump_model(d))
+    assert cli.main(["model", "check", str(p)]) == 1
+    out = capsys.readouterr().out
+    assert "is not well formed (1)" in out
+    assert "joins a hub that is not in the model ('itme')" in out
+    p.write_text("[model]\nname = 'x'\n[[hubs]]\nname = 'h'\n")
+    assert cli.main(["model", "check", str(p)]) == 2
+    assert "missing business_key" in capsys.readouterr().err
+
+
+def test_accepted_elements_and_open_questions():
+    d = copy.deepcopy(DRAFT)
+    for section in (
+        "sources",
+        "hubs",
+        "links",
+        "satellites",
+        "metrics",
+        "checks",
+        "business_vault",
+    ):
+        for e in d[section]:
+            e["accepted_by"] = "a steward"
+            e.pop("ask", None)
+            e.pop("draft", None)
+    r = check_model(parse_model(d, base_dir=LIBRARY))
+    assert r.conforms and r.open == [] and r.not_accepted == []

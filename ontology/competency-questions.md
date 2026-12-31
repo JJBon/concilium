@@ -33,6 +33,35 @@ no domain content.
 | CQ15 | Which possible duplicates did a probabilistic match rule raise for a person, with what probability and why? | `ex:candidate-3` (`rec-10`, `rec-9`) by `org-model`, probability 0.71, with the comparison level of name, postcode and phone | MatchCandidate, raisedBy, matchProbability, explanation, ProbabilisticMatchRule |
 | CQ16 | Which person decisions were revised, by whom, with what question, and what did the earlier and the later decision say? | `ex:decision-4` by `ex:steward-2` ("Are rec-11 and rec-12 the same organisation after all? ...") says the same entity, superseding `ex:decision-3` by `ex:steward-2`, which said not the same | StewardDecision, supersedes, decidedBy, questionShown, sameEntity |
 
+## The modelling layer (MQ)
+
+The model module ([`model.ttl`](model.ttl), prefix `mdl:`) describes a Data Vault model of several
+sources: the RDF form of a `model.toml` (see [docs/modelling.md](../docs/modelling.md) and
+[the design](../docs/design/modelling.md)). It is built the same way, questions first: every `mdl:`
+term names the MQ questions that need it with `mdm:answers`, and
+[`model-shapes.ttl`](model-shapes.ttl) holds the closed-world checks of a model. The expected
+answers on the worked example (the made-up library in
+[`examples/library/`](../examples/library/)) are in its
+[`answers.json`](../examples/library/answers.json), checked by `tests/test_model_suggest.py` on the
+model `concilium model suggest` drafts.
+
+| Id | Question | Expected answer on the library example | Terms it needs |
+|---|---|---|---|
+| MQ01 | Which hubs does the model have, and which business key identifies each? | `member` by `email` (in members and events, with a missing-key rule on name and phone), `item` by `item_code` (in loans) | Hub, businessKey, keyColumn, whenKeyMissing, Column, inSource |
+| MQ02 | Which links join which hubs, and from which columns of which files? | the transaction link `loan` joins `member` through `loans.csv` `member_ref` (which refers to `members.member_no` and `events.attendee_id`) and `item` through `item_code` | Link, TransactionLink, Reference, hasReference, position, hub, column, refersTo, source, file |
+| MQ03 | Which satellite holds attribute A, for which hub or link, from which source? | `phone`: `member_members` (from members) and `member_events` (from events), both of `member` | Satellite, parent, hasAttribute, Attribute, datatype, source |
+| MQ04 | Which metrics are defined, from which measures of which link or satellite, and which question does each answer? | `loans_per_month` (count of `loan_id`, Q2), `average_loan_days` (average of `days`, Q3), `late_fees` (sum of `late_fee`, Q4), all drafts on the link `loan` | Metric, measure, aggregation, timeDimension, timeGrain, groupBy, answers, Question, Bridge |
+| MQ05 | For each element of the model, which profile fact or question supports it, and who accepted it? | every one of the 22 elements has its evidence; nobody has accepted the draft yet | evidence, answers, acceptedBy, openQuestion, draft |
+| MQ06 | Which data tests apply to attribute A, and how many rows broke each at the last load? | (phase 3: the generated dbt tests) | Check, target, required, unique, allowedValue, datatype |
+| MQ07 | For entity E, which reconciled value held for attribute A on date D, and from which records? | (phase 4: golden satellites and the point-in-time table) | GoldenSatellite, PointInTime, observedAt, hub |
+| MQ08 | When two entities merge or one splits, which link rows and metric results follow, and through which stable id? | (phase 4) | |
+| MQ09 | For attribute A, which survivorship order was suggested, on what evidence, and how many queue items were expected and seen? | (phase 5) | |
+| MQ10 | Who may steward hub H or attribute A? | (phase 5, with the authorisation hook) | |
+| MQ11 | Which dbt model, test, semantic model and metric implement each element and constraint of the model, and does every one trace back to an element? | (phase 3) | entityDefinition |
+
+MQ01-MQ05 have queries (`queries/mq01.rq` ... `mq05.rq`); the others get theirs with the phase
+that builds what they ask about.
+
 ## Scope left out on purpose
 
 - **Business key as a class.** A key value on the record (`mdm:businessKey`) answers CQ12. A class

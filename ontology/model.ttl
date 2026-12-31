@@ -1,0 +1,453 @@
+@prefix mdl:  <https://w3id.org/concilium/model#> .
+@prefix mdm:  <https://w3id.org/concilium/core#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix owl:  <http://www.w3.org/2002/07/owl#> .
+@prefix rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+
+# The model module of Concilium: a Data Vault model of several sources (hubs, links,
+# satellites, the business vault and governed metrics), as the model file (model.toml) maps
+# onto RDF one to one (concilium.model.model_graph).
+#
+# Like the core, it is the lightest vocabulary that answers the modelling competency questions
+# (MQ01-MQ11 in competency-questions.md): every term names the questions that need it with
+# mdm:answers. It reuses the core's mdm:Source and PROV-O for who accepted an element. Domain and
+# range are stated only where they are one class; the closed-world checks are the shapes in
+# model-shapes.ttl. An element whose name refers to nothing declared has no type, which the
+# shapes refuse.
+
+<https://w3id.org/concilium/model>
+    a owl:Ontology ;
+    rdfs:label "Concilium model module"@en ;
+    dcterms:license <https://www.apache.org/licenses/LICENSE-2.0> ;
+    owl:versionInfo "0.0.1" ;
+    owl:imports <https://w3id.org/concilium/core> .
+
+#################################################################
+# Classes
+#################################################################
+
+mdl:Hub
+    a owl:Class ;
+    rdfs:label "hub"@en ;
+    rdfs:comment "A business concept identified by a business key, such as a member or an item; reconciled by Concilium."@en ;
+    mdm:answers "MQ01", "MQ02", "MQ03" .
+
+mdl:Link
+    a owl:Class ;
+    rdfs:label "link"@en ;
+    rdfs:comment "A relationship between two or more hubs, from columns of one source."@en ;
+    mdm:answers "MQ02" .
+
+mdl:TransactionLink
+    a owl:Class ;
+    rdfs:subClassOf mdl:Link ;
+    rdfs:label "transaction link"@en ;
+    rdfs:comment "A link for events that are never updated (a non-historized link), carrying their measures as attributes."@en ;
+    mdm:answers "MQ02", "MQ04" .
+
+mdl:Satellite
+    a owl:Class ;
+    rdfs:label "satellite"@en ;
+    rdfs:comment "Descriptive attributes of one hub or link, from one source, with their history."@en ;
+    mdm:answers "MQ03" .
+
+mdl:GoldenSatellite
+    a owl:Class ;
+    rdfs:subClassOf mdl:Satellite ;
+    rdfs:label "golden satellite"@en ;
+    rdfs:comment "A hub's reconciled values from one Concilium view, keyed by the stable entity id."@en ;
+    mdm:answers "MQ07" .
+
+mdl:PointInTime
+    a owl:Class ;
+    rdfs:label "point-in-time table"@en ;
+    rdfs:comment "A business vault table giving, for a hub, the version of each of its satellites as of a date."@en ;
+    mdm:answers "MQ07" .
+
+mdl:Bridge
+    a owl:Class ;
+    rdfs:label "bridge"@en ;
+    rdfs:comment "A business vault table pre-joining a path through links, for metrics that cross a many-to-many link."@en ;
+    mdm:answers "MQ04" .
+
+mdl:Metric
+    a owl:Class ;
+    rdfs:label "metric"@en ;
+    rdfs:comment "A governed metric (defined in MetricFlow) that answers a competency question of the model, from one measure."@en ;
+    mdm:answers "MQ04" .
+
+mdl:Attribute
+    a owl:Class ;
+    rdfs:label "attribute"@en ;
+    rdfs:comment "A column of a satellite or link with its datatype."@en ;
+    mdm:answers "MQ03", "MQ04" .
+
+mdl:Column
+    a owl:Class ;
+    rdfs:label "column"@en ;
+    rdfs:comment "A column of one source file or table."@en ;
+    mdm:answers "MQ01", "MQ02", "MQ03" .
+
+mdl:Reference
+    a owl:Class ;
+    rdfs:label "reference"@en ;
+    rdfs:comment "One hub a link joins: the link source's column that holds the hub's key, or a record id of one of the hub's sources."@en ;
+    mdm:answers "MQ02" .
+
+mdl:KeyPart
+    a owl:Class ;
+    rdfs:label "key part"@en ;
+    rdfs:comment "One part of a hub's business key (a composite key has several), with the column that holds it in each of the hub's sources."@en ;
+    mdm:answers "MQ01" .
+
+mdl:Question
+    a owl:Class ;
+    rdfs:label "question"@en ;
+    rdfs:comment "A question the model must answer, from the model's questions file (Q1, Q2, ...)."@en ;
+    mdm:answers "MQ04", "MQ05" .
+
+mdl:Check
+    a owl:Class ;
+    rdfs:label "data check"@en ;
+    rdfs:comment "A data test on one attribute: its datatype, whether it is required, unique, or limited to some values."@en ;
+    mdm:answers "MQ06" .
+
+#################################################################
+# Datatype properties
+#################################################################
+
+mdl:businessKey
+    a owl:DatatypeProperty ;
+    rdfs:domain mdl:Hub ;
+    rdfs:range xsd:string ;
+    rdfs:label "business key"@en ;
+    rdfs:comment "The name of a column of the hub's business key, the key the hub's sources share."@en ;
+    mdm:answers "MQ01" .
+
+#################################################################
+# Object properties
+#################################################################
+
+mdl:keyColumn
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:Hub ;
+    rdfs:range mdl:Column ;
+    rdfs:label "key column"@en ;
+    rdfs:comment "A column holding (part of) the hub's business key in one of its sources."@en ;
+    mdm:answers "MQ01" .
+
+#################################################################
+# Datatype properties
+#################################################################
+
+mdl:whenKeyMissing
+    a owl:DatatypeProperty ;
+    rdfs:domain mdl:Hub ;
+    rdfs:range xsd:string ;
+    rdfs:label "when key missing"@en ;
+    rdfs:comment "A column compared, with the others named, to match rows that have no business key."@en ;
+    mdm:answers "MQ01" .
+
+mdl:entityDefinition
+    a owl:DatatypeProperty ;
+    rdfs:domain mdl:Hub ;
+    rdfs:range xsd:string ;
+    rdfs:label "entity definition"@en ;
+    rdfs:comment "The Concilium entity type definition that reconciles the hub."@en ;
+    mdm:answers "MQ11" .
+
+#################################################################
+# Object properties
+#################################################################
+
+mdl:source
+    a owl:ObjectProperty ;
+    rdfs:range mdm:Source ;
+    rdfs:label "source"@en ;
+    rdfs:comment "The source an element is loaded from."@en ;
+    mdm:answers "MQ02", "MQ03" .
+
+#################################################################
+# Datatype properties
+#################################################################
+
+mdl:file
+    a owl:DatatypeProperty ;
+    rdfs:domain mdm:Source ;
+    rdfs:range xsd:string ;
+    rdfs:label "file"@en ;
+    rdfs:comment "The file or table a source is read from."@en ;
+    mdm:answers "MQ02" .
+
+#################################################################
+# Object properties
+#################################################################
+
+mdl:recordId
+    a owl:ObjectProperty ;
+    rdfs:domain mdm:Source ;
+    rdfs:range mdl:Column ;
+    rdfs:label "record id"@en ;
+    rdfs:comment "A column of the source that, alone or with the others named, identifies a record."@en ;
+    mdm:answers "MQ02" .
+
+mdl:observedAt
+    a owl:ObjectProperty ;
+    rdfs:domain mdm:Source ;
+    rdfs:range mdl:Column ;
+    rdfs:label "observed at"@en ;
+    rdfs:comment "The source's column with the time its system last changed a record."@en ;
+    mdm:answers "MQ07" .
+
+mdl:inSource
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:Column ;
+    rdfs:range mdm:Source ;
+    rdfs:label "in source"@en ;
+    rdfs:comment "The source a column belongs to."@en ;
+    mdm:answers "MQ02", "MQ03" .
+
+mdl:hasKeyPart
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:Hub ;
+    rdfs:range mdl:KeyPart ;
+    rdfs:label "has key part"@en ;
+    rdfs:comment "One part of the hub's business key."@en ;
+    mdm:answers "MQ01" .
+
+mdl:partColumn
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:KeyPart ;
+    rdfs:range mdl:Column ;
+    rdfs:label "part column"@en ;
+    rdfs:comment "The column that holds this part of the key in one of the hub's sources."@en ;
+    mdm:answers "MQ01" .
+
+mdl:hasReference
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:Link ;
+    rdfs:range mdl:Reference ;
+    rdfs:label "has reference"@en ;
+    rdfs:comment "One of the hubs a link joins, with its column."@en ;
+    mdm:answers "MQ02" .
+
+#################################################################
+# Datatype properties
+#################################################################
+
+mdl:position
+    a owl:DatatypeProperty ;
+    rdfs:range xsd:integer ;
+    rdfs:label "position"@en ;
+    rdfs:comment "The place of a reference among its link's hubs, or of a key part in its hub's business key (1, 2, ...)."@en ;
+    mdm:answers "MQ02" .
+
+#################################################################
+# Object properties
+#################################################################
+
+mdl:hub
+    a owl:ObjectProperty ;
+    rdfs:range mdl:Hub ;
+    rdfs:label "hub"@en ;
+    rdfs:comment "The hub a reference or a point-in-time table is about."@en ;
+    mdm:answers "MQ02", "MQ07" .
+
+mdl:column
+    a owl:ObjectProperty ;
+    rdfs:range mdl:Column ;
+    rdfs:label "column"@en ;
+    rdfs:comment "The source column of a reference or an attribute."@en ;
+    mdm:answers "MQ02", "MQ03" .
+
+mdl:refersTo
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:Reference ;
+    rdfs:range mdl:Column ;
+    rdfs:label "refers to"@en ;
+    rdfs:comment "A record-id column of one of the hub's sources whose values the reference's column holds, when it holds them instead of the business key."@en ;
+    mdm:answers "MQ02" .
+
+mdl:parent
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:Satellite ;
+    rdfs:label "parent"@en ;
+    rdfs:comment "The one hub or link a satellite describes."@en ;
+    mdm:answers "MQ03" .
+
+mdl:hasAttribute
+    a owl:ObjectProperty ;
+    rdfs:range mdl:Attribute ;
+    rdfs:label "has attribute"@en ;
+    rdfs:comment "An attribute of a satellite or a link."@en ;
+    mdm:answers "MQ03", "MQ04" .
+
+#################################################################
+# Datatype properties
+#################################################################
+
+mdl:datatype
+    a owl:DatatypeProperty ;
+    rdfs:range xsd:string ;
+    rdfs:label "datatype"@en ;
+    rdfs:comment "The datatype of an attribute or a check: text, integer, bigint, double, boolean, date, timestamp or decimal(p,s)."@en ;
+    mdm:answers "MQ03", "MQ06" .
+
+#################################################################
+# Object properties
+#################################################################
+
+mdl:measure
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:Metric ;
+    rdfs:range mdl:Attribute ;
+    rdfs:label "measure"@en ;
+    rdfs:comment "The attribute a metric aggregates: a column of a transaction link or a satellite."@en ;
+    mdm:answers "MQ04" .
+
+#################################################################
+# Datatype properties
+#################################################################
+
+mdl:aggregation
+    a owl:DatatypeProperty ;
+    rdfs:domain mdl:Metric ;
+    rdfs:range xsd:string ;
+    rdfs:label "aggregation"@en ;
+    rdfs:comment "How a metric aggregates its measure: count, count_distinct, sum, average, min, max, median or sum_boolean (MetricFlow's names)."@en ;
+    mdm:answers "MQ04" .
+
+#################################################################
+# Object properties
+#################################################################
+
+mdl:timeDimension
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:Metric ;
+    rdfs:range mdl:Attribute ;
+    rdfs:label "time dimension"@en ;
+    rdfs:comment "The date or timestamp attribute a metric is placed in time by."@en ;
+    mdm:answers "MQ04" .
+
+#################################################################
+# Datatype properties
+#################################################################
+
+mdl:timeGrain
+    a owl:DatatypeProperty ;
+    rdfs:domain mdl:Metric ;
+    rdfs:range xsd:string ;
+    rdfs:label "time grain"@en ;
+    rdfs:comment "The grain the question asks for: day, week, month, quarter or year."@en ;
+    mdm:answers "MQ04" .
+
+#################################################################
+# Object properties
+#################################################################
+
+mdl:groupBy
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:Metric ;
+    rdfs:range mdl:Hub ;
+    rdfs:label "group by"@en ;
+    rdfs:comment "A hub the question asks the metric by."@en ;
+    mdm:answers "MQ04" .
+
+mdl:throughLink
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:Bridge ;
+    rdfs:label "through link"@en ;
+    rdfs:comment "A link on the path a bridge pre-joins."@en ;
+    mdm:answers "MQ04" .
+
+mdl:answers
+    a owl:ObjectProperty ;
+    rdfs:range mdl:Question ;
+    rdfs:label "answers"@en ;
+    rdfs:comment "The question an element answers."@en ;
+    mdm:answers "MQ04", "MQ05" .
+
+#################################################################
+# Datatype properties
+#################################################################
+
+mdl:evidence
+    a owl:DatatypeProperty ;
+    rdfs:range xsd:string ;
+    rdfs:label "evidence"@en ;
+    rdfs:comment "Why the element is in the model: the measured profile fact or the question behind it, as the person saw it when accepting."@en ;
+    mdm:answers "MQ05" .
+
+#################################################################
+# Object properties
+#################################################################
+
+mdl:acceptedBy
+    a owl:ObjectProperty ;
+    rdfs:subPropertyOf prov:wasAttributedTo ;
+    rdfs:range prov:Person ;
+    rdfs:label "accepted by"@en ;
+    rdfs:comment "The person who accepted the element into the model."@en ;
+    mdm:answers "MQ05" .
+
+#################################################################
+# Datatype properties
+#################################################################
+
+mdl:openQuestion
+    a owl:DatatypeProperty ;
+    rdfs:range xsd:string ;
+    rdfs:label "open question"@en ;
+    rdfs:comment "A question for the person that the evidence could not settle; the element waits for their answer."@en ;
+    mdm:answers "MQ05" .
+
+mdl:draft
+    a owl:DatatypeProperty ;
+    rdfs:range xsd:boolean ;
+    rdfs:label "draft"@en ;
+    rdfs:comment "True for an element drafted from a question rather than measured (a metric), until the person confirms it."@en ;
+    mdm:answers "MQ05" .
+
+#################################################################
+# Object properties
+#################################################################
+
+mdl:target
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:Check ;
+    rdfs:range mdl:Attribute ;
+    rdfs:label "target"@en ;
+    rdfs:comment "The attribute a check tests."@en ;
+    mdm:answers "MQ06" .
+
+#################################################################
+# Datatype properties
+#################################################################
+
+mdl:required
+    a owl:DatatypeProperty ;
+    rdfs:domain mdl:Check ;
+    rdfs:range xsd:boolean ;
+    rdfs:label "required"@en ;
+    rdfs:comment "Whether every row must have a value."@en ;
+    mdm:answers "MQ06" .
+
+mdl:unique
+    a owl:DatatypeProperty ;
+    rdfs:domain mdl:Check ;
+    rdfs:range xsd:boolean ;
+    rdfs:label "unique"@en ;
+    rdfs:comment "Whether no two rows may share a value."@en ;
+    mdm:answers "MQ06" .
+
+mdl:allowedValue
+    a owl:DatatypeProperty ;
+    rdfs:domain mdl:Check ;
+    rdfs:range xsd:string ;
+    rdfs:label "allowed value"@en ;
+    rdfs:comment "One of the values the attribute may take."@en ;
+    mdm:answers "MQ06" .
