@@ -1,0 +1,38 @@
+# MQ07 For entity E, which reconciled value held for attribute A on date D, and from which records?
+# On the model's graph joined with its dbt project (concilium.dbt_check.joined_graph), parsed
+# with an export: for each attribute of a hub, where the answer is. The golden satellite
+# (?golden) holds the reconciled value (?column) by stable entity id (?key), the records behind
+# it (?records) and when Concilium held it (?from, ?to); the semantic model's dimension
+# (?dimension) gives the current value to metrics; the point-in-time table (?pit), each source
+# satellite's version as of a business date. The rows stay in the warehouse: for E on D,
+#   SELECT <column>, <records> FROM <golden>
+#   WHERE <key> = E AND <from> <= D AND (<to> IS NULL OR <to> > D)
+# Parameters: ?attribute, ?hub (both optional)
+PREFIX mdl: <https://w3id.org/concilium/model#>
+PREFIX dbt: <https://w3id.org/concilium/dbt#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT DISTINCT ?hub ?attribute ?golden ?key ?column ?records ?from ?to ?semanticModel
+       ?dimension ?pit
+WHERE {
+  ?h a mdl:Hub ; rdfs:label ?hub .
+  ?sat a mdl:Satellite ; mdl:parent ?h ; mdl:hasAttribute ?a . ?a rdfs:label ?attribute .
+  ?g a dbt:Model ; dbt:implements ?h ; dbt:role "golden_satellite" ; dbt:name ?golden ;
+     dbt:hasColumn ?vc, ?rc, ?kc, ?fc, ?tc .
+  ?vc dbt:role "golden_value" ; dbt:name ?column . FILTER (STR(?column) = STR(?attribute))
+  ?rc dbt:role "golden_records" ; dbt:name ?records .
+  FILTER (STR(?records) = CONCAT(STR(?attribute), "__records"))
+  ?kc dbt:role "entity_id" ; dbt:name ?key .
+  ?fc dbt:role "valid_from" ; dbt:name ?from .
+  ?tc dbt:role "valid_to" ; dbt:name ?to .
+  OPTIONAL {
+    ?sm a dbt:SemanticModel ; dbt:implements ?h ; dbt:role "hub" ; dbt:name ?semanticModel ;
+        dbt:hasDimension ?d .
+    ?d dbt:name ?dimension . FILTER (STR(?dimension) = STR(?attribute))
+  }
+  OPTIONAL {
+    ?p a mdl:PointInTime ; mdl:hub ?h . ?pm a dbt:Model ; dbt:implements ?p ; dbt:role "pit" ;
+       dbt:name ?pit .
+  }
+}
+ORDER BY ?hub ?attribute

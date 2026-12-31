@@ -77,6 +77,9 @@ MANIFEST = {
                                   "name": "x"},
     },
     "sources": {},
+    # parsed without an export: dbt lists what is built from one as disabled, and the golden
+    # satellites, reconciled and semantic layers are not checked (test_semantic_layer.py)
+    "disabled": {"source.shop.concilium.customer__golden_current": [{}]},
 }  # fmt: skip
 
 
@@ -96,6 +99,17 @@ def write(project, manifest, results=None):
 
 def check(project):
     return check_dbt(load_model(project / "model.toml"), project / "dbt").violations
+
+
+def test_parsed_with_an_export_the_golden_satellite_and_semantic_model_are_required(project):
+    m = copy.deepcopy(MANIFEST)
+    del m["disabled"]  # nothing disabled: the project was parsed with an export
+    write(project, m)
+    assert check(project) == [
+        "hub 'customer': has no golden satellite model in the dbt project (its reconciled values, "
+        "by stable entity id)",
+        "hub 'customer': has no semantic model in the dbt project",
+    ]
 
 
 def test_a_project_that_matches(project):

@@ -113,7 +113,7 @@ def test_mq03_evidence(suggestion):
 
 
 def test_mq04_metrics(graph, suggestion):
-    got = [(m, agg, meas, of, q, d) for m, agg, meas, of, q, _, d in rows(graph, "MQ04")]
+    got = [(m, agg, meas, of, q, d) for m, agg, meas, of, q, _, d, *_ in rows(graph, "MQ04")]
     want = [
         (a["metric"], a["aggregation"], a["measure"], a["of"], a["question"], "true")
         for a in ANSWERS["MQ04"]

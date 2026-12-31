@@ -1,0 +1,37 @@
+# MQ08 When two entities merge or one splits, which link rows and metric results follow, and through which stable id?
+# On the model's graph joined with its dbt project (concilium.dbt_check.joined_graph), parsed
+# with an export. For each hub: its stable ids (?ids: every id Concilium gave, with ?current,
+# the id that holds its records now: itself, or the id that absorbed it in a merge); each link
+# that points to it, with the reconciled model (?linkRows) and the column (?entityColumn) whose
+# stable id each row follows, so that a merge or a split moves the row with nothing recomputed;
+# and each metric whose results follow, through the entity (?entity) of the link's semantic
+# model (?semanticModel) that joins the hub's on the stable id. The rows stay in the warehouse.
+# Parameters: ?hub (optional)
+PREFIX mdl: <https://w3id.org/concilium/model#>
+PREFIX dbt: <https://w3id.org/concilium/dbt#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT DISTINCT ?hub ?ids ?current ?link ?linkRows ?entityColumn ?metric ?semanticModel ?entity
+WHERE {
+  ?h a mdl:Hub ; rdfs:label ?hub .
+  OPTIONAL {
+    ?im a dbt:Model ; dbt:implements ?h ; dbt:role "entity_ids" ; dbt:name ?ids ;
+        dbt:hasColumn ?cc .
+    ?cc dbt:role "current_id" ; dbt:name ?current .
+  }
+  OPTIONAL {
+    ?l mdl:hasReference ?r ; rdfs:label ?link . ?r mdl:hub ?h .
+    OPTIONAL {
+      ?rm a dbt:Model ; dbt:implements ?l ; dbt:role "reconciled_link" ; dbt:name ?linkRows ;
+          dbt:hasColumn ?ec .
+      ?ec dbt:implements ?r ; dbt:role "entity_id" ; dbt:name ?entityColumn .
+    }
+    OPTIONAL {
+      ?sm a dbt:SemanticModel ; dbt:implements ?l ; dbt:name ?semanticModel ;
+          dbt:hasEntity ?fe ; dbt:hasMeasure ?ms .
+      ?fe dbt:implements ?r ; dbt:entityType "foreign" ; dbt:name ?entity .
+      ?mm a dbt:Metric ; dbt:usesMeasure ?ms ; dbt:name ?metric .
+    }
+  }
+}
+ORDER BY ?hub ?link ?metric

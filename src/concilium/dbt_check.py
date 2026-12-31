@@ -117,6 +117,101 @@ def manifest_graph(manifest: dict, run_results: dict | None = None) -> Graph:
     return g
 
 
+def _uid_by_relation(manifest: dict) -> dict[str, str]:
+    """The project's models by the relation (alias) dbt builds them as."""
+    project = manifest.get("metadata", {}).get("project_name")
+    out = {}
+    for uid, n in manifest.get("nodes", {}).items():
+        if n.get("package_name") == project and n.get("resource_type") == "model":
+            out[str(n.get("alias") or n["name"])] = uid
+    return out
+
+
+def semantic_graph(semantic: dict, manifest: dict | None = None) -> Graph:
+    """MetricFlow's semantic models (their entities, dimensions and measures) and metrics, from
+    ``target/semantic_manifest.json``, as RDF (``ontology/dbt.ttl``): each joined to the element
+    it implements through its ``meta.concilium``, each semantic model to the dbt model it is on
+    (``dbt:overModel``, by the relation it reads), each metric to its measure."""
+    g = Graph()
+    g.bind("dbt", DBT)
+    manifest = manifest or {}
+    models = _uid_by_relation(manifest)
+    files = {
+        n.get("name"): str(n.get("original_file_path", "")).replace("\\", "/")
+        for n in [*manifest.get("semantic_models", {}).values(), *manifest.get("metrics", {}).values()]
+    }  # fmt: skip
+
+    def node(subject: URIRef, kind: URIRef, d: dict, file: str | None = None) -> None:
+        g.add((subject, RDF.type, kind))
+        g.add((subject, DBT.name, Literal(d["name"])))
+        if file:
+            g.add((subject, DBT.file, Literal(file)))
+        meta = (d.get("config") or {}).get("meta") or {}
+        if meta.get("concilium"):
+            g.add((subject, DBT.implements, URIRef(str(meta["concilium"]))))
+        if meta.get("concilium_role"):
+            g.add((subject, DBT.role, Literal(str(meta["concilium_role"]))))
+
+    measures: dict[str, URIRef] = {}
+    for sm in semantic.get("semantic_models", []):
+        s = _iri("semantic_model", sm["name"])
+        node(s, DBT.SemanticModel, sm, files.get(sm["name"]))
+        rel = (sm.get("node_relation") or {}).get("alias")
+        if rel in models:
+            g.add((s, DBT.overModel, _iri(models[rel])))
+        dims: dict[str, URIRef] = {}
+        for e in sm.get("entities") or []:
+            x = _iri("semantic_model", sm["name"], "entity", e["name"])
+            node(x, DBT.Entity, e)
+            g.add((x, DBT.entityType, Literal(str(e.get("type")))))
+            g.add((x, DBT.expr, Literal(str(e.get("expr") or e["name"]))))
+            g.add((s, DBT.hasEntity, x))
+        for d in sm.get("dimensions") or []:
+            x = _iri("semantic_model", sm["name"], "dimension", d["name"])
+            node(x, DBT.Dimension, d)
+            g.add((x, DBT.dimensionType, Literal(str(d.get("type")))))
+            g.add((x, DBT.expr, Literal(str(d.get("expr") or d["name"]))))
+            grain = (d.get("type_params") or {}).get("time_granularity")
+            if grain:
+                g.add((x, DBT.granularity, Literal(str(grain))))
+            g.add((s, DBT.hasDimension, x))
+            dims[d["name"]] = x
+        default_time = (sm.get("defaults") or {}).get("agg_time_dimension")
+        for ms in sm.get("measures") or []:
+            x = _iri("semantic_model", sm["name"], "measure", ms["name"])
+            node(x, DBT.Measure, ms)
+            g.add((x, DBT.aggregation, Literal(str(ms.get("agg")))))
+            g.add((x, DBT.expr, Literal(str(ms.get("expr") or ms["name"]))))
+            t = ms.get("agg_time_dimension") or default_time
+            if t in dims:
+                g.add((x, DBT.aggTimeDimension, dims[t]))
+            g.add((s, DBT.hasMeasure, x))
+            measures[ms["name"]] = x
+    for mt in semantic.get("metrics", []):
+        x = _iri("metric", mt["name"])
+        node(x, DBT.Metric, mt, files.get(mt["name"]))
+        g.add((x, DBT.metricType, Literal(str(mt.get("type")))))
+        if mt.get("time_granularity"):
+            g.add((x, DBT.timeGranularity, Literal(str(mt["time_granularity"]))))
+        for used in (mt.get("type_params") or {}).get("input_measures") or []:
+            if used.get("name") in measures:
+                g.add((x, DBT.usesMeasure, measures[used["name"]]))
+    return g
+
+
+def export_layers_on(manifest: dict) -> bool:
+    """Whether the project was parsed with an export (``--vars '{concilium_export: FILE}'``):
+    then its golden satellites, reconciled and semantic layers are on and are checked. They are
+    off only when dbt lists them as disabled."""
+    project = manifest.get("metadata", {}).get("project_name")
+    for uid in manifest.get("disabled", {}):
+        if uid.startswith((f"semantic_model.{project}.", f"metric.{project}.")) or (
+            uid.startswith(f"source.{project}.concilium.")
+        ):
+            return False
+    return True
+
+
 @dataclass
 class DbtCheck:
     """``violations``: where the dbt project and the model disagree, in plain words."""
@@ -140,7 +235,37 @@ def _expected_types(g: Graph) -> None:
                 pass
 
 
+def _expected_semantics(g: Graph, model: Model) -> None:
+    """What the semantic layer must hold, from the model (for the shapes): the dimension type
+    each attribute needs, and which links have reconciled rows (a semantic model)."""
+    from .model_dbt import _reconciled_link
+
+    for a, dt in list(g.subject_objects(MDL.datatype)):
+        if (a, RDF.type, MDL.Attribute) in g:
+            kind = "time" if str(dt) in ("date", "timestamp") else "categorical"
+            g.add((a, DBT.expectedDimension, Literal(kind)))
+    for lk in model.links:
+        if _reconciled_link(model, lk):
+            g.add((URIRef(model.base + "link/" + quote(lk.name, safe="")), DBT.reconciled,
+                   Literal(True)))  # fmt: skip
+
+
+_SEMANTIC_KINDS = {
+    DBT.SemanticModel: "semantic model",
+    DBT.Metric: "MetricFlow metric",
+}
+_PARTS = {DBT.Entity: ("entity", DBT.hasEntity), DBT.Dimension: ("dimension", DBT.hasDimension),
+          DBT.Measure: ("measure", DBT.hasMeasure)}  # fmt: skip
+
+
 def _describe_dbt(g: Graph, node) -> str:
+    for kind, what in _SEMANTIC_KINDS.items():
+        if (node, RDF.type, kind) in g:
+            return f"{what} {str(g.value(node, DBT.name))!r} ({g.value(node, DBT.file)})"
+    for kind, (what, prop) in _PARTS.items():
+        if (node, RDF.type, kind) in g:
+            sm = g.value(predicate=prop, object=node)
+            return f"{what} {str(g.value(node, DBT.name))!r} of {_describe_dbt(g, sm)}"
     if (node, RDF.type, DBT.Model) in g or (node, RDF.type, DBT.Test) in g:
         kind = "dbt model" if (node, RDF.type, DBT.Model) in g else "dbt test"
         return f"{kind} {str(g.value(node, DBT.name))!r} ({g.value(node, DBT.file)})"
@@ -154,13 +279,18 @@ def _describe_dbt(g: Graph, node) -> str:
     return _describe(g, node)
 
 
-def join(model: Model, dbt_g: Graph) -> Graph:
-    """The model's graph (of the elements a generation takes) joined with the project's."""
+def join(model: Model, dbt_g: Graph, *, export_layers: bool = True) -> Graph:
+    """The model's graph (of the elements a generation takes) joined with the project's (its
+    manifest's and its semantic manifest's). With ``export_layers`` the layers built from an
+    export (golden satellites, reconciled, semantic) are expected."""
     g = model_graph(model)
     for t in dbt_g:
         g.add(t)
     g.add((URIRef(model.base), RDF.type, DBT.ModelAsWhole))  # the project's own helpers
+    if export_layers:
+        g.add((URIRef(model.base), RDF.type, DBT.ExportLayers))
     _expected_types(g)
+    _expected_semantics(g, model)
     return g
 
 
@@ -183,6 +313,25 @@ def check_graphs(g: Graph) -> list[str]:
             msg = str(report.value(r, SH.resultMessage) or "does not conform")
             found.add(f"{_describe_dbt(g, focus)}: {msg}")
     return sorted(found)
+
+
+def read_semantic(directory: str | Path) -> dict:
+    """MetricFlow's semantic manifest (``target/semantic_manifest.json``, written by dbt parse);
+    none: no semantic model and no metric."""
+    try:
+        text = (Path(directory) / "target" / "semantic_manifest.json").read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    return json.loads(text)
+
+
+def project_graph(directory: str | Path) -> tuple[Graph, dict]:
+    """The project as RDF: its manifest (and last run) and its semantic manifest."""
+    manifest, results = read_project(directory)
+    g = manifest_graph(manifest, results)
+    for t in semantic_graph(read_semantic(directory), manifest):
+        g.add(t)
+    return g, manifest
 
 
 def read_project(directory: str | Path) -> tuple[dict, dict | None]:
@@ -222,15 +371,23 @@ def check_dbt(model: Model, directory: str | Path, *, allow_drafts: bool | None 
         part = plan(model, allow_drafts=allow_drafts).model
     except GenerateRefused as e:
         return DbtCheck([f"the model cannot be generated: {r}" for r in e.reasons], notes=notes)
-    manifest, results = read_project(directory)
-    dg = manifest_graph(manifest, results)
-    violations = check_graphs(join(part, dg))
+    dg, manifest = project_graph(directory)
+    on = export_layers_on(manifest)
+    violations = check_graphs(join(part, dg, export_layers=on))
     counts = {
         "models": len(set(dg.subjects(RDF.type, DBT.Model))),
         "tests": len(set(dg.subjects(RDF.type, DBT.Test))),
         "columns": len(set(dg.subjects(RDF.type, DBT.Column))),
+        "semantic_models": len(set(dg.subjects(RDF.type, DBT.SemanticModel))),
+        "metrics": len(set(dg.subjects(RDF.type, DBT.Metric))),
     }
-    if results is None:
+    if not on:
+        notes.append(
+            "parsed without an export: the golden satellites, the reconciled and the semantic "
+            "layers are off and were not checked (parse with --vars '{concilium_export: FILE}', "
+            "as concilium build and model check --parse do)"
+        )
+    if not (Path(directory) / "target" / "run_results.json").is_file():
         notes.append("no target/run_results.json: no test has run yet")
     return DbtCheck(violations, counts, notes)
 
@@ -239,8 +396,10 @@ def joined_graph(model: Model, directory: str | Path, *, allow_drafts: bool = Fa
     """The model's graph joined with the project's (for MQ06 and MQ11)."""
     from .model_dbt import plan
 
-    manifest, results = read_project(directory)
-    return join(plan(model, allow_drafts=allow_drafts).model, manifest_graph(manifest, results))
+    dg, manifest = project_graph(directory)
+    return join(
+        plan(model, allow_drafts=allow_drafts).model, dg, export_layers=export_layers_on(manifest)
+    )
 
 
 def data_tests(g: Graph) -> list[dict[str, Any]]:
@@ -277,7 +436,13 @@ def format_dbt_check(model: Model, directory: str | Path, result: DbtCheck) -> s
         lines.append(
             f"The dbt project in {directory} matches the model {model.name!r} "
             f"({c.get('models', 0)} models, {c.get('columns', 0)} columns, "
-            f"{c.get('tests', 0)} tests checked)."
+            f"{c.get('tests', 0)} tests"
+            + (
+                f", {c['semantic_models']} semantic models, {c.get('metrics', 0)} metrics"
+                if c.get("semantic_models")
+                else ""
+            )
+            + " checked)."
         )
     lines += [f"Note: {n}" for n in result.notes]
     return "\n".join(lines)
@@ -290,6 +455,7 @@ __all__ = [
     "format_dbt_check",
     "joined_graph",
     "manifest_graph",
+    "semantic_graph",
     "data_tests",
     "join",
 ]

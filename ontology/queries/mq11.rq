@@ -2,7 +2,8 @@
 # On the model's graph joined with its dbt project's (concilium.dbt_check.joined_graph): each
 # element of the model with the dbt nodes that implement it (none: ?node unbound), and each
 # dbt node that traces back to nothing in the model (?element unbound; the dbt shapes refuse
-# those as drift). Semantic models and metrics come in phase 4.
+# those as drift). With an export, the semantic models, their entities, dimensions and measures,
+# and the MetricFlow metrics too.
 PREFIX mdl: <https://w3id.org/concilium/model#>
 PREFIX mdm: <https://w3id.org/concilium/core#>
 PREFIX dbt: <https://w3id.org/concilium/dbt#>
@@ -13,11 +14,15 @@ SELECT DISTINCT ?kind ?element ?node ?nodeKind ?role WHERE {
     ?e a ?class ; rdfs:label ?element .
     VALUES (?class ?kind) { (mdl:Hub "hub") (mdl:Link "link") (mdl:TransactionLink "link")
                             (mdl:Satellite "satellite") (mdl:PointInTime "point-in-time")
-                            (mdl:Check "check") (mdl:Attribute "attribute") (mdm:Source "source") }
+                            (mdl:Check "check") (mdl:Attribute "attribute") (mdm:Source "source")
+                            (mdl:Metric "metric") }
     OPTIONAL {
       ?n dbt:implements ?e ; a ?nc ; dbt:name ?node .
       VALUES (?nc ?nodeKind) { (dbt:Model "model") (dbt:Test "test") (dbt:Source "source")
-                               (dbt:Seed "seed") (dbt:Column "column") }
+                               (dbt:Seed "seed") (dbt:Column "column")
+                               (dbt:SemanticModel "semantic model") (dbt:Entity "entity")
+                               (dbt:Dimension "dimension") (dbt:Measure "measure")
+                               (dbt:Metric "metric") }
       OPTIONAL { ?n dbt:role ?role }
     }
   }
@@ -25,7 +30,9 @@ SELECT DISTINCT ?kind ?element ?node ?nodeKind ?role WHERE {
   {
     ?n a ?nc ; dbt:name ?node .
     VALUES (?nc ?nodeKind) { (dbt:Model "model") (dbt:Test "test") (dbt:Source "source")
-                             (dbt:Seed "seed") }
+                             (dbt:Seed "seed") (dbt:SemanticModel "semantic model")
+                             (dbt:Entity "entity") (dbt:Dimension "dimension")
+                             (dbt:Measure "measure") (dbt:Metric "metric") }
     FILTER NOT EXISTS { ?n dbt:implements ?x . ?x a ?anything }
   }
 }
