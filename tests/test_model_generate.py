@@ -31,7 +31,7 @@ def test_the_draft_example_is_refused_and_nothing_is_written(tmp_path):
 
 def test_an_open_question_or_a_draft_blocks_by_name(tmp_path):
     path = accept(tmp_path / "lib")
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     text = text.replace(
         '[[links]]\nname = "loan"', '[[links]]\nname = "loan"\nask = "are these members?"'
     )
@@ -39,7 +39,7 @@ def test_an_open_question_or_a_draft_blocks_by_name(tmp_path):
         '[[satellites]]\nname = "member_events"',
         '[[satellites]]\nname = "member_events"\ndraft = true',
     )
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     with pytest.raises(GenerateRefused) as e:
         plan(load_model(path))
     assert e.value.reasons[:2] == [
@@ -52,7 +52,10 @@ def test_an_open_question_or_a_draft_blocks_by_name(tmp_path):
 def test_draft_metrics_do_not_block_the_vault_they_come_in_phase_4(tmp_path):
     path = accept(tmp_path / "lib")
     path.write_text(
-        path.read_text().replace('name = "late_fees"', 'name = "late_fees"\ndraft = true')
+        path.read_text(encoding="utf-8").replace(
+            'name = "late_fees"', 'name = "late_fees"\ndraft = true'
+        ),
+        encoding="utf-8",
     )
     p = plan(load_model(path))
     assert "metric 'late_fees': metrics are generated in phase 4 (the semantic layer)" in p.left_out
@@ -170,7 +173,7 @@ def test_generate_writes_the_same_project_again_and_removes_what_is_gone(tmp_pat
     generate(load_model(accept(lib)), out)
     first = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
     assert (out / "shim" / "datavault4dbt_duckdb_shim" / "NOTICE").is_file()
-    marker = json.loads((out / MARKER).read_text())
+    marker = json.loads((out / MARKER).read_text(encoding="utf-8"))
     assert marker["datavault4dbt"] == "2.4.0" and not marker["drafts"]
     generate(load_model(lib / "model.toml"), out)
     again = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
@@ -183,7 +186,7 @@ def test_generate_writes_the_same_project_again_and_removes_what_is_gone(tmp_pat
 def test_generate_refuses_a_directory_it_did_not_write(accepted, tmp_path):
     out = tmp_path / "mine"
     out.mkdir()
-    (out / "notes.txt").write_text("not a generated project")
+    (out / "notes.txt").write_text("not a generated project", encoding="utf-8")
     with pytest.raises(GenerateRefused, match="not empty"):
         generate(accepted, out)
     assert sorted(p.name for p in out.iterdir()) == ["notes.txt"]
@@ -214,7 +217,7 @@ def test_seed_copies_the_sources_into_the_project(accepted, tmp_path):
     seeds = {s["name"]: s["config"] for s in w.data["seeds/_seeds.yml"]["seeds"]}
     assert set(seeds) == {"members", "events", "loans"}
     for name, cfg in seeds.items():  # every column text, as read_csv's all_varchar
-        header = (LIBRARY / f"{name}.csv").read_text().splitlines()[0].split(",")
+        header = (LIBRARY / f"{name}.csv").read_text(encoding="utf-8").splitlines()[0].split(",")
         assert cfg["column_types"] == {c: "VARCHAR" for c in header}
         assert cfg["meta"] == {
             "concilium": f"urn:concilium:model:library/source/{name}",
@@ -224,10 +227,10 @@ def test_seed_copies_the_sources_into_the_project(accepted, tmp_path):
     assert src["schema"] == "{{ target.schema }}"
     assert all("external_location" not in t.get("config", {}) for t in src["tables"])
     # dbt seeds before the models that read the seeded tables
-    prep = (out / "models" / "staging" / "prep_members.sql").read_text()
+    prep = (out / "models" / "staging" / "prep_members.sql").read_text(encoding="utf-8")
     assert "-- depends_on: {{ ref('members') }}" in prep
     assert "read_csv" not in "".join(w.files[f] for f in w.files if f.startswith("models/"))
-    assert json.loads((out / MARKER).read_text())["seed"] is True
+    assert json.loads((out / MARKER).read_text(encoding="utf-8"))["seed"] is True
     # generating again without --seed removes the seeds
     generate(accepted, out)
     assert not (out / "seeds").exists() or not any((out / "seeds").iterdir())

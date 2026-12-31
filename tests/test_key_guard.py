@@ -193,7 +193,7 @@ def test_incremental_equals_batch_with_the_guard(tmp_path, seed):
     ]
     path = tmp_path / "r.csv"
     cols = et.input_columns()
-    with open(path, "w", newline="") as f:
+    with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()
         w.writerows(records)

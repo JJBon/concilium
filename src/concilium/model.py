@@ -234,6 +234,8 @@ def read_questions(
     try:
         fd = os.open(real, flags)
     except OSError as e:
+        if os.path.exists(real) and not os.path.isfile(real):  # Windows: a folder is EACCES
+            raise ValueError(f"{name} is not a regular file") from None
         raise ValueError(f"cannot read the questions file {name}: {e.strerror}") from None
     st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode):

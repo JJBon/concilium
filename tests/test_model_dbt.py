@@ -36,7 +36,7 @@ def project(tmp: Path, packages: Path, seed: bool = False, **kw) -> Path:
 
 def results(out: Path) -> dict[str, tuple[str, int]]:
     """Each node's status and failure count from target/run_results.json (counts only)."""
-    data = json.loads((out / "target" / "run_results.json").read_text())
+    data = json.loads((out / "target" / "run_results.json").read_text(encoding="utf-8"))
     return {r["unique_id"]: (r["status"], r.get("failures") or 0) for r in data["results"]}
 
 
@@ -54,7 +54,7 @@ def real(table: str, key: str) -> str:
 
 
 def rows(lib: Path, name: str):
-    with open(lib / name, newline="") as f:
+    with open(lib / name, newline="", encoding="utf-8") as f:
         return list(csv.DictReader(f))
 
 
@@ -130,12 +130,12 @@ def test_a_changed_row_is_a_new_satellite_row_on_the_second_load(packages, tmp_p
     assert count(out, "SELECT COUNT(*) FROM sat_member_members_v0") == sats
     # the second load: a member changed phone (a new version row in members.csv)
     path = tmp_path / "library" / "members.csv"
-    with open(path, newline="") as f:
+    with open(path, newline="", encoding="utf-8") as f:
         data = list(csv.DictReader(f))
     row = dict(next(r for r in data if r["member_no"] == "M0012"))
     row["phone"] = "020 7946 0999"
     row["updated_at"] = "2026-12-01 09:00:00"
-    with open(path, "a", newline="") as f:
+    with open(path, "a", newline="", encoding="utf-8") as f:
         csv.DictWriter(f, fieldnames=list(row), lineterminator="\n").writerow(row)
     assert dbt(out, "build", "--vars", "{load_date: '2026-12-02'}").returncode == 0
     assert count(out, "SELECT COUNT(*) FROM sat_member_members_v0") == sats + 1
@@ -197,7 +197,7 @@ def test_the_generated_project_matches_its_model(built):
     from concilium.ontology import ontology_dir
 
     g = joined_graph(m, out)
-    q = (ontology_dir() / "queries" / "mq11.rq").read_text()
+    q = (ontology_dir() / "queries" / "mq11.rq").read_text(encoding="utf-8")
     found = [(str(r.kind), r.element, r.node) for r in g.query(q)]
     assert [x for x in found if x[1] is None] == []  # nothing untraced
     for kind in ("hub", "link", "satellite", "point-in-time", "attribute", "check", "source"):
@@ -211,7 +211,7 @@ def test_a_hand_edit_is_refused_by_name(built, tmp_path):
     edited = tmp_path / "dbt"
     shutil.copytree(out, edited, ignore=shutil.ignore_patterns("*.duckdb", "target", "logs"))
     yml = edited / "models" / "raw_vault" / "_raw_vault.yml"
-    text = yml.read_text()
+    text = yml.read_text(encoding="utf-8")
     # drop the unique test on hub_member's hash key, and the column phone of a satellite
     test = (
         "          - unique:\n              config:\n                meta:\n"
@@ -223,8 +223,10 @@ def test_a_hand_edit_is_refused_by_name(built, tmp_path):
     sat = text.index('  - name: "sat_member_members_v0"')
     a = text.index('      - name: "phone"', sat)
     b = text.index('      - name: "joined_on"', a)
-    yml.write_text(text[:a] + text[b:])
-    (edited / "models" / "raw_vault" / "by_hand.sql").write_text("select 1 as x\n")
+    yml.write_text(text[:a] + text[b:], encoding="utf-8")
+    (edited / "models" / "raw_vault" / "by_hand.sql").write_text(
+        "select 1 as x\n", encoding="utf-8"
+    )
     args = ["model", "check", str(tmp / "library" / "model.toml"), "--dbt", str(edited)]
     from concilium import cli
 
@@ -273,7 +275,7 @@ def test_a_seeded_project_builds_the_same_vault(built, packages, tmp_path):
     m = load_model(tmp_path / "library" / "model.toml")
     assert check_dbt(m, out).violations == []
     # a seed nobody generated is drift, named
-    (out / "seeds" / "extra.csv").write_text("a,b\n1,2\n")
+    (out / "seeds" / "extra.csv").write_text("a,b\n1,2\n", encoding="utf-8")
     assert dbt(out, "parse").returncode == 0
     assert check_dbt(m, out).violations == [
         "dbt seed 'extra' (seeds/extra.csv): implements no element of the model (it has no "

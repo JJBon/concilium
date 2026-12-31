@@ -303,7 +303,8 @@ def test_a_vocabulary_file_named_in_the_definition(tmp_path):
         "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n"
         "<urn:t> a skos:ConceptScheme .\n"
         '<urn:t:bakery> a skos:Concept ; skos:inScheme <urn:t> ; skos:prefLabel "bakery" ;\n'
-        '    skos:altLabel "bakehouse", "boulangerie" .\n'
+        '    skos:altLabel "bakehouse", "boulangerie" .\n',
+        encoding="utf-8",
     )
     d = org_definition()
     d["normalisers"]["trade"] = ["casefold", "punctuation", "vocab:trades"]
@@ -341,7 +342,7 @@ def test_rejects_bad_normaliser_definitions(mutate):
 
 def _batch_and_orders(et, records, tmp_path):
     path = tmp_path / "r.csv"
-    with open(path, "w", newline="") as f:
+    with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=et.input_columns(), extrasaction="ignore")
         w.writeheader()
         w.writerows(records)

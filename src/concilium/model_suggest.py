@@ -1124,12 +1124,12 @@ def suggest_model(
         qtext = read_questions(qp, max_bytes=questions_max_bytes, suffixes=questions_suffixes)
         if not qtext:
             raise ValueError(f"{qp.name} has no numbered questions (lines like Q1: ...)")
-        rel = Path(relative_to) if relative_to is not None else None
-        qfile = (
-            Path(os.path.relpath(qp.resolve(), rel.resolve())).as_posix()
-            if rel is not None
-            else qp.as_posix()
-        )
+        qfile = qp.as_posix()
+        if relative_to is not None:
+            try:
+                qfile = Path(os.path.relpath(qp.resolve(), Path(relative_to).resolve())).as_posix()
+            except ValueError:  # on another drive (Windows): its full path
+                qfile = qp.resolve().as_posix()
     cp = profile_files(paths, sample=sample, examples=examples, within=within, max_rows=max_rows)
     if name is None:
         parent = paths[0].resolve().parent.name

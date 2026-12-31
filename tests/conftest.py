@@ -30,6 +30,22 @@ HAVE = {
 REQUIRED = {x.strip() for x in os.environ.get("CONCILIUM_REQUIRE", "").split(",") if x.strip()}
 
 
+# A file or directory name that is a glob pattern: "*" where the system allows it, "[x]" on
+# Windows, which does not allow * or ? in a name (brackets are a pattern too).
+PATTERN = "[x]" if os.name == "nt" else "*"
+
+
+def symlink(target, link) -> None:
+    """A symbolic link, or a skip on a Windows account that may not make one (it needs Developer
+    Mode or an administrator); CI's Windows runner may."""
+    try:
+        os.symlink(target, link, target_is_directory=Path(target).is_dir())
+    except OSError as e:
+        if os.name == "nt":
+            pytest.skip(f"this Windows account cannot make symbolic links: {e.strerror}")
+        raise
+
+
 def pytest_configure(config):
     for extra in HAVE:
         config.addinivalue_line("markers", f"{extra}: needs the optional extra concilium[{extra}]")
@@ -92,7 +108,7 @@ def engine(org_type) -> Engine:
 def read_records(path=ORG_RECORDS) -> list[dict]:
     import csv
 
-    with open(path, newline="") as f:
+    with open(path, newline="", encoding="utf-8") as f:
         return [{k: (v or None) for k, v in row.items()} for row in csv.DictReader(f)]
 
 

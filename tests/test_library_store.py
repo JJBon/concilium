@@ -17,11 +17,11 @@ from concilium.model import load_model
 from concilium.model_store import definition_files, entity_definitions, load, summary
 
 LIBRARY = Path(__file__).resolve().parents[1] / "examples" / "library"
-ANSWERS = json.loads((LIBRARY / "answers.json").read_text())
+ANSWERS = json.loads((LIBRARY / "answers.json").read_text(encoding="utf-8"))
 
 
 def rows(name):
-    with open(LIBRARY / name, newline="") as f:
+    with open(LIBRARY / name, newline="", encoding="utf-8") as f:
         return list(csv.DictReader(f))
 
 
@@ -41,11 +41,13 @@ def test_the_entity_definitions_are_the_models():
     files = definition_files(m)
     assert sorted(files) == ["item.entity.toml", "loan.entity.toml", "member.entity.toml"]
     for name, text in files.items():
-        assert (LIBRARY / name).read_text() == text, f"{name}: run concilium model entities"
+        assert (LIBRARY / name).read_text(encoding="utf-8") == text, (
+            f"{name}: run concilium model entities"
+        )
     for t, d in entity_definitions(m).items():
         assert EntityType.from_toml(LIBRARY / f"{t}.entity.toml") == EntityType.from_dict(d)
     assert cli.main(["model", "entities", str(LIBRARY / "model.toml"), "--check"]) == 0
-    member = tomllib.loads((LIBRARY / "member.entity.toml").read_text())
+    member = tomllib.loads((LIBRARY / "member.entity.toml").read_text(encoding="utf-8"))
     assert member["intake"] == {"versions": True}  # members.csv keeps versions (the model says)
     assert member["key"]["fields"] == ["email"] and member["sources"]["precedence"] == [
         "members",
@@ -194,9 +196,9 @@ def _copy(tmp_path):
 def test_a_record_id_used_by_two_sources_is_refused(tmp_path):
     model = _copy(tmp_path)
     ev = tmp_path / "events.csv"
-    text = ev.read_text()
+    text = ev.read_text(encoding="utf-8")
     first = rows("events.csv")[0]["attendee_id"]
-    ev.write_text(text.replace(first, rows("members.csv")[0]["member_no"], 1))
+    ev.write_text(text.replace(first, rows("members.csv")[0]["member_no"], 1), encoding="utf-8")
     db = DuckDBBackend()
     with pytest.raises(Exception, match="a record id is used by two of its sources"):
         load(load_model(model), db)
@@ -207,6 +209,9 @@ def test_refers_to_a_column_that_is_not_a_record_id_is_refused(tmp_path):
     from concilium.config import ConfigError
 
     model = _copy(tmp_path)
-    model.write_text(model.read_text().replace('"events.attendee_id"', '"events.email"'))
+    model.write_text(
+        model.read_text(encoding="utf-8").replace('"events.attendee_id"', '"events.email"'),
+        encoding="utf-8",
+    )
     with pytest.raises(ConfigError, match="'events.email' is not the record id of a source"):
         entity_definitions(load_model(model))

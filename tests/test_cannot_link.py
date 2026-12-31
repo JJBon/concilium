@@ -35,7 +35,7 @@ def different(e, a, b, by="s1"):
 
 
 def write(path, typ, records):
-    with open(path, "w", newline="") as f:
+    with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=typ.input_columns(), extrasaction="ignore")
         w.writeheader()
         w.writerows(records)

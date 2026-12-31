@@ -533,7 +533,9 @@ def train(
             v_labels,
             v_at,
         )
-    Path(out).write_text(json.dumps(model, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    Path(out).write_text(
+        json.dumps(model, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
+    )
     parse(model)  # the engine can read what was written
     done["sha256"] = sha256(out)
     return done

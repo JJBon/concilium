@@ -113,12 +113,12 @@ def test_a_correction_needs_no_guard_question():
 
 
 def rows() -> list[dict]:
-    with open(ORG_RECORDS, newline="") as f:
+    with open(ORG_RECORDS, newline="", encoding="utf-8") as f:
         return [{k: (v or None) for k, v in r.items()} for r in csv.DictReader(f)]
 
 
 def write(path, typ, records):
-    with open(path, "w", newline="") as f:
+    with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=typ.input_columns(), extrasaction="ignore")
         w.writeheader()
         w.writerows(records)

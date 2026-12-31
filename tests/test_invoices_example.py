@@ -17,7 +17,7 @@ FILES = ("customers.csv", "invoices.csv", "invoice_lines.csv", "credit_notes.csv
 
 
 def rows(name):
-    with open(INVOICES / name, newline="") as f:
+    with open(INVOICES / name, newline="", encoding="utf-8") as f:
         return list(csv.DictReader(f))
 
 
@@ -69,8 +69,8 @@ def test_the_committed_draft_is_the_suggestion():
     s = suggest_model(
         [INVOICES / f for f in FILES], questions=INVOICES / "questions.md", relative_to=INVOICES
     )
-    assert (INVOICES / "model.toml").read_text() == s["toml"]
-    answers = json.loads((INVOICES / "answers.json").read_text())
+    assert (INVOICES / "model.toml").read_text(encoding="utf-8") == s["toml"]
+    answers = json.loads((INVOICES / "answers.json").read_text(encoding="utf-8"))
     hubs = {h["name"]: h for h in s["model"]["hubs"]}
     for a in answers["MQ01"]:
         h = hubs[a["hub"]]

@@ -124,7 +124,7 @@ def test_incremental_equals_batch_with_term_frequencies(tmp_path, seed):
         rec("e2", "Elm Lightning", "EL5 5EE", "Easton", source="web"),
     ]
     data = tmp_path / "all.csv"
-    with open(data, "w", newline="") as f:
+    with open(data, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(records[0]))
         w.writeheader()
         w.writerows(records)
@@ -226,7 +226,9 @@ def test_an_unpinned_or_changed_table_is_refused(tmp_path):
         EntityType.from_dict(d, base_dir=tmp_path)
     d = tf_definition(tmp_path)
     path = tmp_path / d["probabilistic"]["term_frequencies"]
-    path.write_text(path.read_text().replace('"easton": 8', '"easton": 9'))
+    path.write_text(
+        path.read_text(encoding="utf-8").replace('"easton": 8', '"easton": 9'), encoding="utf-8"
+    )
     with pytest.raises(ConfigError, match="SHA-256"):
         EntityType.from_dict(d, base_dir=tmp_path)
 
@@ -264,9 +266,9 @@ def test_a_table_for_a_model_without_adjustments_is_refused(tmp_path):
 def test_a_malformed_table_is_refused(tmp_path):
     d = tf_definition(tmp_path)
     path = tmp_path / d["probabilistic"]["term_frequencies"]
-    t = json.loads(path.read_text())
+    t = json.loads(path.read_text(encoding="utf-8"))
     t["fields"]["city"]["total"] = 99
-    path.write_text(json.dumps(t))
+    path.write_text(json.dumps(t), encoding="utf-8")
     d["probabilistic"]["term_frequencies_sha256"] = P.sha256(path)
     with pytest.raises(ConfigError, match="sum to total"):
         EntityType.from_dict(d, base_dir=tmp_path)
@@ -281,7 +283,7 @@ def generated(tmp_path) -> Path:
 
     path = tmp_path / "train.csv"
     rows = generate(150, seed=11).records
-    with open(path, "w", newline="") as f:
+    with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)
@@ -296,7 +298,7 @@ def splink_scores(e: Engine, model_path: Path) -> dict:
     et, model = e.et, e.et.probabilistic.model
     cols = ", ".join(f"{et.model_column(c)} AS {c}" for c in model.columns)
     e.db.con.execute(f"CREATE TABLE sp AS SELECT record_id, {cols} FROM {e.t.records}").fetchall()
-    settings = json.loads(model_path.read_text())
+    settings = json.loads(model_path.read_text(encoding="utf-8"))
     settings.pop(P.META)  # Splink counts the frequencies in the data itself here
     linker = Linker(DuckDBAPI(e.db.con).register("sp"), settings, log_level=logging.WARNING)
     rows = (
@@ -335,7 +337,7 @@ def test_training_keeps_the_adjustments_and_the_engine_equals_splink(tmp_path):
     tf = done["term_frequencies"]
     assert tf["fields"] == ["city"] and Path(tf["path"]).name == "m-tf.json"
     assert tf["sha256"] == again["term_frequencies"]["sha256"]
-    meta = json.loads((tmp_path / "m.json").read_text())[P.META]
+    meta = json.loads((tmp_path / "m.json").read_text(encoding="utf-8"))[P.META]
     assert meta["term_frequencies"] == {"file": "m-tf.json", "sha256": tf["sha256"]}
     # on by default: the model file names its table, inside its own pinned hash
     d["probabilistic"].update(model="m.json", model_sha256=done["sha256"])

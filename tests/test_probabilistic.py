@@ -301,7 +301,7 @@ def test_incremental_equals_batch_with_the_model(tmp_path, seed):
     ]
     records = RECORDS + more
     data = tmp_path / "all.csv"
-    with open(data, "w", newline="") as f:
+    with open(data, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(records[0]))
         w.writeheader()
         w.writerows(records)
@@ -328,10 +328,10 @@ def test_without_a_splink_model_the_engine_never_imports_splink(tmp_path):
     """Rules only, and a matcher whose pairs are passed in: Splink is never imported."""
     d = definition()
     d["probabilistic"] = {"name": "org-model", "matcher": "other", "matcher_version": "1"}
-    (tmp_path / "e.json").write_text(json.dumps(d))
-    (tmp_path / "r.json").write_text(json.dumps(RECORDS))
+    (tmp_path / "e.json").write_text(json.dumps(d), encoding="utf-8")
+    (tmp_path / "r.json").write_text(json.dumps(RECORDS), encoding="utf-8")
     pairs = [{"record_id_l": "a1", "record_id_r": "a2", "match_probability": 0.996}]
-    (tmp_path / "p.json").write_text(json.dumps(pairs))
+    (tmp_path / "p.json").write_text(json.dumps(pairs), encoding="utf-8")
     code = (
         "import sys, json; sys.modules['splink'] = None\n"
         "from concilium import Engine, EntityType\n"
@@ -354,7 +354,7 @@ def test_an_unpinned_or_changed_model_is_refused(tmp_path):
     path, digest = write_model(tmp_path)
     with pytest.raises(ConfigError, match="must pin it"):
         EntityType.from_dict(definition(path, ""), base_dir=tmp_path)
-    path.write_text(path.read_text().replace("0.01,", "0.02,", 1))
+    path.write_text(path.read_text(encoding="utf-8").replace("0.01,", "0.02,", 1), encoding="utf-8")
     with pytest.raises(ConfigError, match="SHA-256"):
         EntityType.from_dict(definition(path, digest), base_dir=tmp_path)
 
@@ -440,7 +440,7 @@ def training_data(tmp_path) -> Path:
 
     path = tmp_path / "train.csv"
     rows = generate(150, seed=11).records
-    with open(path, "w", newline="") as f:
+    with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)
@@ -458,7 +458,7 @@ def test_training_is_reproducible_and_matches_splinks_own_prediction(tmp_path):
     two = train(d, data, tmp_path / "two.json")
     assert one["sha256"] == two["sha256"]
     assert one["term_frequencies"] is None and one["hard_negatives"] is False
-    written = json.loads((tmp_path / "one.json").read_text())
+    written = json.loads((tmp_path / "one.json").read_text(encoding="utf-8"))
     assert set(written[P.META]["normalisers"]) == {"name", "postcode", "city", "phone"}
 
     d["probabilistic"].update(model="one.json", model_sha256=one["sha256"])
@@ -470,7 +470,7 @@ def test_training_is_reproducible_and_matches_splinks_own_prediction(tmp_path):
     # Splink on its own, with the settings as written (and the engine's section left out)
     cols = ", ".join(f"{et.model_column(c)} AS {c}" for c in model.columns)
     e.db.con.execute(f"CREATE TABLE sp AS SELECT record_id, {cols} FROM {e.t.records}").fetchall()
-    settings = json.loads((tmp_path / "one.json").read_text())
+    settings = json.loads((tmp_path / "one.json").read_text(encoding="utf-8"))
     settings.pop(P.META)
     linker = Linker(DuckDBAPI(e.db.con).register("sp"), settings, log_level=logging.WARNING)
     rows = (
@@ -495,7 +495,7 @@ def test_the_train_command_prints_what_to_pin(tmp_path, capsys):
 
     data = training_data(tmp_path)
     toml = tmp_path / "org.toml"
-    toml.write_text(TRAINING_TOML)
+    toml.write_text(TRAINING_TOML, encoding="utf-8")
     d = tomllib.loads(TRAINING_TOML)
     assert d["probabilistic"]["training"] == training_definition()["probabilistic"]["training"]
     assert main(["splink-train", str(toml), str(data), "--out", str(tmp_path / "m.json")]) == 0

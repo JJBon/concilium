@@ -8,6 +8,7 @@ Synthetic, invented records only.
 """
 
 import json
+import re
 import subprocess
 import sys
 import warnings
@@ -189,7 +190,10 @@ def test_reload_command_rebuilds_with_a_changed_definition(tmp_path):
     e.add_records([rec("r1", "K-1", "Easton", "1"), rec("r2", "k 1", "Easton", "1")])
     assert e.entity_of("r1") != e.entity_of("r2")
     e.db.con.close()
-    with pytest.raises(DefinitionChanged, match=f"concilium reload {new} --db {db}"):
+    with pytest.raises(
+        DefinitionChanged,
+        match=re.escape(f"concilium reload {new.as_posix()} --db {db.as_posix()}"),
+    ):
         Engine(EntityType.from_toml(new), DuckDBBackend(db))
     assert main(["reload", str(new), "--db", str(db)]) == 0
     e = Engine(EntityType.from_toml(new), DuckDBBackend(db))

@@ -6,14 +6,12 @@ that the three agree, and that each gives the normal form the table states. Made
 """
 
 import csv
-import os
 import shutil
-import subprocess
-import sys
 from pathlib import Path
 
 import duckdb
 import pytest
+from dbt_run import dbt
 
 from concilium.backend import DuckDBBackend
 from concilium.config import EntityType
@@ -25,7 +23,6 @@ from concilium.sql import ident_sql
 CASES_FILE = Path(__file__).parent / "fixtures" / "ident-cases.csv"
 with open(CASES_FILE, newline="", encoding="utf-8") as _f:
     CASES = list(csv.DictReader(_f))
-DBT = str(Path(sys.executable).with_name("dbt"))
 
 
 def _none(v):
@@ -90,20 +87,20 @@ def test_the_dbt_macro_gives_the_same_normal_form(tmp_path):
     (p / "dbt_project.yml").write_text(
         'name: "ident_cases"\nversion: "1.0.0"\nprofile: "ident_cases"\n'
         "seeds:\n  ident_cases:\n    +column_types: {case: varchar, value: varchar, id: varchar}\n"
-        "    +quote_columns: true\n"
+        "    +quote_columns: true\n",
+        encoding="utf-8",
     )
     (p / "profiles.yml").write_text(
         "ident_cases:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n"
-        f"      path: {p / 'w.duckdb'}\n      threads: 1\n"
+        f"      path: {(p / 'w.duckdb').as_posix()}\n      threads: 1\n",
+        encoding="utf-8",
     )
-    (p / "macros" / "ident.sql").write_text(ident_macro())
+    (p / "macros" / "ident.sql").write_text(ident_macro(), encoding="utf-8")
     (p / "models" / "got.sql").write_text(
-        "SELECT \"case\", {{ concilium_ident('\"value\"') }} AS got FROM {{ ref('cases') }}\n"
+        "SELECT \"case\", {{ concilium_ident('\"value\"') }} AS got FROM {{ ref('cases') }}\n",
+        encoding="utf-8",
     )
-    env = {**os.environ, "DBT_PROFILES_DIR": str(p), "DBT_SEND_ANONYMOUS_USAGE_STATS": "false"}
-    done = subprocess.run(
-        [DBT, "build"], cwd=p, env=env, capture_output=True, text=True, timeout=600
-    )
+    done = dbt(p, "build")
     assert done.returncode == 0, done.stdout[-3000:]
     con = duckdb.connect(str(p / "w.duckdb"), read_only=True)
     got = dict(con.execute('SELECT "case", got FROM got').fetchall())

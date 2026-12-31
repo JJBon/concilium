@@ -64,7 +64,7 @@ def test_the_invoices_draft_passes_its_check():
 
 
 def _write(path, rows, columns):
-    with open(path, "w", newline="") as f:
+    with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=columns, lineterminator="\n")
         w.writeheader()
         w.writerows(rows)

@@ -2555,9 +2555,12 @@ def _check_person(decided_by, question: str, what: str) -> None:
 
 
 def _shell(x: str) -> str:
+    """A path in a command a person types: forward slashes on Windows, then quoted if need be."""
     import shlex
 
-    return shlex.quote(str(x))
+    from .backend import typed_path
+
+    return shlex.quote(typed_path(x) or str(x))
 
 
 def _text(v: Any) -> str | None:

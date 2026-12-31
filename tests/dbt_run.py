@@ -5,33 +5,31 @@ use) into pytest's cache (the session fixture ``packages`` in conftest.py), and 
 it from there; without the network those tests skip.
 """
 
-import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 from library_accepted import accept
 
 from concilium.model import load_model
-from concilium.model_dbt import DATAVAULT4DBT, SHIM, generate
+from concilium.model_dbt import DATAVAULT4DBT, SHIM, dbt_env, dbt_executable, generate
 
-DBT = str(Path(sys.executable).with_name("dbt"))
+DBT = dbt_executable()
 
 
 def dbt(project: Path, *args: str) -> subprocess.CompletedProcess:
     """dbt in the project's directory (its own profile), as a person runs it."""
-    env = {
-        **os.environ,
-        "DBT_PROFILES_DIR": str(project),
-        "DBT_SEND_ANONYMOUS_USAGE_STATS": "false",
-        "DBT_USE_COLORS": "false",
-    }
+    env = dbt_env(
+        DBT_PROFILES_DIR=str(project),
+        DBT_SEND_ANONYMOUS_USAGE_STATS="false",
+        DBT_USE_COLORS="false",
+    )
     env.pop("DBT_PROJECT_DIR", None)
     return subprocess.run(
-        [DBT, *args], cwd=project, env=env, capture_output=True, text=True, timeout=600
-    )
+        [DBT, *args], cwd=project, env=env, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=600,
+    )  # fmt: skip
 
 
 def fetch_packages(request, tmp_path_factory):

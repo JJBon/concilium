@@ -9,8 +9,8 @@ on:
 permissions:
   contents: read
 
-# Five jobs, all required (mark them as required status checks in the branch protection rule,
-# or only `ci-passed`, which needs all five):
+# Six jobs, all required (mark them as required status checks in the branch protection rule,
+# or only `ci-passed`, which needs all six):
 # - core: the engine alone, `.[dev]`. Tests that need an optional extra skip cleanly.
 # - splink: `.[dev,splink]`. CONCILIUM_REQUIRE=splink turns a skip for Splink into a failure,
 #   so the Splink adapter's tests (and lesson 5) must run here.
@@ -19,8 +19,14 @@ permissions:
 # - wheel: builds the wheel, installs it in a clean virtual environment (no source tree on the
 #   path) and runs .github/scripts/smoke_installed.py: the README quick start, the shipped
 #   ontology and shapes, and the concilium command.
+# - dbt: `.[dev,dbt]` and CONCILIUM_REQUIRE=dbt: the generated dbt project is built with dbt
+#   (`dbt deps` fetches datavault4dbt from dbt Hub), checked against its model, and lesson 14
+#   runs end to end. Made-up data only.
 # - minimum: the lowest versions pyproject allows (duckdb 1.1, sqlglot 25, rdflib 7.0,
 #   pyshacl 0.26), the whole suite. When it fails, raise the floor in pyproject.
+# Not yet required, and not in `ci-passed` until they are green (issues #19 and #20):
+# - windows: the whole suite on Windows, `.[dev]` (paths, line endings, file locks).
+# - windows-dbt: `.[dev,dbt]` on Windows and CONCILIUM_REQUIRE=dbt, the dbt tests and lesson 14.
 # One more job is NOT required, and not in `ci-passed`:
 # - mcp-latest: the newest mcp below 3 (pyproject allows >=2.4,<3), the same tests. It warns
 #   (continue-on-error) when a new SDK release breaks the server, without blocking; see
@@ -81,6 +87,56 @@ jobs:
       - name: Tests of the MCP server and of concilium decide (every MCP test runs)
         run: pytest -q -rs tests/test_mcp_server.py tests/test_decide_cli.py
 
+  dbt:
+    runs-on: ubuntu-latest
+    env:
+      CONCILIUM_REQUIRE: dbt
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install with dbt (dbt-core, dbt-duckdb, dbt-metricflow)
+        run: pip install -e '.[dev,dbt]'
+      - name: Generate, build and check the dbt project; tutorial lesson 14 (synthetic data only)
+        run: >-
+          pytest -q -rs tests/test_model_generate.py tests/test_model_dbt.py
+          tests/test_dbt_check.py tests/test_tutorial.py
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (no optional extras)
+        run: pip install -e '.[dev]'
+      - name: Tests on Windows (synthetic data only)
+        run: pytest -q -rs
+
+  windows-dbt:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      CONCILIUM_REQUIRE: dbt
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install with dbt on Windows
+        run: pip install -e '.[dev,dbt]'
+      - name: Generate, build and check the dbt project; tutorial lesson 14 (synthetic data only)
+        run: >-
+          pytest -q -rs tests/test_model_generate.py tests/test_model_dbt.py
+          tests/test_dbt_check.py tests/test_tutorial.py
+
   wheel:
     runs-on: ubuntu-latest
     steps:
@@ -138,7 +194,7 @@ jobs:
 
   ci-passed:  # the required jobs only; mcp-latest is not one
     if: always()
-    needs: [core, splink, mcp, wheel, minimum]
+    needs: [core, splink, mcp, dbt, wheel, minimum]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed
@@ -146,5 +202,6 @@ jobs:
           test "${{ needs.core.result }}" = success
           test "${{ needs.splink.result }}" = success
           test "${{ needs.mcp.result }}" = success
+          test "${{ needs.dbt.result }}" = success
           test "${{ needs.wheel.result }}" = success
           test "${{ needs.minimum.result }}" = success

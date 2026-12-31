@@ -222,7 +222,8 @@ def test_the_command_quotes_what_it_names(town):
     cmd = decide_command(e, "c-1", person="Sam O'Neil")
     toml, db = town
     assert cmd == (
-        f"concilium decide {toml} --db {db} --item c-1 --choice <choice> --person 'Sam O'\"'\"'Neil'"
+        f"concilium decide {Path(toml).as_posix()} --db {Path(db).as_posix()} --item c-1 "
+        "--choice <choice> --person 'Sam O'\"'\"'Neil'"
     )
     assert "--decision d-1" in decide_command(e, "d-1", person=None, revise=True)
     assert decide_command(Engine(et()), "x", person=None).startswith(

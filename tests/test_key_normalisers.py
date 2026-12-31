@@ -27,7 +27,7 @@ INVOICES = Path(__file__).resolve().parents[1] / "examples" / "invoices"
 
 
 def rows(name):
-    with open(INVOICES / name, newline="") as f:
+    with open(INVOICES / name, newline="", encoding="utf-8") as f:
         return list(csv.DictReader(f))
 
 

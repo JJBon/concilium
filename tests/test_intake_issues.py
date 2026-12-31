@@ -34,7 +34,7 @@ RECORDS = [
 
 def test_unparsed_times_are_listed_by_record_id_in_both_modes(tmp_path):
     f = tmp_path / "r.csv"
-    with open(f, "w", newline="") as fh:
+    with open(f, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, ["id", "src", "reg", "name", "updated_at"])
         w.writeheader()
         w.writerows(RECORDS)

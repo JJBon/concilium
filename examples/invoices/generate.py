@@ -217,7 +217,7 @@ COLUMNS = {
 
 def write(out: Path) -> None:
     for name, rows in build().items():
-        with open(out / f"{name}.csv", "w", newline="") as f:
+        with open(out / f"{name}.csv", "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=COLUMNS[name], lineterminator="\n")
             w.writeheader()
             w.writerows(rows)

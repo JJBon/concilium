@@ -13,6 +13,30 @@ A short log of what is done and what is next. Newest first.
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
 
+## 2026-12-31: Windows (#19, #20)
+
+A field test on Windows had 13 failures and 9 errors, a traceback when another program held the
+store, and a dbt extra that did not install cleanly. CI gains two Windows jobs (the whole suite;
+the dbt tests and lesson 14), not yet required.
+
+- **A store another program holds** stops every command with one line, naming the file (and the
+  program, where DuckDB says) and what to do, exit 3. On Windows DuckDB passes on the system's
+  own message, in its language, so the file itself is tried too.
+- **UTF-8 everywhere**: output to a pipe or a file is UTF-8 (a Cyrillic name stopped the command
+  with a UnicodeEncodeError on a cp1252 pipe), and every text file is opened as UTF-8; dbt is
+  found as `Scripts\dbt.exe` and runs in Python's UTF-8 mode.
+- **LF everywhere**: every file Concilium writes, and checkouts (`.gitattributes`), so the
+  sha256 that pins a Splink model or a ranking is the same on every system.
+- **Paths**: a file on another drive (CI's runner: D: and C:), forward slashes in the paths
+  Concilium writes into files and commands, and a valid TOML line for a Windows path.
+- **Files in use**: an export another program has open, and `tour.py reset`, say which file is
+  in use instead of a traceback.
+- **The dbt extra**: dbt-core 1.12 needs `dbt-core-experimental-parser`, a source package that
+  downloads its wheel from GitHub while it installs; pinned, and docs/modelling.md says how to
+  install it by hand where that download fails.
+- Tests that need what Windows lacks: named pipes (that check runs where they exist) and
+  symbolic links (skipped, with the reason, on an account that may not make them).
+
 ## 2026-12-30: tutorial lesson 14, from the model to a data vault with dbt (#12)
 
 The tutorial's last lesson, on the library example, with nothing written by hand: the learner

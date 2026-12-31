@@ -16,6 +16,7 @@ pytest.importorskip("mcp", reason="needs concilium[mcp]")
 
 import anyio  # noqa: E402
 import mcp.types as types  # noqa: E402
+from conftest import symlink  # noqa: E402
 from mcp import Client  # noqa: E402
 
 from concilium.mcp_server import Settings, build_server  # noqa: E402
@@ -278,7 +279,8 @@ def test_without_elicitation_resolve_refuses_and_gives_the_cli_command(tmp_path,
     msg = text(out)
     assert "does not support MCP elicitation" in msg and "Nothing was recorded" in msg
     db = settings(tmp_path).db
-    assert f"concilium decide {tmp_path}/data/entity.toml --db {db} --item {item['item_id']}" in msg
+    toml = (tmp_path / "data" / "entity.toml").as_posix()
+    assert f"concilium decide {toml} --db {Path(db).as_posix()} --item {item['item_id']}" in msg
     assert "--choice <choice> --person 'Sam Steward'" in msg
     assert engine(server).decisions() == []
 
@@ -401,7 +403,8 @@ def test_strict_resolve_records_nothing_even_with_elicitation(tmp_path, mode, ki
     assert out["question"] == q.text and out["options"] == list(q.options)
     db = settings(tmp_path).db
     assert out["command"] == (
-        f"concilium decide {tmp_path}/data/entity.toml --db {db} --item {item['item_id']} "
+        f"concilium decide {(tmp_path / 'data' / 'entity.toml').as_posix()} --db "
+        f"{Path(db).as_posix()} --item {item['item_id']} "
         "--choice <choice> --person 'Sam Steward'"
     )
     assert stats["strict"] is True
@@ -516,7 +519,7 @@ def test_the_sdk_contracts_the_server_relies_on(tmp_path):
     from concilium import mcp_server as ms
 
     # no private SDK attribute anywhere in the server
-    source = Path(ms.__file__).read_text()
+    source = Path(ms.__file__).read_text(encoding="utf-8")
     assert "_tool_manager" not in source and "_lowlevel_server" not in source
     # 1. public: MCPServer.list_tools() gives each tool's input schema
     assert inspect.iscoroutinefunction(MCPServer.list_tools)
@@ -619,7 +622,8 @@ def test_load_reads_only_files_in_the_allowed_directories(tmp_path, path, messag
     outside = tmp_path / "outside"
     outside.mkdir()
     shutil.copy(DATA / "records.csv", outside / "records.csv")
-    os.symlink(outside / "records.csv", tmp_path / "data" / "link.csv")
+    if "link" in path:  # the one case that needs a symbolic link
+        symlink(outside / "records.csv", tmp_path / "data" / "link.csv")
     server = build_server(s)
 
     async def steps(c):
@@ -645,7 +649,8 @@ def test_profile_reads_only_files_in_the_allowed_directories(tmp_path, path, mes
     outside = tmp_path / "outside"
     outside.mkdir()
     shutil.copy(DATA / "records.csv", outside / "records.csv")
-    os.symlink(outside / "records.csv", tmp_path / "data" / "link.csv")
+    if "link" in path:  # the one case that needs a symbolic link
+        symlink(outside / "records.csv", tmp_path / "data" / "link.csv")
     server = build_server(s)
 
     async def steps(c):
@@ -968,7 +973,7 @@ def test_model_suggest_drafts_a_model_and_writes_nothing(tmp_path):
 
     out = call(server, steps)
     assert out["written"] is False
-    assert out["toml"] == (LIBRARY / "model.toml").read_text().replace(
+    assert out["toml"] == (LIBRARY / "model.toml").read_text(encoding="utf-8").replace(
         'file = "', 'file = "data/library/'
     ).replace('questions = "', 'questions = "data/library/')
     assert "hub member: key email" in out["summary"]
@@ -996,7 +1001,9 @@ def test_model_suggest_reads_only_allowed_files(tmp_path, args, message):
     outside = tmp_path / "outside"
     outside.mkdir()
     shutil.copy(LIBRARY / "members.csv", outside / "x.csv")
-    (tmp_path / "data" / "library" / "big.md").write_text("Q1: x\n" + "y" * 70_000)
+    (tmp_path / "data" / "library" / "big.md").write_text(
+        "Q1: x\n" + "y" * 70_000, encoding="utf-8"
+    )
     args = {
         k: ([p.format(outside=outside) for p in v] if isinstance(v, list) else v)
         for k, v in args.items()

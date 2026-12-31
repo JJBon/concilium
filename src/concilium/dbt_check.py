@@ -77,7 +77,9 @@ def manifest_graph(manifest: dict, run_results: dict | None = None) -> Graph:
         g.add((s, RDF.type, {"model": DBT.Model, "test": DBT.Test, "source": DBT.Source,
                              "seed": DBT.Seed}[kind]))  # fmt: skip
         g.add((s, DBT.name, Literal(n["name"])))
-        g.add((s, DBT.file, Literal(n.get("original_file_path", ""))))
+        # dbt writes the path with backslashes on Windows: forward slashes, the same everywhere
+        file = str(n.get("original_file_path", "")).replace("\\", "/")
+        g.add((s, DBT.file, Literal(file)))
         implements(s, _meta(n))
         if uid in status:
             st, fails = status[uid]
@@ -246,7 +248,7 @@ def data_tests(g: Graph) -> list[dict[str, Any]]:
     rows broke each at the last run (``ontology/queries/mq06.rq``)."""
     from .ontology import ontology_dir
 
-    q = (ontology_dir() / "queries" / "mq06.rq").read_text()
+    q = (ontology_dir() / "queries" / "mq06.rq").read_text(encoding="utf-8")
     out = []
     for r in g.query(q):
         out.append(

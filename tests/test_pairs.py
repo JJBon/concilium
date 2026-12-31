@@ -118,12 +118,12 @@ def test_splinks_own_output_columns_are_accepted():
 
 def test_pairs_from_a_file(tmp_path):
     path = tmp_path / "pairs.csv"
-    with open(path, "w", newline="") as f:
+    with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(PAIRS[0]))
         w.writeheader()
         w.writerows(PAIRS)
     data = tmp_path / "records.csv"
-    with open(data, "w", newline="") as f:
+    with open(data, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(RECORDS[0]))
         w.writeheader()
         w.writerows(RECORDS)
