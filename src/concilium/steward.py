@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import shown
-from .backend import quote_ident, quote_literal
+from .backend import quote_ident, quote_literal, typed_path
 from .config import CANNOT_LINK
 from .engine import Engine, Person
 
@@ -332,8 +332,8 @@ def decide_command(
     """The ``concilium decide`` command a person runs themselves to answer ``ref``.
     ``definition``: the TOML file to name, when the engine's definition was not read from one
     (``engine.et.definition_path``)."""
-    toml = definition or engine.et.definition_path or "<entity.toml>"
-    db = getattr(engine.db, "path", None) or "<database>"
+    toml = typed_path(definition or engine.et.definition_path) or "<entity.toml>"
+    db = typed_path(getattr(engine.db, "path", None)) or "<database>"
     parts = ["concilium", "decide", toml, "--db", db]
     parts += ["--decision" if revise else "--item", ref, "--choice", choice]
     if accepts and not revise:

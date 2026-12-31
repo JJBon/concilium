@@ -48,7 +48,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import shutil
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -417,14 +419,14 @@ def generate(
     for rel, text in w.files.items():
         f = out / rel
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(text, encoding="utf-8")
+        f.write_text(text, encoding="utf-8", newline="\n")
     shim_out = out / "shim" / SHIM
     if shim_out.exists():
         shutil.rmtree(shim_out)
     shutil.copytree(
         shim_dir(), shim_out, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "tools")
     )
-    (out / MARKER).write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8")
+    (out / MARKER).write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8", newline="\n")
     return {
         "out": str(out),
         "files": len(marker["files"]) + 1,
@@ -529,8 +531,9 @@ def _project(w: _Writer, m: Model, data_dir: str | Path | None, seed: bool = Fal
             data = str(base)
         if Path(data).parts[:3] == ("..", "..", ".."):  # far away: the absolute path
             data = str(base)
+        data = Path(data).as_posix()  # forward slashes, which DuckDB reads on every system
     else:
-        data = str(data_dir)
+        data = Path(data_dir).as_posix()
     project = {
         "name": m.name,
         "version": "0.1.0",
@@ -1491,3 +1494,21 @@ def _unresolved_entity_test(r_iri, col: str) -> dict:
     t = _test("concilium_none", r_iri, {"condition": f"{col} IS NULL"})
     t["concilium_none"]["config"]["severity"] = "warn"
     return t
+
+
+# ---------------------------------------------------------------------------- running dbt
+
+
+def dbt_executable() -> str:
+    """The dbt command: the one installed next to this Python (its virtual environment's
+    ``bin`` or, on Windows, ``Scripts`` folder, as ``dbt.exe``), else the first on PATH."""
+    return (
+        shutil.which("dbt", path=str(Path(sys.executable).parent)) or shutil.which("dbt") or "dbt"
+    )
+
+
+def dbt_env(**extra: str) -> dict[str, str]:
+    """The environment to run dbt in: this one, with Python's UTF-8 mode, so that dbt's output
+    through a pipe is UTF-8 on every system (on Windows it would be the locale's code page,
+    which cannot write every name); read it with ``encoding="utf-8"``."""
+    return {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", **extra}

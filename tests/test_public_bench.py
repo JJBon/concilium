@@ -39,7 +39,7 @@ def test_febrl_dialect_is_stripped_and_truth_comes_from_the_id(tmp_path):
         "rec-2-dup-0": "2",
         "rec-3-org": "3",
     }
-    header = prep.path.read_text().splitlines()[0]
+    header = prep.path.read_text(encoding="utf-8").splitlines()[0]
     assert header.startswith("record_id,source,observed_at,given_name")
 
 
@@ -51,7 +51,7 @@ def test_febrl_4_links_two_sources(tmp_path):
 
 def test_febrl_rejects_an_unexpected_header(tmp_path):
     bad = tmp_path / "bad.csv"
-    bad.write_text("id, name\nrec-1-org, x\n")
+    bad.write_text("id, name\nrec-1-org, x\n", encoding="utf-8")
     with pytest.raises(ValueError, match="header"):
         loaders.read_febrl(bad, "x")
 
@@ -117,9 +117,13 @@ def _book_files(tmp_path: Path) -> dict[str, Path]:
     with zipfile.ZipFile(z, "w") as f:
         f.writestr("book.txt", listing)
     gold = tmp_path / "book_golden.txt"
-    gold.write_text("9780201853940\tknuth, donald e.;  \r\n\r\n")
+    gold.write_text("9780201853940\tknuth, donald e.;  \r\n\r\n", encoding="utf-8", newline="")
     silver = tmp_path / "book_silver.txt"
-    silver.write_text("9780201853940\tdonald knuth\r\n9781558608597\tjohn c strassner\r\nx\r\n")
+    silver.write_text(
+        "9780201853940\tdonald knuth\r\n9781558608597\tjohn c strassner\r\nx\r\n",
+        encoding="utf-8",
+        newline="",
+    )
     return {"book.zip": z, "book_golden.txt": gold, "book_silver.txt": silver}
 
 
@@ -255,7 +259,7 @@ def test_registry_has_licence_credit_and_flag():
 
 
 def test_verify_rejects_a_changed_file(tmp_path):
-    (tmp_path / "a.csv").write_text("x\n")
+    (tmp_path / "a.csv").write_text("x\n", encoding="utf-8")
     good = datasets.Dataset(
         "t",
         "t",
@@ -268,7 +272,7 @@ def test_verify_rejects_a_changed_file(tmp_path):
         (datasets.File("a.csv", "https://example.org/a.csv", datasets.sha256(tmp_path / "a.csv")),),
     )
     assert datasets.verify(good, tmp_path)["a.csv"] == tmp_path / "a.csv"
-    (tmp_path / "a.csv").write_text("y\n")
+    (tmp_path / "a.csv").write_text("y\n", encoding="utf-8")
     with pytest.raises(datasets.ChecksumError):
         datasets.verify(good, tmp_path)
 
@@ -284,6 +288,7 @@ def test_data_root_reads_the_old_cache_until_a_new_one_exists(tmp_path, monkeypa
     for var in ("CONCILIUM_DATA", "MEDMDM_DATA"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # the home folder on Windows
     new, old = tmp_path / ".cache" / "concilium-data", tmp_path / ".cache" / "med-mdm-data"
     assert datasets.data_root() == new  # nothing cached: the documented default
     old.mkdir(parents=True)
@@ -309,7 +314,9 @@ def test_fake_1000_halves_split_people_not_pairs(tmp_path, monkeypatch):
     a, b = public.prepare("fake_1000", "A"), public.prepare("fake_1000", "B")
     assert sorted(a.truth) + sorted(b.truth) == sorted(a.truth | b.truth) == sorted(full.truth)
     assert not set(a.truth.values()) & set(b.truth.values())  # no true pair crosses the halves
-    assert a.path.name == "fake_1000-A.csv" and b.path.read_text().startswith("record_id,")
+    assert a.path.name == "fake_1000-A.csv" and b.path.read_text(encoding="utf-8").startswith(
+        "record_id,"
+    )
 
 
 def test_a_labelled_training_file_carries_the_true_entity(tmp_path):
@@ -317,7 +324,7 @@ def test_a_labelled_training_file_carries_the_true_entity(tmp_path):
     path = public.labelled(prep)
     import csv
 
-    with open(path, newline="") as f:
+    with open(path, newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     assert {r["record_id"]: r[public.LABELS] for r in rows} == prep.truth
 

@@ -82,16 +82,16 @@ MANIFEST = {
 
 @pytest.fixture
 def project(tmp_path):
-    (tmp_path / "model.toml").write_text(MODEL)
+    (tmp_path / "model.toml").write_text(MODEL, encoding="utf-8")
     (tmp_path / "dbt" / "target").mkdir(parents=True)
     return tmp_path
 
 
 def write(project, manifest, results=None):
     t = project / "dbt" / "target"
-    (t / "manifest.json").write_text(json.dumps(manifest))
+    (t / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     if results is not None:
-        (t / "run_results.json").write_text(json.dumps(results))
+        (t / "run_results.json").write_text(json.dumps(results), encoding="utf-8")
 
 
 def check(project):
@@ -124,6 +124,20 @@ def test_a_dropped_model_is_named(project):
     del m["nodes"][HUB]
     write(project, m)
     assert check(project) == ["hub 'customer': has no hub model in the dbt project"]
+
+
+def test_a_windows_manifest_path_is_named_with_forward_slashes(project):
+    """dbt writes original_file_path with backslashes on Windows; the messages and the graph
+    use forward slashes on every system (the Windows CI run, issue #19)."""
+    m = copy.deepcopy(MANIFEST)
+    m["nodes"]["model.shop.extra"] = {
+        "resource_type": "model", "package_name": "shop", "name": "extra",
+        "original_file_path": "models\\raw_vault\\extra.sql", "config": {"materialized": "view"},
+    }  # fmt: skip
+    write(project, m)
+    assert check(project)[0].startswith("dbt model 'extra' (models/raw_vault/extra.sql): ")
+    files = {str(f) for f in manifest_graph(m).objects(None, DBT.file)}
+    assert "models/raw_vault/extra.sql" in files and not any("\\" in f for f in files)
 
 
 def test_drift_is_named(project):

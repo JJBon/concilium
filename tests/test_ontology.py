@@ -11,7 +11,7 @@ TERM_TYPES = (OWL.Class, OWL.ObjectProperty, OWL.DatatypeProperty, SKOS.ConceptS
 
 
 def documented_questions() -> set[str]:
-    text = (ontology_dir() / "competency-questions.md").read_text()
+    text = (ontology_dir() / "competency-questions.md").read_text(encoding="utf-8")
     return set(re.findall(r"^\| (CQ\d\d) \|", text, flags=re.M))
 
 

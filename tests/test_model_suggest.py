@@ -18,7 +18,7 @@ from concilium.ontology import query_text
 
 LIBRARY = Path(__file__).resolve().parents[1] / "examples" / "library"
 FILES = [LIBRARY / "members.csv", LIBRARY / "events.csv", LIBRARY / "loans.csv"]
-ANSWERS = json.loads((LIBRARY / "answers.json").read_text())
+ANSWERS = json.loads((LIBRARY / "answers.json").read_text(encoding="utf-8"))
 
 
 @pytest.fixture(scope="module")
@@ -59,12 +59,12 @@ def test_the_data_is_the_generators_output(tmp_path):
 
 
 def test_the_committed_draft_is_the_suggestion(suggestion):
-    assert (LIBRARY / "model.toml").read_text() == suggestion["toml"]
+    assert (LIBRARY / "model.toml").read_text(encoding="utf-8") == suggestion["toml"]
 
 
 def test_row_counts():
     for name, n in (("members.csv", 60), ("events.csv", 40), ("loans.csv", 300)):
-        with open(LIBRARY / name, newline="") as f:
+        with open(LIBRARY / name, newline="", encoding="utf-8") as f:
             assert sum(1 for _ in csv.DictReader(f)) == n
 
 
@@ -179,7 +179,7 @@ def test_no_metrics_without_questions():
 def test_no_record_values_in_the_draft(suggestion):
     values = set()
     for f in FILES:
-        with open(f, newline="") as fh:
+        with open(f, newline="", encoding="utf-8") as fh:
             values |= {v for r in csv.DictReader(fh) for v in r.values() if v and len(v) > 3}
     names = {c for f in suggestion["profile"]["files"] for c in f["columns"]}
     leaked = [v for v in values if v in suggestion["toml"] and v not in names]
@@ -195,7 +195,7 @@ def test_deterministic(suggestion):
 
 
 def _write(path, header, rows):
-    with open(path, "w", newline="") as f:
+    with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f, lineterminator="\n")
         w.writerow(header)
         w.writerows(rows)
@@ -243,7 +243,9 @@ def test_a_weak_reference_is_asked_not_chosen(tmp_path):
 
 def test_a_rate_question_is_not_drafted(tmp_path):
     q = tmp_path / "q.md"
-    q.write_text("Q1: What share of loans are late?\nQ2: How many loans each week?\n")
+    q.write_text(
+        "Q1: What share of loans are late?\nQ2: How many loans each week?\n", encoding="utf-8"
+    )
     s = suggest_model(FILES, questions=q, relative_to=tmp_path)
     assert [m["name"] for m in s["model"]["metrics"]] == ["loans_per_week"]
     assert any(u.startswith("Q1 asks for a rate") for u in s["unanswered"])

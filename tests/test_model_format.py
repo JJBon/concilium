@@ -37,12 +37,12 @@ def tutorial_fuzzy_definition() -> dict:
 def evil(tmp_path) -> tuple:
     """Probe 6: the tutorial's model with a level that reads a file."""
     secret = tmp_path / "secret.txt"
-    secret.write_text("TOP SECRET (made up for the test)\n")
-    m = json.loads((ROOT / "tutorial/data/fuzzy-model.json").read_text())
+    secret.write_text("TOP SECRET (made up for the test)\n", encoding="utf-8")
+    m = json.loads((ROOT / "tutorial/data/fuzzy-model.json").read_text(encoding="utf-8"))
     lv = m["comparisons"][0]["comparison_levels"][1]
     lv["sql_condition"] += f" AND (SELECT COUNT(*) FROM read_text('{secret}')) > 0"
     path = tmp_path / "evil-model.json"
-    path.write_text(json.dumps(m))
+    path.write_text(json.dumps(m), encoding="utf-8")
     return path, secret
 
 
@@ -82,7 +82,7 @@ def test_probe6_no_connection_of_the_engine_can_read_a_file(tmp_path):
 
 def test_every_pinned_model_is_splinks_settings_with_the_engines_section():
     for path in PINNED:
-        d = json.loads(path.read_text())
+        d = json.loads(path.read_text(encoding="utf-8"))
         assert d[P.META]["format"] == P.FORMAT, path
         model = P.parse(d, str(path))
         assert model.normalisers and model.comparisons, path

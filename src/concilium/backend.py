@@ -105,6 +105,60 @@ class WriterBusy(RuntimeError):
     this process did not finish within the lock timeout."""
 
 
+# DuckDB's message when another process holds the file: "Could not set lock on file ...:
+# Conflicting lock is held in <program> (PID <n>)" on Linux and macOS; on Windows the system's
+# own message, in the system's language ("The process cannot access the file because it is
+# being used by another process"), so there the file itself is tried as well (below).
+_HELD_IN = re.compile(r"held in (?P<program>.+?) \(PID (?P<pid>\d+)\)")
+_SHARING_VIOLATION = (32, 33)  # Windows: ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+
+
+def _locked_by_another_program(where: str, message: str) -> bool:
+    """Whether opening ``where`` failed because another program holds the file."""
+    m = message.lower()
+    if "lock" in m or "used by another process" in m:
+        return True
+    if os.name != "nt":
+        return False
+    for f in (where, where + ".wal"):
+        try:
+            with open(f, "rb"):
+                pass
+        except PermissionError as e:
+            if getattr(e, "winerror", None) in _SHARING_VIOLATION:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def busy_message(where: str, message: str = "") -> str:
+    """A plain message for a store that another program holds: which file, which program when
+    DuckDB says, and what to do."""
+    held = _HELD_IN.search(message)
+    by = f" (DuckDB says: {held['program']}, process {held['pid']})" if held else ""
+    return (
+        f"{where} is open in another program{by}. DuckDB lets only one program at a time open "
+        "a store for writing (on Windows the file is locked for every other program). Close "
+        "the other program (another concilium command, a Python session, a database viewer) "
+        "and try again. To only read a store that another program also only reads, open it "
+        "read-only: `concilium mcp --read-only`, `concilium export`, or "
+        "DuckDBBackend(path, read_only=True)"
+    )
+
+
+def typed_path(path) -> str | None:
+    """A path as a person types it in a command Concilium prints: on Windows with forward
+    slashes, which PowerShell and concilium read, so that it needs no quoting."""
+    if not path:
+        return None
+    if os.name == "nt":
+        from pathlib import PureWindowsPath
+
+        return PureWindowsPath(str(path)).as_posix()
+    return str(path)
+
+
 class Backend(Protocol):
     """What the engine needs from an execution engine."""
 
@@ -177,11 +231,8 @@ class DuckDBBackend:
         try:
             self.con = duckdb.connect(where, read_only=read_only, config=dict(SECURE))
         except duckdb.IOException as e:
-            if "lock" in str(e).lower():
-                raise WriterBusy(
-                    f"{where}: another process has this database open for writing (DuckDB "
-                    "allows one); wait for it to finish, or use a copy"
-                ) from None
+            if path and _locked_by_another_program(where, str(e)):
+                raise WriterBusy(busy_message(where, str(e))) from None
             raise
         self.log = log  # when a list is given, every SELECT the engine runs is appended to it
         self.lock_timeout = lock_timeout

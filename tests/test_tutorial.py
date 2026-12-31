@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import csv
+import gc
 import io
 import json
 import os
@@ -34,6 +35,7 @@ from conftest import HAVE
 
 from concilium import Engine, EntityType, GuardError, Model, Person
 from concilium import cli as concilium_cli
+from concilium.model_dbt import dbt_env, dbt_executable
 
 ROOT = Path(__file__).resolve().parents[1]
 TUTORIAL = ROOT / "tutorial"
@@ -44,8 +46,8 @@ SKILLS = ROOT / ".claude" / "skills"
 sys.path.insert(0, str(TUTORIAL))
 import tour  # noqa: E402
 
-ENTITY_TEXT = (DATA / "entity.toml").read_text()
-ANSWERS = json.loads((DATA / "answers.json").read_text())
+ENTITY_TEXT = (DATA / "entity.toml").read_text(encoding="utf-8")
+ANSWERS = json.loads((DATA / "answers.json").read_text(encoding="utf-8"))
 
 
 def engine_for(text: str = ENTITY_TEXT) -> Engine:
@@ -82,7 +84,7 @@ NO_KEY_GUARD = "when_key_missing = true    # only when"
 
 def lesson_blocks(path: Path) -> list[dict]:
     """Each ```bash block of a lesson, with the expectations in the comments after it."""
-    lines = path.read_text().splitlines()
+    lines = path.read_text(encoding="utf-8").splitlines()
     blocks, i = [], 0
     while i < len(lines):
         if lines[i].strip() == "```bash":
@@ -123,7 +125,7 @@ def printed_decide_commands(output: str) -> list[str]:
     return [m.group(1) for m in re.finditer(pattern, output, re.M)]
 
 
-DBT = str(Path(sys.executable).with_name("dbt"))
+DBT = dbt_executable()
 DBT_CACHE: dict[str, Path] = {}  # "packages": pytest's cached copy of datavault4dbt
 _DIRS: list[Path] = []  # cd's earlier folders, for cd -
 
@@ -141,14 +143,13 @@ def run_dbt(argv: list[str]) -> tuple[int, str]:
             shutil.rmtree(Path("dbt_packages") / name, ignore_errors=True)
             shutil.copytree(src, Path("dbt_packages") / name)
         return 0, "Installed datavault4dbt (the test's cached copy) and the shim\n"
-    env = {
-        **os.environ,
-        "DBT_SEND_ANONYMOUS_USAGE_STATS": "false",
-        "DBT_USE_COLORS": "false",
-    }
+    env = dbt_env(DBT_SEND_ANONYMOUS_USAGE_STATS="false", DBT_USE_COLORS="false")
     for k in ("DBT_PROFILES_DIR", "DBT_PROJECT_DIR", "CONCILIUM_WAREHOUSE"):
         env.pop(k, None)
-    done = subprocess.run([DBT, *argv[1:]], env=env, capture_output=True, text=True, timeout=900)
+    done = subprocess.run(
+        [DBT, *argv[1:]], env=env, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=900,
+    )  # fmt: skip
     if argv == ["dbt", "deps"] and done.returncode == 0:
         cache = DBT_CACHE["packages"]
         shutil.rmtree(cache / "datavault4dbt", ignore_errors=True)
@@ -157,14 +158,15 @@ def run_dbt(argv: list[str]) -> tuple[int, str]:
 
 
 def run_command(cmd: str, state: Path) -> tuple[int, str]:
-    argv = shlex.split(cmd.replace(".mdm-tutor/", f"{state}/"))
+    # forward slashes: shlex reads a backslash as an escape, so a Windows path would break
+    argv = shlex.split(cmd.replace(".mdm-tutor/", f"{Path(state).as_posix()}/"))
     stdin = sys.stdin
     if argv[0] == "cat" and "|" in argv:  # cat FILE | concilium ...: the file on standard input
         cut = argv.index("|")
         assert cut == 2 and argv[3] == "concilium", (
             f"the test runs only cat FILE | concilium: {cmd}"
         )
-        stdin = io.TextIOWrapper(io.BytesIO(Path(argv[1]).read_bytes()))
+        stdin = io.TextIOWrapper(io.BytesIO(Path(argv[1]).read_bytes()), encoding="utf-8")
         argv = argv[3:]
     out = io.StringIO()
     with (
@@ -184,6 +186,7 @@ def run_command(cmd: str, state: Path) -> tuple[int, str]:
                 shutil.copy(argv[1], argv[2])
                 code = 0
             elif argv[0] == "rm":
+                gc.collect()  # close the stores earlier commands opened (Windows)
                 for p in argv[1:]:
                     Path(p).unlink(missing_ok=True)
                 code = 0
@@ -219,7 +222,7 @@ def _stdin(stream):
 def test_fourteen_lessons_with_the_same_sections():
     assert [p.name[:2] for p in LESSONS] == [f"{n:02d}" for n in range(1, 15)]
     for p in LESSONS:
-        text = p.read_text()
+        text = p.read_text(encoding="utf-8")
         for section in ("## The idea", "## Try it", "## What to look for", "## Check question"):
             assert section in text, f"{p.name} lacks {section!r}"
         assert "<details>" in text, f"{p.name} has no collapsed answer"
@@ -277,7 +280,7 @@ def test_lesson_14_is_skipped_without_dbt():
 
 
 def test_answer_key_covers_every_record_once():
-    with open(DATA / "records.csv", newline="") as f:
+    with open(DATA / "records.csv", newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     ids = [r["record_id"] for r in rows]
     assert len(ids) == 40 and len(set(ids)) == 40
@@ -298,12 +301,12 @@ PRODUCTS = DATA / "products"
 
 
 def test_the_product_answer_key_covers_every_record_once():
-    with open(PRODUCTS / "records.csv", newline="") as f:
+    with open(PRODUCTS / "records.csv", newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     ids = [r["record_id"] for r in rows]
     assert len(ids) == 44 and len(set(ids)) == 44
     assert {r["source"] for r in rows} == {"catalogue", "warehouse", "webshop"}
-    answers = json.loads((PRODUCTS / "answers.json").read_text())
+    answers = json.loads((PRODUCTS / "answers.json").read_text(encoding="utf-8"))
     assert set(answers) >= {"about", "sources", "entities", "steward_queue"}
     in_key = Counter(r for e in answers["entities"] for r in e["records"])
     assert set(in_key) == set(ids) and set(in_key.values()) == {1}
@@ -314,7 +317,10 @@ def test_the_product_answer_key_covers_every_record_once():
         assert all(v["reason"] for v in e["values"].values()), e["id"]
     for q in answers["steward_queue"]:
         assert set(q["records"]) <= set(ids) and q["reason"]
-    new = [json.loads(line) for line in (PRODUCTS / "new-records.jsonl").read_text().splitlines()]
+    new = [
+        json.loads(line)
+        for line in (PRODUCTS / "new-records.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
     assert len(new) == 4 and not {r["record_id"] for r in new} & set(ids)
 
 
@@ -322,14 +328,14 @@ def test_lesson_13_the_product_data_behaves_as_told():
     et = EntityType.from_toml(PRODUCTS / "entity.toml")
     e = Engine(et)
     e.load_batch(PRODUCTS / "records.csv")
-    answers = json.loads((PRODUCTS / "answers.json").read_text())
+    answers = json.loads((PRODUCTS / "answers.json").read_text(encoding="utf-8"))
     s = tour.score_data(e, answers)
     assert (s["precision"], round(s["recall"], 3)) == (1.0, 0.974)
     assert [m["entity"] for m in s["missed"]] == ["tw-1020"]
     assert all(q["open"] for q in s["queue"])
     assert same(e, "cat01", "wh01", "web01") and not same(e, "cat04", "web05")
     # without the brand, the look-alike towel joins Tarnwell's
-    text = (PRODUCTS / "entity.toml").read_text()
+    text = (PRODUCTS / "entity.toml").read_text(encoding="utf-8")
     old = 'fields = ["name", "brand", "pack_size"]'
     assert old in text
     loose = Engine(
@@ -338,14 +344,14 @@ def test_lesson_13_the_product_data_behaves_as_told():
     loose.load_batch(PRODUCTS / "records.csv")
     assert round(tour.score_data(loose, answers)["precision"], 3) == 0.927
     # questions.md names the columns left out, and every definition line has a reason
-    assert "`bin`" in (PRODUCTS / "questions.md").read_text()
+    assert "`bin`" in (PRODUCTS / "questions.md").read_text(encoding="utf-8")
     for line in text.splitlines():  # every setting says why: a question or a profile fact
         if line.strip() and not line.startswith(("#", "[", " ")):
             assert re.search(r"# (Q\d|profile:|.{12,})", line), line
 
 
 def test_the_data_is_made_up():
-    text = (DATA / "records.csv").read_text()
+    text = (DATA / "records.csv").read_text(encoding="utf-8")
     assert all(p.startswith("555 01") for p in re.findall(r"\b\d{3} \d{4}\b", text))
     assert set(re.findall(r"\bLH\d\b", text.upper())) <= {f"LH{n}" for n in range(1, 6)}
 
@@ -584,13 +590,13 @@ def test_lesson_5_the_model_finds_the_three_misses():
 def test_lesson_5_the_model_was_trained_on_generated_data_with_hard_negatives():
     e = engine_with(FUZZY)
     pr = e.et.probabilistic
-    meta = json.loads((DATA / "fuzzy-model.json").read_text())["concilium"]
+    meta = json.loads((DATA / "fuzzy-model.json").read_text(encoding="utf-8"))["concilium"]
     assert meta["hard_negatives"] is True and meta["m_estimated_from"] == "labels"
     # no labelled validation recorded in the file, so the default 0.99 holds
     assert pr.model.validation is None and "validation" not in meta
     assert (pr.ask_at, pr.merge_at) == (0.5, 0.99) and pr.when_key_missing
     # the story's own records are not in the model file: it holds no value from them
-    text = (DATA / "fuzzy-model.json").read_text().lower()
+    text = (DATA / "fuzzy-model.json").read_text(encoding="utf-8").lower()
     assert "larkhaven" not in text and "gorse" not in text and "lh4" not in text
 
 
@@ -656,7 +662,7 @@ def test_tour_works_on_other_data(monkeypatch, capsys):
 
 
 def frontmatter(path: Path) -> dict:
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     m = re.match(r"---\n(.*?)\n---\n", text, re.S)
     assert m, f"{path} has no frontmatter"
     return dict(line.split(": ", 1) for line in m.group(1).splitlines())
@@ -670,14 +676,14 @@ def test_skills_are_found_and_short(name):
     meta = frontmatter(path)
     assert meta["name"] == name
     assert len(meta["description"]) > 80 and "Use when" in meta["description"]
-    assert len(path.read_text().splitlines()) <= 100
-    for link in re.findall(r"\]\(([^)#]+)\)", path.read_text()):
+    assert len(path.read_text(encoding="utf-8").splitlines()) <= 100
+    for link in re.findall(r"\]\(([^)#]+)\)", path.read_text(encoding="utf-8")):
         if not link.startswith("http"):
             assert (path.parent / link).exists(), f"{name} links to missing {link}"
 
 
 def test_entity_template_in_the_explore_skill_loads():
-    text = (SKILLS / "mdm-explore" / "entity-template.md").read_text()
+    text = (SKILLS / "mdm-explore" / "entity-template.md").read_text(encoding="utf-8")
     toml_text = re.search(r"```toml\n(.*?)```", text, re.S).group(1)
     et = EntityType.from_dict(tomllib.loads(toml_text))
     assert et.key_fields == ("external_id",)
@@ -689,7 +695,7 @@ def test_entity_template_lists_everything_the_definition_accepts():
     from concilium.config import GUARD_MEASURES, MATCH_KINDS, SURVIVORSHIP_RULES
     from concilium.normalise import STEP_NAMES
 
-    text = (SKILLS / "mdm-explore" / "entity-template.md").read_text()
+    text = (SKILLS / "mdm-explore" / "entity-template.md").read_text(encoding="utf-8")
     for name in (*SURVIVORSHIP_RULES, *MATCH_KINDS, *GUARD_MEASURES, *STEP_NAMES):
         assert re.search(rf"`{re.escape(name)}(:[^`]*)?`", text), f"the template lacks {name!r}"
     for section in ("[key_guard]", "[lookalike_guard]", "[keyless] bridges", "[blocking]"):
@@ -697,8 +703,8 @@ def test_entity_template_lists_everything_the_definition_accepts():
 
 
 def test_the_model_skill_starts_from_questions_and_never_decides():
-    text = " ".join((SKILLS / "mdm-model" / "SKILL.md").read_text().split())
-    explore = " ".join((SKILLS / "mdm-explore" / "SKILL.md").read_text().split())
+    text = " ".join((SKILLS / "mdm-model" / "SKILL.md").read_text(encoding="utf-8").split())
+    explore = " ".join((SKILLS / "mdm-explore" / "SKILL.md").read_text(encoding="utf-8").split())
     check = re.search(r"## 1\. Check the data is allowed (.*?) ## 2", explore).group(1)
     assert check in text  # the same wording as mdm-explore's first step
     steps = re.findall(r"## \d\. ([^#]+?) (?=\S)", text)
@@ -707,7 +713,9 @@ def test_the_model_skill_starts_from_questions_and_never_decides():
     ]  # fmt: skip
     assert "Ontology Pipeline, pp. 192-194, 298-299" in text
     assert "never run `concilium decide`" in text and "mdm-rules" in text and "mdm-steward" in text
-    assert "mdm-model" in explore and "mdm-model" in (ROOT / "CLAUDE.md").read_text()
+    assert "mdm-model" in explore and "mdm-model" in (ROOT / "CLAUDE.md").read_text(
+        encoding="utf-8"
+    )
 
 
 # ---------------------------------------------------------------------- who records a decision
@@ -719,7 +727,9 @@ def test_tour_decide_records_nothing_and_prints_the_persons_command(tmp_path, mo
     assert tour.main(["decide", "--pair", "crm08", "reg08", "--same", "--db", db]) == 0
     out = capsys.readouterr().out
     (cmd,) = printed_decide_commands(out)
-    assert cmd.startswith(f"concilium decide tutorial/data/entity.toml --db {db} --item ")
+    # the person's command names paths with forward slashes on every system
+    typed = Path(db).as_posix()
+    assert cmd.startswith(f"concilium decide tutorial/data/entity.toml --db {typed} --item ")
     assert cmd.endswith("--choice same") and "--person" not in cmd and "--yes" not in cmd
     assert "Nothing is recorded yet" in out and "type ! and then the command" in out
     e = Engine(EntityType.from_toml(DATA / "entity.toml"), tour.DuckDBBackend(db))
@@ -764,7 +774,7 @@ def test_a_definition_with_an_overlay_is_written_as_toml_that_reads_back(overlay
 
 def test_the_skills_tell_the_agent_never_to_record_a_decision():
     def words(path: Path) -> str:  # line breaks do not matter
-        return " ".join(path.read_text().split())
+        return " ".join(path.read_text(encoding="utf-8").split())
 
     tutor, steward = (
         words(SKILLS / "mdm-tutor" / "SKILL.md"),
@@ -773,11 +783,11 @@ def test_the_skills_tell_the_agent_never_to_record_a_decision():
     assert "**Never run `concilium decide`, the MCP tools' printed commands" in tutor
     assert "**Never run `concilium decide`**" in steward
     assert steward.count("**Do not run it") == 2  # the MCP way and the tour.py way
-    for text in (tutor, steward, (ROOT / "CLAUDE.md").read_text()):
+    for text in (tutor, steward, (ROOT / "CLAUDE.md").read_text(encoding="utf-8")):
         assert "--by" not in text and "--question" not in text
     # every lesson that records a decision has the learner type the command
     for lesson in LESSONS:
-        text = lesson.read_text()
+        text = lesson.read_text(encoding="utf-8")
         assert "--by " not in text, lesson.name
         if "tour.py decide" in text:
             assert "type" in text and "yourself" in text, lesson.name
@@ -791,16 +801,16 @@ def test_lesson_14_accept_is_the_person_s_step(tmp_path, monkeypatch, capsys):
     lib = tmp_path / "library"
     assert tour.main(["library", str(lib)]) == 0
     model = lib / "model.toml"
-    before = model.read_text()
+    before = model.read_text(encoding="utf-8")
     assert tour.main(["review", str(model)]) == 0  # records nothing
-    assert model.read_text() == before
+    assert model.read_text(encoding="utf-8") == before
     assert tour.main(["accept", str(model), "--yes"]) == 2  # who accepts?
     assert "An agent never accepts for you" in capsys.readouterr().out
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     assert tour.main(["accept", str(model), "--person", TEST_PERSON]) == 2  # no terminal: --yes
-    assert model.read_text() == before
+    assert model.read_text(encoding="utf-8") == before
     assert tour.main(["accept", str(model), "--person", TEST_PERSON, "--yes"]) == 0
-    data = tomllib.loads(model.read_text())
+    data = tomllib.loads(model.read_text(encoding="utf-8"))
     assert all(x.get("accepted_by") == TEST_PERSON for x in data["hubs"] + data["links"])
     assert all(x.get("draft") and "accepted_by" not in x for x in data["metrics"])
     assert not any("ask" in x for s, xs in data.items() if s != "model" for x in xs)
@@ -809,19 +819,22 @@ def test_lesson_14_accept_is_the_person_s_step(tmp_path, monkeypatch, capsys):
 def test_lesson_14_change_and_drop_test(tmp_path, capsys):
     lib = tmp_path / "library"
     tour.main(["library", str(lib)])
-    before = (lib / "members.csv").read_text().splitlines()
+    before = (lib / "members.csv").read_text(encoding="utf-8").splitlines()
     assert tour.main(["change", str(lib / "members.csv"), "M0012", "phone", "020 7946 0999"]) == 0
-    after = (lib / "members.csv").read_text().splitlines()
+    after = (lib / "members.csv").read_text(encoding="utf-8").splitlines()
     assert after[:-1] == before and after[-1].startswith("M0012,") and "020 7946 0999" in after[-1]
     yml = tmp_path / "dbt" / "models" / "raw_vault" / "_raw_vault.yml"
     yml.parent.mkdir(parents=True)
     yml.write_text(
         'models:\n  - name: "hub_member"\n    columns:\n      - name: "hk_member_h"\n'
         "        data_tests:\n          - unique:\n              config:\n                x: 1\n"
-        "          - not_null\n"
+        "          - not_null\n",
+        encoding="utf-8",
     )
     assert tour.main(["drop-test", str(tmp_path / "dbt")]) == 0
-    assert "unique" not in yml.read_text() and "not_null" in yml.read_text()
+    assert "unique" not in yml.read_text(encoding="utf-8") and "not_null" in yml.read_text(
+        encoding="utf-8"
+    )
     assert tour.main(["drop-test", str(tmp_path / "dbt")]) == 1  # nothing left to drop
 
 
@@ -831,8 +844,8 @@ def test_lesson_14_reset_removes_only_the_tutorial_folder(tmp_path, capsys):
     assert tour.main(["reset", str(other)]) == 2 and other.exists()
     state = tmp_path / ".mdm-tutor"
     (state / "library" / "dbt" / "target").mkdir(parents=True)
-    (state / "town.duckdb").write_text("x")
-    (state / "progress.md").write_text("x")
+    (state / "town.duckdb").write_text("x", encoding="utf-8")
+    (state / "progress.md").write_text("x", encoding="utf-8")
     capsys.readouterr()
     assert tour.main(["reset", str(state)]) == 0
     out = capsys.readouterr().out
@@ -840,3 +853,30 @@ def test_lesson_14_reset_removes_only_the_tutorial_folder(tmp_path, capsys):
     assert "Removed" in out and "3 entries" in out and "The tutorial is at its default" in out
     assert tour.main(["reset", str(state)]) == 0  # nothing left: says so
     assert "Nothing to remove" in capsys.readouterr().out
+
+
+def test_lesson_14_reset_says_which_file_is_in_use(tmp_path, capsys, monkeypatch):
+    """On Windows a file another program has open cannot be removed: reset removes the rest,
+    names the file, says what to do and exits with 3, no traceback. (The error Windows gives
+    is raised by hand, so that it runs on every system.)"""
+    state = tmp_path / ".mdm-tutor"
+    (state / "library").mkdir(parents=True)
+    (state / "library" / "warehouse.duckdb").write_text("x", encoding="utf-8")
+    (state / "town.duckdb").write_text("x", encoding="utf-8")
+    (state / "progress.md").write_text("x", encoding="utf-8")
+    real_unlink, real_os_unlink = Path.unlink, os.unlink
+
+    def held(path, *a, **k):
+        if Path(path).suffix == ".duckdb":
+            raise PermissionError(13, "The process cannot access the file")
+        return real_os_unlink(path, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", lambda self, *a, **k: held(self, *a, **k))
+    monkeypatch.setattr(os, "unlink", held)
+    capsys.readouterr()
+    assert tour.main(["reset", str(state)]) == 3
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    out = capsys.readouterr().out
+    assert "Not removed:" in out and "town.duckdb" in out and "warehouse.duckdb" in out
+    assert "Close that program" in out and "Traceback" not in out
+    assert not (state / "progress.md").exists() and (state / "town.duckdb").exists()

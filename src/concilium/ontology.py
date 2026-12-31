@@ -48,7 +48,7 @@ def model_shapes_graph() -> Graph:
 def query_text(cq_id: str) -> str:
     """The SPARQL text of a competency question, for example ``query_text("CQ06")`` or
     ``query_text("MQ01")``."""
-    return (ontology_dir() / "queries" / f"{cq_id.lower()}.rq").read_text()
+    return (ontology_dir() / "queries" / f"{cq_id.lower()}.rq").read_text(encoding="utf-8")
 
 
 def validate(data: Graph) -> tuple[bool, str]:

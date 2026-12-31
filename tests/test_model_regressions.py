@@ -21,11 +21,11 @@ from concilium.model_suggest import suggest_model
 from concilium.ontology import query_text
 
 LIBRARY = Path(__file__).resolve().parents[1] / "examples" / "library"
-DRAFT = tomllib.loads((LIBRARY / "model.toml").read_text())
+DRAFT = tomllib.loads((LIBRARY / "model.toml").read_text(encoding="utf-8"))
 
 
 def write(path, header, rows):
-    with open(path, "w", newline="") as f:
+    with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f, lineterminator="\n")
         w.writerow(header)
         w.writerows(rows)
@@ -302,14 +302,14 @@ def _library_copy(tmp_path):
 def test_s9_model_check_reads_the_headers(tmp_path, capsys):
     """p10: a record id, a business key and an attribute no file has passed as well formed."""
     p = _library_copy(tmp_path)
-    text = p.read_text()
+    text = p.read_text(encoding="utf-8")
     text = text.replace('record_id = "member_no"', 'record_id = "membr_no"', 1)
     text = text.replace('business_key = ["email"]', 'business_key = ["no_such_column"]', 1)
     text = text.replace(
         'attributes = { name = "text", phone', 'attributes = { nmae = "text", phone', 1
     )
     text = text.replace('target = "member_members.name"', 'target = "member_members.nmae"', 1)
-    p.write_text(text)
+    p.write_text(text, encoding="utf-8")
     assert cli.main(["model", "check", str(p)]) == 1
     out = capsys.readouterr().out
     assert (
@@ -381,19 +381,19 @@ def test_m2_rdf_is_written_whole_or_not_at_all(tmp_path, monkeypatch):
 
     p = _library_copy(tmp_path)
     out = tmp_path / "model.ttl"
-    out.write_text("the earlier export\n")
+    out.write_text("the earlier export\n", encoding="utf-8")
 
     def broken(self, destination=None, format=None, **kw):
-        Path(destination).write_text("@prefix half")
+        Path(destination).write_text("@prefix half", encoding="utf-8")
         raise RuntimeError("serializer failed")
 
     monkeypatch.setattr(Graph, "serialize", broken)
     assert cli.main(["model", "check", str(p), "--rdf", str(out)]) == 2
-    assert out.read_text() == "the earlier export\n"
+    assert out.read_text(encoding="utf-8") == "the earlier export\n"
     assert sorted(x.name for x in tmp_path.iterdir() if x.name.startswith(".")) == []
     monkeypatch.undo()
     assert cli.main(["model", "check", str(p), "--rdf", str(out)]) == 0
-    assert out.read_text().startswith("@prefix")
+    assert out.read_text(encoding="utf-8").startswith("@prefix")
 
 
 def test_m6_the_same_file_twice_is_refused(tmp_path, monkeypatch, capsys):
@@ -411,10 +411,10 @@ def test_m7_the_questions_file_is_read_once_and_bounded(tmp_path):
     from concilium.model_suggest import read_questions
 
     q = tmp_path / "q.md"
-    q.write_text("Q1: How many loans each month?\n")
+    q.write_text("Q1: How many loans each month?\n", encoding="utf-8")
     assert read_questions(q) == {"Q1": "How many loans each month?"}
     big = tmp_path / "big.md"
-    big.write_text("Q1: x\n" + "y" * 70_000)
+    big.write_text("Q1: x\n" + "y" * 70_000, encoding="utf-8")
     with pytest.raises(ValueError, match="larger than"):
         read_questions(big, max_bytes=64 * 1024)
     with pytest.raises(ValueError, match="not a regular file"):

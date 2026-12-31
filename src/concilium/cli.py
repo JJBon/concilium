@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import sys
 from pathlib import Path
 
@@ -14,6 +13,50 @@ from .engine import DefinitionChanged, Engine
 
 
 def main(argv: list[str] | None = None) -> int:
+    """The concilium command. A store that another program holds stops any command with a
+    plain message (which file, what to do) and exit 3, never a traceback."""
+    from .backend import WriterBusy
+
+    _utf8_when_redirected()
+    try:
+        return _main(argv)
+    except WriterBusy as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 3
+
+
+def _toml_path(path: str, windows: bool | None = None) -> str:
+    """A path as a TOML string to paste into a definition. A Windows path is written with
+    forward slashes, which Windows reads too, so that its backslashes are not TOML escapes
+    (``"C:\\models\\m.json"`` is not valid TOML); the string is escaped in any case."""
+    import json
+    import os
+    from pathlib import PureWindowsPath
+
+    if os.name == "nt" if windows is None else windows:
+        path = PureWindowsPath(path).as_posix()
+    return json.dumps(path, ensure_ascii=False)
+
+
+def _utf8_when_redirected() -> None:
+    """Output that goes to a pipe or a file is UTF-8 on every system. On Windows it would be the
+    locale's code page (cp1252, say), which cannot write most names (Cyrillic, Greek, CJK): the
+    command stopped with a UnicodeEncodeError, and a TOML or JSON file written with ``>`` must
+    be UTF-8 anyway. A terminal is left as it is (Python already writes Unicode to a Windows
+    console)."""
+    for stream in (sys.stdout, sys.stderr):
+        enc = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
+        if enc == "utf8" or not hasattr(stream, "reconfigure"):
+            continue
+        try:
+            if stream.isatty():
+                continue
+            stream.reconfigure(encoding="utf-8")
+        except (OSError, ValueError):
+            pass
+
+
+def _main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="concilium", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
     run = sub.add_parser("run", help="load a table in batch mode and print a summary")
@@ -407,7 +450,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         default = min(v["merge_at"], 0.99) if v else 0.99
         print(f"# merge_at defaults to {default}", file=sys.stderr)
-        print(f'model = "{args.out}"\nmodel_sha256 = "{done["sha256"]}"')
+        print(f'model = {_toml_path(args.out)}\nmodel_sha256 = "{done["sha256"]}"')
         if done["term_frequencies"]:
             t = done["term_frequencies"]
             print(f"# term-frequency table {t['path']} (recorded in the model, used by default)")
@@ -440,7 +483,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{v['overlap']} records equal to training records)",
             file=sys.stderr,
         )
-        print(f'validation = "{args.out}"\nvalidation_sha256 = "{done["sha256"]}"')
+        print(f'validation = {_toml_path(args.out)}\nvalidation_sha256 = "{done["sha256"]}"')
         return 0
 
     if args.cmd == "reload":
@@ -468,7 +511,7 @@ def main(argv: list[str] | None = None) -> int:
         engine = Engine(et, DuckDBBackend(None))
         engine.load_batch(args.source)
         digest = trust.write(trust.estimate(engine, args.attribute), args.out)
-        print(f'ranking = "{args.out}"\nranking_sha256 = "{digest}"')
+        print(f'ranking = {_toml_path(args.out)}\nranking_sha256 = "{digest}"')
         return 0
 
     # a batch load replaces every record and rebuilds every entity: a store built with another
@@ -612,7 +655,7 @@ def _model(args) -> int:
     elif not out:
         print(s["toml"], end="")
     if out:
-        out.write_text(s["toml"], encoding="utf-8")
+        out.write_text(s["toml"], encoding="utf-8", newline="\n")
         print(f"# wrote {out}", file=sys.stderr)
     print(format_suggestion(s), file=sys.stderr)
     return 0
@@ -625,11 +668,13 @@ def _model_check_dbt(m, args) -> int:
     from . import dbt_check
 
     if args.parse:
-        dbt = shutil.which("dbt") or str(Path(sys.executable).with_name("dbt"))
+        from .model_dbt import dbt_env, dbt_executable
+
         try:
             done = subprocess.run(
-                [dbt, "parse"], cwd=args.dbt, capture_output=True, text=True, timeout=600,
-                env={**os.environ, "DBT_PROFILES_DIR": str(Path(args.dbt).resolve())},
+                [dbt_executable(), "parse"], cwd=args.dbt, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=600,
+                env=dbt_env(DBT_PROFILES_DIR=str(Path(args.dbt).resolve())),
             )  # fmt: skip
         except OSError as e:
             print(
@@ -682,7 +727,9 @@ def _model_store(args) -> int:
             return 1 if bad else 0
         out.mkdir(parents=True, exist_ok=True)
         for f, text in files.items():
-            _write_whole(out / f, lambda tmp, text=text: tmp.write_text(text, encoding="utf-8"))
+            _write_whole(
+                out / f, lambda tmp, text=text: tmp.write_text(text, encoding="utf-8", newline="\n")
+            )
             print(f"# wrote {out / f}", file=sys.stderr)
         return 0
     try:

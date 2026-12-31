@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 
 import pytest
+from conftest import PATTERN, symlink
 
 from concilium import Engine, EntityType
 from concilium.backend import DuckDBBackend, exact_file
@@ -38,11 +39,15 @@ def trap(tmp_path):
     allowed.mkdir()
     outside = tmp_path / "outside" / "deep"
     outside.mkdir(parents=True)
-    (outside / "private.csv").write_text(f"{HEAD}\nSECRET1,hr,K-1,Outside File,2026-01-01\n")
-    (allowed / "*").mkdir()
-    (allowed / "*" / "*.csv").write_text(HEAD + "\n")
-    os.symlink(outside, allowed / "link")
-    (allowed / "ok.csv").write_text(f"{HEAD}\nr1,crm,K-2,Alder Bakery,2026-01-01\n")
+    (outside / "private.csv").write_text(
+        f"{HEAD}\nSECRET1,hr,K-1,Outside File,2026-01-01\n", encoding="utf-8"
+    )
+    (allowed / PATTERN).mkdir()
+    (allowed / PATTERN / f"{PATTERN}.csv").write_text(HEAD + "\n", encoding="utf-8")
+    symlink(outside, allowed / "link")
+    (allowed / "ok.csv").write_text(
+        f"{HEAD}\nr1,crm,K-2,Alder Bakery,2026-01-01\n", encoding="utf-8"
+    )
     return tmp_path, allowed
 
 
@@ -57,9 +62,9 @@ def test_a_pattern_is_refused_by_load_batch_and_profile(trap, name):
 
 def test_a_link_to_a_path_with_pattern_characters_is_refused(trap):
     tmp, allowed = trap
-    os.symlink(allowed / "*", tmp / "plain")
+    symlink(allowed / PATTERN, tmp / "plain")
     with pytest.raises(ValueError, match="leads to"):
-        exact_file(tmp / "plain" / "x.csv")  # the real path is Data/*/x.csv
+        exact_file(tmp / "plain" / "x.csv")  # the real path is Data/*/x.csv (Data/[x]/x.csv)
     with pytest.raises(ValueError, match="leads to"):
         exact_file(tmp / "plain")
 
@@ -70,10 +75,11 @@ def test_urls_directories_and_pipes_are_refused(trap, tmp_path):
         Engine(_type()).load_batch("http://127.0.0.1:9/x.csv")
     with pytest.raises(ValueError, match="not a regular file"):
         exact_file(allowed / "link")
-    fifo = allowed / "fifo.csv"
-    os.mkfifo(fifo)
-    with pytest.raises(ValueError, match="not a regular file"):
-        Engine(_type()).load_batch(str(fifo))
+    if hasattr(os, "mkfifo"):  # Windows has no named pipes in the file system
+        fifo = allowed / "fifo.csv"
+        os.mkfifo(fifo)
+        with pytest.raises(ValueError, match="not a regular file"):
+            Engine(_type()).load_batch(str(fifo))
     with pytest.raises(ValueError, match="no file"):
         exact_file(allowed / "missing.csv")
 
@@ -99,7 +105,9 @@ def test_the_mcp_server_refuses_the_glob_escape(trap):
 
     tmp, allowed = trap
     entity = tmp / "entity.toml"
-    entity.write_text((ROOT / "tutorial" / "data" / "entity.toml").read_text(encoding="utf-8"))
+    entity.write_text(
+        (ROOT / "tutorial" / "data" / "entity.toml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
     s = Concilium(
         Settings(
             entity=entity, db=tmp / "st" / "x.duckdb", person="p", allow_dirs=(allowed,), cwd=tmp
@@ -109,6 +117,6 @@ def test_the_mcp_server_refuses_the_glob_escape(trap):
         s.allowed_file("Data/*/*.csv")
     with s.open() as e:  # and the engine's reader refuses it too, should a path get past
         with pytest.raises(ValueError, match="refused"):
-            e.load_batch(str(allowed / "*" / "*.csv"))
+            e.load_batch(str(allowed / PATTERN / f"{PATTERN}.csv"))
         with pytest.raises(ValueError, match="not in a directory that may be read"):
             e.load_batch(str(tmp / "outside" / "deep" / "private.csv"))

@@ -21,7 +21,7 @@ from concilium.engine import OversizedBlockWarning
 
 
 def org(**over) -> EntityType:
-    d = tomllib.loads(ORG_TYPE.read_text())
+    d = tomllib.loads(ORG_TYPE.read_text(encoding="utf-8"))
     d.update(over)
     return EntityType.from_dict(d)
 
@@ -182,7 +182,7 @@ def test_the_queue_pages_through_its_items():
 
 
 def test_a_bridge_record_is_asked_about_by_default():
-    d = tomllib.loads(ORG_TYPE.read_text())
+    d = tomllib.loads(ORG_TYPE.read_text(encoding="utf-8"))
     d.pop("keyless", None)
     assert EntityType.from_dict(d).keyless_bridges == "ask"
     e = Engine(EntityType.from_dict(d))

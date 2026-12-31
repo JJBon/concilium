@@ -98,10 +98,10 @@ def toml_text(d: dict, prefix: tuple[str, ...] = ()) -> str:
 def shown_path(path: str | Path) -> str:
     """A path as a person would type it: relative to the current folder when inside it."""
     p = Path(path).resolve()
-    try:
-        return str(p.relative_to(Path.cwd()))
+    try:  # with forward slashes, as the lessons show it (Windows reads them too)
+        return p.relative_to(Path.cwd()).as_posix()
     except ValueError:
-        return str(path)
+        return Path(path).as_posix()
 
 
 def definition_file(args) -> str:
@@ -117,7 +117,7 @@ def definition_file(args) -> str:
         f"# Written by tutorial/tour.py: {shown_path(args.entity)} with "
         f"{', '.join(args.add)} laid over it. Do not edit: it is written again each time.\n"
     )
-    out.write_text(head + toml_text(d) + "\n")
+    out.write_text(head + toml_text(d) + "\n", encoding="utf-8")
     return shown_path(out)
 
 
@@ -1073,17 +1073,51 @@ def cmd_reset(args) -> int:
     if tracked:
         print(f"Refused: git keeps {len(tracked)} file(s) in {shown_path(folder)}; remove none.")
         return 2
+    import gc
+
+    gc.collect()  # close this process's stores in the folder (Windows cannot remove open files)
     entries = sorted(folder.iterdir())
+    busy: list[str] = []
+
+    def in_use(func, path, exc):  # shutil.rmtree's onexc: a file another program has open
+        if isinstance(exc, PermissionError):
+            busy.append(shown_path(path))
+        elif not (busy and func is os.rmdir):  # a folder still holding a file in use: kept
+            raise exc
+
     for e in entries:
         n = sum(1 for _ in e.rglob("*")) + 1 if e.is_dir() else 1
-        print(f"  removed {shown_path(e)}{'/' if e.is_dir() else ''} ({n} file(s) and folders)")
-    shutil.rmtree(folder)
+        before = len(busy)
+        if e.is_dir():
+            shutil.rmtree(e, **_onexc(in_use))
+        else:
+            try:
+                e.unlink()
+            except PermissionError:
+                busy.append(shown_path(e))
+        if len(busy) == before:
+            print(f"  removed {shown_path(e)}{'/' if e.is_dir() else ''} ({n} file(s) and folders)")
+    if busy:
+        print(
+            f"Not removed: {', '.join(busy)}, open in another program (on Windows a file in use "
+            "cannot be removed). Close that program (a database viewer, a Python session, "
+            "another concilium command) and run reset again; the rest is removed."
+        )
+        return 3
+    folder.rmdir()
     print(
         f"Removed {shown_path(folder)} ({len(entries)} entries): every lesson's state, the "
         "library copy, its store, export, dbt project and warehouse. The tutorial is at its "
         "default; git status shows nothing new."
     )
     return 0
+
+
+def _onexc(handler) -> dict:
+    """shutil.rmtree's error handler: ``onexc`` from Python 3.12, ``onerror`` before."""
+    if sys.version_info >= (3, 12):
+        return {"onexc": handler}
+    return {"onerror": lambda func, path, info: handler(func, path, info[1])}
 
 
 NO_PARAM_CQS = ("CQ06", "CQ10", "CQ11", "CQ13")
@@ -1188,7 +1222,7 @@ def score_data(engine: Engine, answers: dict, overlays=()) -> dict:
 
 def cmd_score(args) -> int:
     engine = load(args)
-    answers = json.loads(Path(args.answers).read_text())
+    answers = json.loads(Path(args.answers).read_text(encoding="utf-8"))
     s = score_data(engine, answers, args.add or [])
     print("Matching: pairs of records that belong to the same entity")
     print(f"  pairs in the answer key:         {s['true_pairs']}")
