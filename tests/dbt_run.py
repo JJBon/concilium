@@ -51,3 +51,35 @@ def place_packages(out: Path, packages: Path) -> None:
     """The packages in a generated project, as dbt deps would leave them."""
     shutil.copytree(packages / "datavault4dbt", out / "dbt_packages" / "datavault4dbt")
     shutil.copytree(out / "shim" / SHIM, out / "dbt_packages" / SHIM)
+
+
+def mf(project: Path, *args: str) -> subprocess.CompletedProcess:
+    """MetricFlow's mf in the project's directory, as a person runs it (offline: it reads the
+    project's warehouse file)."""
+    from concilium.model_dbt import mf_executable
+
+    env = dbt_env(DBT_PROFILES_DIR=str(project), DBT_SEND_ANONYMOUS_USAGE_STATS="false")
+    env.pop("DBT_PROJECT_DIR", None)
+    return subprocess.run(
+        [mf_executable(), *args], cwd=project, env=env, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=600,
+    )  # fmt: skip
+
+
+def mf_rows(project: Path, out: Path, *args: str) -> list[dict]:
+    """The rows of an mf query (``--csv``), as dicts of text."""
+    import csv
+
+    done = mf(project, "query", *args, "--csv", str(out))
+    assert done.returncode == 0, done.stdout[-2000:]
+    with open(out, newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def library_project(tmp: Path, packages: Path, **kw) -> Path:
+    """The accepted library model, its files in tmp/library, its project in tmp/dbt with the
+    packages in place."""
+    out = tmp / "dbt"
+    generate(load_model(accept(tmp / "library", **kw)), out)
+    place_packages(out, packages)
+    return out
