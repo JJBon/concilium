@@ -122,9 +122,9 @@ def test_the_windows_message_in_any_language_is_recognised(monkeypatch, tmp_path
 
 
 def test_a_lock_on_the_bytes_is_recognised_in_any_language(monkeypatch, tmp_path):
-    """DuckDB on Windows opens the file shared and locks its bytes: opening succeeds and only
-    reading fails, with ERROR_LOCK_VIOLATION (33). A Spanish message gives no English word to
-    match, so the read must be what recognises it (simulated, so it runs on every system)."""
+    """A locked byte refuses a read with ERROR_LOCK_VIOLATION (33). A Spanish message gives no
+    English word to match, so the read must recognise it (simulated, so it runs on every
+    system)."""
     import io
 
     import concilium.backend as backend
@@ -159,6 +159,17 @@ def test_a_real_holder_is_recognised_without_the_message(held):
     """On Windows, with a real second process holding the store, the file alone tells: no
     English word in the message is needed (the tester's Windows was in Spanish)."""
     assert _locked_by_another_program(str(held), "IO Error: (mensaje en otro idioma)")
+
+
+def test_the_probe_leaves_the_file_as_it_was(tmp_path, monkeypatch):
+    import concilium.backend as backend
+
+    store = tmp_path / "s.duckdb"
+    store.write_bytes(b"abc")
+    before = store.stat().st_mtime_ns
+    monkeypatch.setattr(backend.os, "name", "nt")
+    assert not _locked_by_another_program(str(store), "IO Error: (mensaje en otro idioma)")
+    assert store.read_bytes() == b"abc" and store.stat().st_mtime_ns == before
 
 
 def test_a_free_store_opens(tmp_path):

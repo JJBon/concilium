@@ -120,12 +120,13 @@ def _locked_by_another_program(where: str, message: str) -> bool:
         return True
     if os.name != "nt":
         return False
-    # DuckDB opens the file shared and locks its bytes (LockFileEx), so opening it here succeeds
-    # and only reading a locked byte fails (ERROR_LOCK_VIOLATION). The error number is the same
-    # in every language, unlike the message, so the file is read, not only opened.
+    # DuckDB shares its open file for reading only, so opening it here to read succeeds; opening
+    # it to write is refused (ERROR_SHARING_VIOLATION), and a locked byte would refuse a read
+    # (ERROR_LOCK_VIOLATION). The error numbers are the same in every language, unlike the
+    # message. "r+b" neither truncates nor writes: the file is left as it was.
     for f in (where, where + ".wal"):
         try:
-            with open(f, "rb") as fh:
+            with open(f, "r+b") as fh:
                 fh.read(1)
         except PermissionError as e:
             if getattr(e, "winerror", None) in _SHARING_VIOLATION:
