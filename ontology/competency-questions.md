@@ -54,15 +54,17 @@ model `concilium model suggest` drafts.
 | MQ03 | Which satellite holds attribute A, for which hub or link, from which source? | `phone`: `member_members` (from members) and `member_events` (from events), both of `member` | Satellite, parent, hasAttribute, Attribute, datatype, source |
 | MQ04 | Which metrics are defined, from which measures of which link or satellite, and which question does each answer? | `loans_per_month` (count of `loan_id`, Q2), `average_loan_days` (average of `days`, Q3), `late_fees` (sum of `late_fee`, Q4), all drafts on the link `loan` | Metric, measure, aggregation, timeDimension, timeGrain, groupBy, answers, Question, Bridge |
 | MQ05 | For each element of the model, which profile fact or question supports it, and who accepted it? | every one of the 22 elements has its evidence; nobody has accepted the draft yet | evidence, answers, acceptedBy, openQuestion, draft |
-| MQ06 | Which data tests apply to attribute A, and how many rows broke each at the last load? | (phase 3: the generated dbt tests) | Check, target, required, unique, allowedValue, datatype |
+| MQ06 | Which data tests apply to attribute A, and how many rows broke each at the last load? | on the generated project (`concilium model check --dbt DIR --tests`): `member_members.phone` has `not_null` (0 rows broke it); `loan.late_fee` has `not_null` and the cast count `concilium_casts` (0 each) | Check, target, required, unique, allowedValue, datatype; dbt: Test, testKind, onColumn, implements, status, failures |
 | MQ07 | For entity E, which reconciled value held for attribute A on date D, and from which records? | (phase 4: golden satellites and the point-in-time table) | GoldenSatellite, PointInTime, observedAt, versionedBy, hub |
 | MQ08 | When two entities merge or one splits, which link rows and metric results follow, and through which stable id? | (phase 4) | |
 | MQ09 | For attribute A, which survivorship order was suggested, on what evidence, and how many queue items were expected and seen? | (phase 5) | |
 | MQ10 | Who may steward hub H or attribute A? | (phase 5, with the authorisation hook) | |
-| MQ11 | Which dbt model, test, semantic model and metric implement each element and constraint of the model, and does every one trace back to an element? | (phase 3) | entityDefinition |
+| MQ11 | Which dbt model, test, semantic model and metric implement each element and constraint of the model, and does every one trace back to an element? | for the vault (phase 3): every hub, link, satellite, point-in-time table, attribute, check and source has its dbt nodes (`hub_member`, `nhl_loan`, `sat_member_members_v0`, ...), and no node traces to nothing; semantic models and metrics come in phase 4 | entityDefinition; dbt: Model, Column, Source, Test, implements, role, dependsOn, hasColumn, dataType, contractEnforced, refTo |
 
-MQ01-MQ05 have queries (`queries/mq01.rq` ... `mq05.rq`); the others get theirs with the phase
-that builds what they ask about.
+MQ01-MQ06 and MQ11 have queries (`queries/mq01.rq` ... `mq06.rq`, `mq11.rq`); MQ06 and MQ11
+run on the model's graph joined with its dbt project's (`concilium.dbt_check.joined_graph`;
+the `dbt:` terms are in `dbt.ttl`, the shapes that check the project in `dbt-shapes.ttl`). The
+others get theirs with the phase that builds what they ask about.
 
 ## Scope left out on purpose
 

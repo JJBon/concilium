@@ -35,6 +35,9 @@ dev = ["pytest>=8", "ruff>=0.5"]
 splink = ["splink>=5,<6"]  # the Splink adapter: train a model, and run it (concilium.splink_adapter)
 bench = ["splink>=5,<6"]  # the reference model in bench/public.py
 mcp = ["mcp>=2.4,<3"]  # the MCP server for agents (concilium mcp; docs/mcp.md)
+# running the generated dbt project (concilium model generate): dbt Core on DuckDB, with
+# MetricFlow for the semantic layer; pinned at the versions the phase 0 spike tested
+dbt = ["dbt-core==1.12.8", "dbt-duckdb==1.12.0", "dbt-metricflow==0.16.0"]
 
 [project.scripts]
 concilium = "concilium.cli:main"
@@ -45,6 +48,7 @@ packages = ["src/concilium"]
 [tool.hatch.build.targets.wheel.force-include]
 "ontology" = "concilium/ontology"
 "vocab" = "concilium/vocab"
+"dbt" = "concilium/dbt"
 
 [tool.ruff]
 line-length = 100

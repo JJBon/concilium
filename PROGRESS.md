@@ -13,6 +13,32 @@ A short log of what is done and what is next. Newest first.
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
 
+## 2026-12-30: modelling phase 3, the generated dbt project (#5)
+
+From docs/design/modelling.md, phase 3. Details in docs/modelling.md, section 6.
+
+- **`concilium model generate model.toml --out DIR`** (and `concilium.model_dbt.generate`)
+  writes a dbt project of the accepted elements: sources, staging with missing keys resolved by
+  `when_key_missing` and link columns by `refers_to` before hashing, datavault4dbt 2.4.0 hubs,
+  links, satellites and the point-in-time table, enforced contracts, data tests that report
+  counts, `meta.concilium` on every node, UTC, the time spine and ghost-free views for the
+  semantic layer, and the stable entity ids of each link row from an export. It refuses while an
+  `ask` or a `draft` remains (`--allow-drafts` for a first look) and names what blocks.
+- **The DuckDB shim** for datavault4dbt (`dbt/`, the `[dbt]` extra) now targets 2.4.0: the
+  phase 0 spike ran again and one port changed.
+- **One strict cast**: `datatypes.strict_sql` is the engine's `sql.typed` and the generated
+  project's cast test, checked against one table of 77 cases; contract types follow
+  `datatypes.sql_type`.
+- **`concilium model check model.toml --dbt DIR`** reads dbt's manifest as RDF (`ontology/dbt.ttl`)
+  and checks it with SHACL against the model (`ontology/dbt-shapes.ttl`): a hand edit that drops
+  a test or a column, or adds a model, is refused by name. MQ06 and MQ11 have their queries.
+- On the library, `dbt build` passes, a changed row becomes one new satellite row on the second
+  load, and the S11 store's export gives every loan its member and item entity ids
+  (`tests/test_model_dbt.py`, which needs dbt and skips without it).
+
+Next: phase 4, the semantic layer (MetricFlow metrics from the model's) and the golden
+satellites in the business vault.
+
 ## 2026-12-30: the library loads into one store (review 3, S11)
 
 Phase 2's last acceptance item. `concilium model entities` derives an entity type from each hub

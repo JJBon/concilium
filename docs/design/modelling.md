@@ -223,7 +223,8 @@ Core and `dbt-duckdb` until the packages above are known to work on v2. Versions
 
 The spike (datavault4dbt 2.0.0 on dbt-duckdb 1.12, MetricFlow 0.214) passed; the shim is 5 ported
 macros of about 40 lines, plus generated one-line delegates to the PostgreSQL versions for the other
-46. Generation must also:
+46. Phase 3 ran it again on datavault4dbt 2.4.0, which the generated project pins: one port
+(the control snapshot's series alias) changed, and the same counts came out. Generation must also:
 
 - put semantic models on small filtered views, never straight on vault tables: datavault4dbt's ghost
   records reach hubs, links, satellites and PITs and would be counted by metrics;

@@ -26,6 +26,11 @@ from .config import (
     datatype_kind,
 )
 
+# the one strict cast (concilium.datatypes), under the engine's names for it
+from .datatypes import instant_sql as instant
+from .datatypes import sql_type
+from .datatypes import strict_sql as typed
+
 # The built-in text normal form keeps the letters, marks and digits of every script (Unicode
 # classes, as DuckDB's regular expressions read them): "Ωμέγα" stays "ωμέγα", and "Bäcker" and
 # "Böcker" stay two names. Folding accents is a choice a definition makes with a normaliser
@@ -91,32 +96,6 @@ def staged_raw(et: EntityType, relation: str, extra: tuple[str, ...] = ()) -> st
 
 
 UNPARSED_TIME = "does not parse as a timestamp"
-
-# An ISO 8601 date or date-time: YYYY-MM-DD, then optionally T (or a space) and hh:mm, :ss and
-# up to 6 fractional digits (microseconds: no rounding), then optionally an offset (Z, +05:00,
-# +0500, -08). Hours 00 to 23 (no 24:00), no leap second, nothing else (infinity, epoch, names
-# of zones, a day or month of one digit).
-ISO_INSTANT = (
-    "[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\\.[0-9]"
-    "{1,6})?)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3])(?::?[0-5][0-9])?)?)?"
-)
-
-
-def instant(t: str) -> str:
-    """The UTC TIMESTAMP of a trimmed text ``t`` written as ISO 8601 (``ISO_INSTANT``), NULL for
-    anything else: a value with an offset is converted to UTC, one without is taken as UTC."""
-    base = f"REGEXP_EXTRACT({t}, '^([0-9-]{{10}}(?:[Tt ][0-9:.]+)?)', 1)"
-    off = f"REGEXP_EXTRACT({t}, '[Tt ][0-9:.]+([Zz]|[+-][0-9:]+)$', 1)"
-    hours = f"TRY_CAST(SUBSTRING({off}, 2, 2) AS BIGINT)"
-    mins = f"COALESCE(TRY_CAST(NULLIF(REGEXP_EXTRACT({off}, '^[+-][0-9]{{2}}:?([0-9]{{2}})$', 1), '') AS BIGINT), 0)"
-    shift = (
-        f"CASE WHEN {off} IN ('', 'Z', 'z') THEN 0 WHEN {off} LIKE '-%' THEN -({hours} * 60 + "
-        f"{mins}) ELSE {hours} * 60 + {mins} END"
-    )
-    return (
-        f"CASE WHEN REGEXP_FULL_MATCH({t}, {q(ISO_INSTANT)}) THEN TRY_CAST(REPLACE(REPLACE("
-        f"{base}, 'T', ' '), 't', ' ') AS TIMESTAMP) - TO_MINUTES({shift}) END"
-    )
 
 
 def unparsed_times(et: EntityType, relation: str, now) -> str:
@@ -1102,11 +1081,11 @@ def references(type_name: str, refs: list[dict]) -> str:
 #
 # An attribute may declare a datatype. Its text form stays what is matched, chosen, shown and
 # traced; the typed form sits next to it. A text casts only when it is written plainly in that
-# type (no rounding, no guessing): integer ``-12``; decimal(p,s) ``12.5`` with at most s digits
-# after the point and p - s before it; date ``2026-01-31``; timestamp as DuckDB reads one
-# (``2026-01-31 10:00:00``, ``2026-01-31T10:00``, a date alone at midnight); boolean
-# true/false, t/f, yes/no, y/n, 1/0 in any case. Any other text has no typed form, and is
-# counted (``Engine.cast_failures``).
+# type, under the one strict cast of ``concilium.datatypes`` (``typed`` is its ``strict_sql``):
+# integer ``-12``; decimal(p,s) ``12.5`` with at most s digits after the point and p - s
+# before it; date ``2026-01-31``; timestamp in ISO 8601 (``2026-01-31T10:00+05:00``, in UTC; a
+# date alone at midnight); boolean true/false, t/f, yes/no, y/n, 1/0 in any case. Any other
+# text has no typed form, and is counted (``Engine.cast_failures``).
 
 # one typed column per kind of datatype in <type>__values, so one table holds them all
 TYPED_COLUMNS = {
@@ -1116,48 +1095,6 @@ TYPED_COLUMNS = {
     "timestamp": ("value_timestamp", "TIMESTAMP"),
     "boolean": ("value_boolean", "BOOLEAN"),
 }
-
-
-def sql_type(datatype: str) -> str:
-    """The SQL type of a declared datatype (``decimal(8,2)`` -> ``DECIMAL(8, 2)``)."""
-    kind = datatype_kind(datatype)
-    if kind == "text":
-        return "VARCHAR"
-    if kind == "decimal":
-        p, sc = datatype[len("decimal(") : -1].split(",")
-        return f"DECIMAL({int(p)}, {int(sc)})"
-    return TYPED_COLUMNS[kind][1]
-
-
-def typed(expr: str, datatype: str) -> str:
-    """The typed form of a text (NULL when it does not cast plainly; see above)."""
-    kind = datatype_kind(datatype)
-    t = f"TRIM(CAST({expr} AS VARCHAR))"
-    if kind == "text":
-        return f"CAST({expr} AS VARCHAR)"
-    if kind == "integer":
-        return f"CASE WHEN REGEXP_FULL_MATCH({t}, '[+-]?[0-9]+') THEN TRY_CAST({t} AS BIGINT) END"
-    if kind == "decimal":
-        p, sc = (int(x) for x in datatype[len("decimal(") : -1].split(","))
-        frac = f"(\\.[0-9]{{0,{sc}}})?" if sc else "(\\.)?"
-        pattern = f"[+-]?0*[0-9]{{0,{p - sc}}}{frac}"
-        return (
-            f"CASE WHEN REGEXP_FULL_MATCH({t}, {q(pattern)}) AND REGEXP_MATCHES({t}, '[0-9]') "
-            f"THEN TRY_CAST({t} AS {sql_type(datatype)}) END"
-        )
-    if kind == "date":
-        return (
-            f"CASE WHEN REGEXP_FULL_MATCH({t}, '[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}') THEN "
-            f"TRY_CAST({t} AS DATE) END"
-        )
-    if kind == "timestamp":
-        return instant(t)
-    if kind == "boolean":
-        return (
-            f"CASE WHEN LOWER({t}) IN ('true', 't', 'yes', 'y', '1') THEN TRUE WHEN LOWER({t}) IN "
-            "('false', 'f', 'no', 'n', '0') THEN FALSE END"
-        )
-    raise ValueError(datatype)
 
 
 def typed_columns(et: EntityType, value: str, attribute: str) -> list[str]:
