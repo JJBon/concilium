@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import csv
+import gc
 import io
 import json
 import os
@@ -185,6 +186,7 @@ def run_command(cmd: str, state: Path) -> tuple[int, str]:
                 shutil.copy(argv[1], argv[2])
                 code = 0
             elif argv[0] == "rm":
+                gc.collect()  # close the stores earlier commands opened (Windows)
                 for p in argv[1:]:
                     Path(p).unlink(missing_ok=True)
                 code = 0
@@ -849,3 +851,30 @@ def test_lesson_14_reset_removes_only_the_tutorial_folder(tmp_path, capsys):
     assert "Removed" in out and "3 entries" in out and "The tutorial is at its default" in out
     assert tour.main(["reset", str(state)]) == 0  # nothing left: says so
     assert "Nothing to remove" in capsys.readouterr().out
+
+
+def test_lesson_14_reset_says_which_file_is_in_use(tmp_path, capsys, monkeypatch):
+    """On Windows a file another program has open cannot be removed: reset removes the rest,
+    names the file, says what to do and exits with 3, no traceback. (The error Windows gives
+    is raised by hand, so that it runs on every system.)"""
+    state = tmp_path / ".mdm-tutor"
+    (state / "library").mkdir(parents=True)
+    (state / "library" / "warehouse.duckdb").write_text("x", encoding="utf-8")
+    (state / "town.duckdb").write_text("x", encoding="utf-8")
+    (state / "progress.md").write_text("x", encoding="utf-8")
+    real_unlink, real_os_unlink = Path.unlink, os.unlink
+
+    def held(path, *a, **k):
+        if Path(path).suffix == ".duckdb":
+            raise PermissionError(13, "The process cannot access the file")
+        return real_os_unlink(path, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", lambda self, *a, **k: held(self, *a, **k))
+    monkeypatch.setattr(os, "unlink", held)
+    capsys.readouterr()
+    assert tour.main(["reset", str(state)]) == 3
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    out = capsys.readouterr().out
+    assert "Not removed:" in out and "town.duckdb" in out and "warehouse.duckdb" in out
+    assert "Close that program" in out and "Traceback" not in out
+    assert not (state / "progress.md").exists() and (state / "town.duckdb").exists()
