@@ -1102,11 +1102,17 @@ def check_columns(model: Model, data_dir: str | Path | None = None) -> tuple[lis
 def check_model(
     model: Model, *, data: bool | str | Path | None = None, graph: Graph | None = None
 ) -> CheckResult:
-    """Validate the model's RDF form against the model shapes (see the module text). With
-    ``data`` (True: the files at the model's paths; a directory: the files of those names in
-    it), also the columns it names against the files' headers (``check_columns``)."""
+    """Validate the model's RDF form against the model shapes (see the module text), and the
+    names its generated project would give (``model_dbt.name_collisions``: no two elements may
+    give one dbt or MetricFlow name). With ``data`` (True: the files at the model's paths; a
+    directory: the files of those names in it), also the columns it names against the files'
+    headers (``check_columns``)."""
+    from .model_dbt import name_collisions
+
     g = graph if graph is not None else model_graph(model)
     found = set(check_graph(g))
+    # the names the generated project would give: two elements must not give one (issue #35)
+    found |= set(name_collisions(model))
     notes: list[str] = []
     if data:
         bad, notes = check_columns(model, None if data is True else data)

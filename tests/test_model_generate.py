@@ -65,7 +65,7 @@ def test_a_draft_metric_blocks_by_name_and_an_unaccepted_one_is_left_out(tmp_pat
     sem = w.data["models/semantic/_semantic_models.yml"]
     assert [x["name"] for x in sem["metrics"]] == ["loans_per_month", "average_loan_days"]
     loan = next(x for x in sem["semantic_models"] if x["name"] == "loan")
-    assert [x["name"] for x in loan["measures"]] == ["loan_id_count", "days_average"]
+    assert [x["name"] for x in loan["measures"]] == ["loan_loan_id_count", "loan_days_average"]
 
 
 def test_only_accepted_elements_and_what_depends_on_them(tmp_path):

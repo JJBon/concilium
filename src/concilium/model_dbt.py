@@ -219,6 +219,11 @@ def plan(model: Model, *, allow_drafts: bool = False) -> Plan:
         metrics=tuple(metrics),
         checks=tuple(checks),
     )
+    # the part generated gives its own measure names (a measure's _by_<time> follows the
+    # metrics generated): checked again, as check_model checks the whole model
+    clash = name_collisions(sub)
+    if clash:
+        raise GenerateRefused([f"the model is not well formed: {c}" for c in clash])
     return Plan(sub, left, allow_drafts)
 
 
@@ -236,6 +241,115 @@ def _reconciled_link(model: Model, lk: Link) -> bool:
     record id, which the export's references name."""
     s = next(x for x in model.sources if x.name == lk.source)
     return len(s.record_id) == 1
+
+
+def generated_names(model: Model) -> list[tuple[str, str, str, str, Any]]:
+    """Every name the generated project would give, as (namespace, name, what, element, key):
+    dbt's models and seeds (one namespace for the whole project), MetricFlow's semantic models,
+    and MetricFlow's entities, dimensions and measures (one namespace: MetricFlow refuses a
+    name used for two kinds of element, and a measure name in two semantic models). ``element``
+    says which element of the model gives the name; ``key`` is what makes two entries one
+    node (the element for dbt and semantic models, the kind for entities and dimensions, the
+    measured attribute, aggregation and time for a measure). Names an element gives only in
+    some projects (a seed with ``--seed``, a model for rows held back) are listed too."""
+    out: list[tuple[str, str, str, str, Any]] = []
+    sources = {s.name: s for s in model.sources}
+    hubs = {h.name: h for h in model.hubs}
+
+    def dbt(name: str, who: str, what: str = "dbt model") -> None:
+        out.append(("dbt", name, what, who, who))
+
+    def element(name: str, what: str, who: str, key: Any = None) -> None:
+        out.append(("metricflow", name, f"MetricFlow {what}", who, key or what))
+
+    for name in ("metricflow_time_spine", *(("control_snap_v0", "control_snap_v1")
+                                            if model.pits else ())):  # fmt: skip
+        dbt(name, "the generated project")
+    for s in model.sources:
+        who = f"source {s.name!r}"
+        dbt(s.name, who, "dbt seed (with --seed)")
+        dbt(f"prep_{s.name}", who)
+        dbt(f"stg_{s.name}", who)
+        if any(s.name in h.sources for h in model.hubs):
+            dbt(f"held_{s.name}", who)
+            dbt(f"keyed_{s.name}", who)
+    looked_up = {hub for lk in model.links for col, hub in zip(lk.columns, lk.hubs, strict=False)
+                 if hub in hubs and _looked_up(model, lk, hubs[hub], col)}  # fmt: skip
+    for h in model.hubs:
+        who = f"hub {h.name!r}"
+        for name in (hub_model(h.name), f"{h.name}_rows", golden_model(h.name),
+                     f"{h.name}_ids", hub_view(h.name)):  # fmt: skip
+            dbt(name, who)
+        if h.when_key_missing:
+            dbt(f"key_{h.name}", who)
+        if h.name in looked_up:
+            dbt(f"keys_{h.name}", who)
+        out.append(("semantic model", h.name, "MetricFlow semantic model", who, who))
+        element(h.name, "entity", who)
+        element(HUB_TIME, "dimension", who)
+        for a, (_dt, sat) in hub_dimensions(model, h).items():
+            element(a, "dimension", f"attribute {a!r} of satellite {sat!r}")
+    for lk in model.links:
+        who = f"link {lk.name!r}"
+        dbt(link_model(lk), who)
+        dbt(f"{lk.name}_rows", who)
+        for col in lk.columns:
+            if lk.refers_to.get(col):
+                dbt(f"ref_{lk.name}__{col}", who)
+        if lk.source not in sources or not _reconciled_link(model, lk):
+            continue
+        dbt(f"{lk.name}_entities", who)
+        dbt(link_view(lk.name), who)
+        out.append(("semantic model", lk.name, "MetricFlow semantic model", who, who))
+        element(lk.name, "entity", who)
+        seen = {lk.name}
+        for col, hub in zip(lk.columns, lk.hubs, strict=False):
+            element(hub if hub not in seen else col, "entity", who)
+            seen.add(hub if hub not in seen else col)
+        element(LINK_TIME, "dimension", who)
+        if lk.kind == "transaction":
+            for a, dt in lk.payload.items():
+                if a not in lk.personal and _known_type(dt) in ("text", "date", "timestamp"):
+                    element(a, "dimension", f"attribute {a!r} of link {lk.name!r}")
+    for s in model.satellites:
+        who = f"satellite {s.name!r}"
+        dbt(sat_model(s.name), who)
+        dbt(f"sat_{s.name}", who)
+    for p in model.pits:
+        dbt(f"pit_{p.hub}", f"point-in-time {p.name!r}")
+    names = measure_names(model)
+    for mt in model.metrics:
+        key = (_measure_owner(model, mt), mt.of_kind, mt.of, mt.column, mt.agg, _measure_time(mt))
+        element(names[mt.name], "measure", f"metric {mt.name!r}", key)
+    return out
+
+
+def _known_type(datatype: str) -> str | None:
+    try:
+        return parse_datatype(datatype)
+    except Exception:  # the model shapes report a datatype they do not know
+        return None
+
+
+def name_collisions(model: Model) -> list[str]:
+    """Two elements whose generated dbt or MetricFlow names would be the same (issue #35), each
+    pair named: ``generated_names`` entries of one namespace and name with different keys.
+    dbt refuses two nodes of one name; MetricFlow refuses a measure name in two semantic models
+    and a name used for two kinds of element (an entity, a dimension, a measure)."""
+    by: dict[tuple[str, str], list[tuple[str, str, Any]]] = {}
+    for space, name, what, who, key in generated_names(model):
+        have = by.setdefault((space, name), [])
+        if not any(k == key and w == who for _, w, k in have):
+            have.append((what, who, key))
+    out = []
+    for (_space, name), have in by.items():
+        if len({repr(k) for _, _, k in have}) < 2:
+            continue
+        (what, who, key), *rest = have
+        others = [f"the {w} of {o}" for w, o, k in rest if k != key]
+        out.append(f"{who}: its {what} {name} has the same name as {' and '.join(others)}: "
+                   "rename one of them")  # fmt: skip
+    return sorted(out)
 
 
 def hub_model(h: str) -> str:
@@ -1880,34 +1994,56 @@ def _semantic_views(w: _Writer, m: Model, iri: _Iris) -> list[dict]:
     return docs
 
 
-def _measure_name(mt) -> str:
-    return f"{mt.column}_{MF_AGG[mt.agg]}"
+def _measure_owner(m: Model, mt) -> str:
+    """The semantic model a metric's measure is in: its link, or its satellite's hub."""
+    if mt.of_kind == "link":
+        return mt.of
+    return next((s.parent for s in m.satellites if s.name == mt.of), mt.of)
+
+
+def _measure_time(mt) -> str:
+    return mt.time or (LINK_TIME if mt.of_kind == "link" else HUB_TIME)
+
+
+def measure_names(m: Model) -> dict[str, str]:
+    """The MetricFlow measure of each metric, by the metric's name. A measure is one attribute's
+    aggregation in time by one dimension, named ``<semantic model>_<column>_<aggregation>``:
+    qualified by the link (or the hub) it is in, since MetricFlow needs measure names unique
+    across semantic models and two links can share a column name (issue #35; ``credit_note``
+    and ``accrual`` both have ``amount``: ``credit_note_amount_sum``, ``accrual_amount_sum``).
+    The same column and aggregation in another time adds ``_by_<time>``. Metrics that measure
+    the same attribute the same way in the same time share one measure. The metric names stay
+    as the model declares them: they are what people query. A name that two measures would
+    still share is refused by the model check (``name_collisions``)."""
+    named: dict[tuple, str] = {}
+    out = {}
+    for mt in m.metrics:
+        owner, time = _measure_owner(m, mt), _measure_time(mt)
+        key = (owner, mt.of_kind, mt.of, mt.column, mt.agg, time)
+        if key not in named:
+            name = f"{owner}_{mt.column}_{MF_AGG.get(mt.agg, mt.agg)}"
+            if any(k[:5] == key[:5] for k in named):  # this attribute, in another time
+                name = f"{name}_by_{time}"
+            named[key] = name
+        out[mt.name] = named[key]
+    return out
 
 
 def _semantic_models(w: _Writer, m: Model, iri: _Iris) -> None:
     """MetricFlow's semantic models and metrics (``_semantic_models.yml``): an entity per hub,
     keyed by stable entity id, with its current reconciled values as dimensions; a semantic
     model per reconciled link, its foreign entities the stable ids it points to, its dates and
-    text as dimensions; a measure per (column, aggregation, time) the metrics use; a simple
-    metric per ``[[metrics]]`` element. Each names its element (``meta.concilium``)."""
+    text as dimensions; a measure per (attribute, aggregation, time) the metrics use, named by
+    ``measure_names``; a simple metric per ``[[metrics]]`` element. Each names its element
+    (``meta.concilium``)."""
     measures: dict[str, list[dict]] = {}  # by semantic model
     metrics = []
+    names = measure_names(m)
     for mt in m.metrics:
-        if mt.of_kind == "link":
-            owner, a_iri = mt.of, iri.attribute("link", mt.of, mt.column)
-            fallback = LINK_TIME
-        else:
-            owner = next(s.parent for s in m.satellites if s.name == mt.of)
-            a_iri, fallback = iri.attribute("satellite", mt.of, mt.column), HUB_TIME
-        name = _measure_name(mt)
-        time = mt.time or fallback
+        owner, time = _measure_owner(m, mt), _measure_time(mt)
+        a_iri = iri.attribute(mt.of_kind, mt.of, mt.column)
+        name = names[mt.name]
         have = measures.setdefault(owner, [])
-        same = [x for x in have if x["name"] == name]
-        # a measure is one attribute's aggregation in time by one dimension: keyed by the
-        # attribute's IRI too, so two attributes never share one
-        if same and (same[0]["agg_time_dimension"] != time
-                     or same[0]["config"]["meta"]["concilium"] != str(a_iri)):  # fmt: skip
-            name = f"{name}_by_{time}"
         if not any(x["name"] == name for x in have):
             have.append(
                 {
