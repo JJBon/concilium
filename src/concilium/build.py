@@ -12,7 +12,10 @@
 4. **check**: the project against the model, through the ontology (``concilium model check
    --dbt``): vault, reconciled and semantic layers.
 
-It stops at the first step that fails, with a plain message, and prints counts only; when dbt or MetricFlow fails, the message shows their first errors
+Before step 1, the model is checked as ``concilium model generate`` checks it (well formed,
+accepted by a person: issue #36); nothing is loaded from a model that cannot be generated, and
+nothing here accepts an element. It stops at the first step that fails, with a plain message,
+and prints counts only; when dbt or MetricFlow fails, the message shows their first errors
 without a row's values (``tool_errors``, issue #35). The project is generated beforehand
 (``concilium model generate``) and its packages fetched once (``dbt deps``, the only step that
 needs the network). Nothing here decides for a person: open items stay open, and are counted.
@@ -280,11 +283,30 @@ def build(
     from .config import ConfigError
     from .engine import DefinitionChanged
     from .model import load_model
-    from .model_dbt import MARKER
+    from .model_dbt import MARKER, GenerateRefused, plan
     from .model_store import load, summary
 
     dbt_dir = Path(dbt_dir)
     export = Path(export) if export else dbt_dir / EXPORT_NAME
+    # the model first (issue #36): well formed, and accepted by a person, as model generate
+    # says; nothing here accepts an element
+    try:
+        m = load_model(model_path)
+    except ConfigError as e:
+        raise BuildFailed("model", str(e)) from None
+    try:
+        plan(m)
+    except GenerateRefused as e:
+        raise BuildFailed(
+            "model",
+            "\n".join(
+                [
+                    f"the model {Path(model_path).name} cannot be built yet "
+                    f"({len(e.reasons)}); nothing was loaded:",
+                    *e.explain(limit=8),
+                ]
+            ),
+        ) from None
     if load_date is not None:
         try:
             if not _DAY.match(load_date):
@@ -294,10 +316,6 @@ def build(
             raise BuildFailed(
                 "load", f"--load-date {load_date!r} is not a day YYYY-MM-DD"
             ) from None
-    try:
-        m = load_model(model_path)
-    except ConfigError as e:
-        raise BuildFailed("load", str(e)) from None
     if not (dbt_dir / MARKER).is_file():
         raise BuildFailed(
             "dbt build",

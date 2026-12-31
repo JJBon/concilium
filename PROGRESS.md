@@ -13,6 +13,14 @@ A short log of what is done and what is next. Newest first.
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
 
+## 2026-12-31: `concilium build` on a model nobody accepted (#36)
+
+A field test ran `concilium build` on a committed example, a draft, and was told that the
+project was not generated. The build now checks the model first, as `model generate` does, and
+stops before loading anything with the same explanation: how many elements are not accepted,
+the first few, and that a person reviews them and sets `accepted_by` (exit 2, as for an invalid
+model). It never accepts an element. `model generate` ends its list with the same line.
+
 ## 2026-12-31: two links with one column name (#35)
 
 A field test on Windows summed a column `amount` on two links: both measures were named

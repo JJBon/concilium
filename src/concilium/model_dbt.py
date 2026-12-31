@@ -88,6 +88,7 @@ NOT_GHOST = "{col} NOT IN ('" + UNKNOWN_KEY + "', '" + ERROR_KEY + "')"
 # only when the run names one
 EXPORT_ON = "var('concilium_export', '') != ''"
 _MF_NAME = re.compile(r"^[a-z][a-z0-9_]*[a-z0-9]$")
+NOT_ACCEPTED = "not accepted by a person (accepted_by)"
 
 
 class GenerateRefused(Exception):
@@ -96,6 +97,24 @@ class GenerateRefused(Exception):
     def __init__(self, reasons: list[str]):
         super().__init__("; ".join(reasons))
         self.reasons = reasons
+
+    def explain(self, limit: int | None = None) -> list[str]:
+        """What blocks, for a person (``model generate`` and ``build`` say it the same way,
+        issue #36): the reasons (the first ``limit``), and when elements are not accepted, how
+        many and that a person reviews and accepts them. Nothing accepts an element for them."""
+        shown = self.reasons if limit is None else self.reasons[:limit]
+        out = [f"  - {r}" for r in shown]
+        if len(shown) < len(self.reasons):
+            out.append(f"  ... and {len(self.reasons) - len(shown)} more (concilium model "
+                       "generate lists each one)")  # fmt: skip
+        n = sum(1 for r in self.reasons if r.endswith(NOT_ACCEPTED))
+        if n:
+            out.append(
+                f"{n} element{'' if n == 1 else 's'} {'is' if n == 1 else 'are'} not accepted "
+                'by a person: a person reviews each one and sets accepted_by = "<their name>" '
+                "on the ones they accept (concilium model check counts them)"
+            )
+        return out
 
 
 # ---------------------------------------------------------------------------- what is generated
@@ -120,7 +139,7 @@ def plan(model: Model, *, allow_drafts: bool = False) -> Plan:
 
     def ok(kind: str, e, needs: Iterable[tuple[str, str, set[str]]] = ()) -> bool:
         if not allow_drafts and not e.accepted_by:
-            left.append(f"{kind} {e.name!r}: not accepted by a person (accepted_by)")
+            left.append(f"{kind} {e.name!r}: {NOT_ACCEPTED}")
             return False
         for what, name, have in needs:
             if name not in have:

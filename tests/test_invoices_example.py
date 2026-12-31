@@ -374,3 +374,33 @@ def test_a_failed_dbt_build_says_what_dbt_said(two_amounts, tmp_path):
     assert "Parsing Error: Semantic Manifest validation failed." in text
     assert "for its whole output (the warehouse is the last good build's)" in text
     assert "999" not in text  # counts and messages, never a value (tax ids are 999...)
+
+
+# ------------------------------------------------------------------ issue #36: a model nobody accepted
+
+
+def test_build_on_a_model_nobody_accepted_says_so_and_accepts_nothing(tmp_path, capsys):
+    """``concilium build`` on the committed draft: it checks the model before anything else and
+    stops as model generate does (exit 2, as for an invalid model), loading nothing; a person
+    accepts the elements, never the build."""
+    from concilium import cli
+
+    before = (INVOICES / "model.toml").read_bytes()
+    store, out = tmp_path / "store.duckdb", tmp_path / "dbt"
+    args = ["build", str(INVOICES / "model.toml"), "--db", str(store), "--dbt", str(out)]
+    assert cli.main(args) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: model: the model model.toml cannot be built yet (30); "
+                          "nothing was loaded:\n  - no hub can be generated\n")  # fmt: skip
+    assert "  - hub 'customer': not accepted by a person (accepted_by)" in err
+    assert "  ... and 22 more (concilium model generate lists each one)" in err
+    assert ('29 elements are not accepted by a person: a person reviews each one and sets '
+            'accepted_by = "<their name>" on the ones they accept') in err  # fmt: skip
+    assert "is not a generated project" not in err
+    assert not store.exists() and not out.exists()
+    assert (INVOICES / "model.toml").read_bytes() == before  # nothing accepted
+    # model generate gives the same explanation, each reason listed
+    assert cli.main(["model", "generate", str(INVOICES / "model.toml"), "--out", str(out)]) == 2
+    gen = capsys.readouterr().err
+    assert "  - check 'accrual.amount': not accepted by a person (accepted_by)" in gen
+    assert "29 elements are not accepted by a person" in gen and not out.exists()

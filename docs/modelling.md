@@ -383,7 +383,22 @@ concilium build model.toml --db store.duckdb --dbt dbt [--export FILE] [--load-d
 
 One build, in order, stopping at the first step that fails with a plain message (exit 1 when
 dbt or the check found a problem, 2 on an error, 3 when the store stays busy past
-`--busy-timeout`, default 30 s), and printing counts only:
+`--busy-timeout`, default 30 s), and printing counts only.
+
+First, before anything is loaded, the model is checked as `concilium model generate` checks it:
+it must be well formed, and its elements accepted by a person. A model nobody has accepted
+(a draft, as the examples are committed) stops the build with what `generate` says, exit 2:
+
+```
+error: model: the model model.toml cannot be built yet (30); nothing was loaded:
+  - no hub can be generated
+  - source 'customers': not accepted by a person (accepted_by)
+  ...
+  ... and 22 more (concilium model generate lists each one)
+29 elements are not accepted by a person: a person reviews each one and sets accepted_by = "<their name>" on the ones they accept (concilium model check counts them)
+```
+
+The build never accepts an element. Then:
 
 1. **load**: the model's files into the store (`concilium model load`): the engine matches and
    reconciles each hub, keeping people's decisions; open items are counted, never decided;
