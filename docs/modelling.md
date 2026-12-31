@@ -3,13 +3,15 @@
 From raw files to a **Data Vault model as code**: a `model.toml` with hubs, links, satellites, a
 point-in-time table, data checks and metrics, each with the evidence behind it. Concilium
 **suggests** the model from measured facts; a **person** accepts or edits each element. Nothing is
-generated from a model nobody accepted. The design, and the phases still to come (the dbt project,
-the business vault, MetricFlow metrics), are in [design/modelling.md](design/modelling.md).
+generated from a model nobody accepted. The design, and the phases still to come (the golden
+satellites in the vault, bridges, MetricFlow metrics), are in [design/modelling.md](design/modelling.md).
 
 ```
 concilium profile members.csv events.csv loans.csv        # each file, then across the files
 concilium model suggest members.csv events.csv loans.csv --questions questions.md --out model.toml
 concilium model check model.toml                          # the form, the shapes, the files' headers
+concilium model generate model.toml --out dbt             # the dbt project of the accepted model
+concilium model check model.toml --dbt dbt --parse        # the dbt project against the model
 ```
 
 The worked example is a made-up library in [`examples/library/`](../examples/library/): its
@@ -157,6 +159,93 @@ duplicate queued), `item` (from the loans, by item code; 108) and `loan` (300, e
 references that all resolve, 16 of them by attendee id). `concilium export` then writes the
 golden satellites, references and id registry of all three.
 
+## 6. Generate the dbt project
+
+```
+pip install 'concilium[dbt]'                 # dbt-core, dbt-duckdb, dbt-metricflow, pinned
+concilium model generate model.toml --out dbt [--allow-drafts] [--data DIR]
+cd dbt && dbt deps && dbt build
+```
+
+`model generate` writes a dbt project (dbt Core on DuckDB, through `dbt-duckdb`) for the
+**accepted** elements of the model, in the Data Vault form of
+[datavault4dbt](https://github.com/ScalefreeCOM/datavault4dbt) 2.4.0 (Scalefree, Apache-2.0),
+which `packages.yml` pins. datavault4dbt has no DuckDB support, so Concilium ships a small
+shim for it (`dbt/datavault4dbt_duckdb_shim`, copied into the project): a few macros ported
+to DuckDB, and one-line delegates to the PostgreSQL versions for the rest. `dbt deps` fetches
+datavault4dbt from dbt Hub, so it needs the network once; nothing else does.
+
+It refuses, and writes nothing, while an element it would generate is an `ask` or a `draft`,
+naming each one; `--allow-drafts` writes a first look from the drafts (the project's
+`concilium-generated.json` says so). An element nobody accepted is left out, with what depends
+on it; metrics and bridges are left out too (the semantic layer is phase 4), and listed.
+Generating again replaces what it wrote before and removes what it no longer writes; a folder
+it did not write is refused. Edit the model, not the project.
+
+What the project holds (`concilium.model_dbt` has the details):
+
+- `models/sources.yml`: each source file, read as text (`read_csv`, all columns as `VARCHAR`)
+  from the folder in the `concilium_data` variable (the model file's folder unless `--data`).
+- `models/staging/`: per source, `prep_<source>` normalises the business keys (the engine's
+  normal form) and resolves a missing key by the hub's `when_key_missing` columns
+  (`key_<hub>`: only a combination that names one key), and each link column through its
+  `refers_to` record ids (`ref_<link>__<column>`), **before** datavault4dbt hashes anything;
+  rows of a hub's own source that still have no key are held back (`held_<source>`, a count
+  in the tests), never staged. Then datavault4dbt's stage (`stg_<source>`): hash keys, hash
+  diffs, load date (the source's `observed_at`, or the run's time), record source.
+- `models/raw_vault/`: a hub per hub (`hub_<hub>`), a link per link (`link_<link>`, or
+  `nhl_<link>` for a transaction link, with its payload), and a satellite per satellite
+  (`sat_<sat>_v0`, insert-only: a changed source row is a new satellite row on the next load;
+  `sat_<sat>` adds the current flag).
+- `models/business_vault/`: the point-in-time table per hub of `[[business_vault]] pit`, over
+  its satellites, with the control snapshot (one row per day).
+- `models/semantic/`: views of the hubs and links without datavault4dbt's ghost records, and
+  the time spine, for the semantic layer to come.
+- `models/reconciled/`: with `--vars '{concilium_export: export.duckdb}'`, each link's rows with
+  the stable entity id of each hub they point to, from a Concilium export
+  (`concilium model load`, then `concilium export`); off without it, so the vault builds without
+  Concilium.
+- Contracts: every vault model's columns and types, enforced by dbt. Each attribute's type comes
+  from its datatype by the one strict cast rule (`concilium.datatypes`, the same as the
+  profiler's and the engine's): a text that is not one fails a `concilium_casts` test, by count.
+- Data tests: unique and not-null hash keys, a relationships test from each link and satellite
+  to its parents, and each check's tests (`required`, `unique`, `values`), with ghost rows left
+  out. Failures are counts; no failing row is stored (`store_failures` is off).
+- `meta.concilium` on every model, column, source and test: the IRI of the model element it
+  implements (`concilium_role` says how).
+- `profiles.yml`: DuckDB with `TimeZone` set to UTC (the warehouse file is
+  `$CONCILIUM_WAREHOUSE`, default `warehouse.duckdb`); dbt's usage statistics are off.
+
+The library gives 28 models (plus `loan_entities` with an export) and 42 tests; on a
+second load with one changed member row, that member's satellite gains one row and nothing else
+changes. Run dbt from the project folder: the source paths are relative to it.
+
+### Check the project against the model
+
+```
+concilium model check model.toml --dbt dbt [--parse] [--tests]
+```
+
+dbt writes `target/manifest.json` when it parses the project. `--dbt` maps it onto RDF (the
+`dbt:` vocabulary, `ontology/dbt.ttl`), joins it with the model's (the elements a generation
+takes; all of them for a project generated from drafts), and checks it with the shapes in
+`ontology/dbt-shapes.ttl`: every hub, link, satellite and point-in-time table has its one dbt
+model with its tests, every link and satellite depends on its parents, every attribute has its
+column in the type its datatype gives, every vault model enforces its contract, every check has
+its tests, and every dbt node implements an element of the model. A hand edit is named:
+
+```
+The dbt project in dbt does not match the model 'library' (3):
+  - attribute 'phone' of satellite 'member_members': no column of sat_member_members_v0 implements it with the contract type VARCHAR
+  - dbt model 'by_hand' (models/raw_vault/by_hand.sql): implements no element of the model (it has no meta.concilium): drift; ...
+  - hub 'member': its hub model hub_member has no unique test on its hash key hk_member_h
+```
+
+and the command exits with 1. `--parse` runs `dbt parse` first, so the manifest is the
+project's as it is now. `--tests` lists, per attribute, the data tests on it and how many rows
+broke each at the last run (from `target/run_results.json`; MQ06). The Python form is
+`concilium.dbt_check.check_dbt(model, directory)`.
+
 ## The model file
 
 | Section | Keys |
@@ -189,4 +278,7 @@ The modelling layer answers MQ01-MQ05 (listed in
 the model's RDF form (`ontology/queries/mq01.rq` ... `mq05.rq`): the hubs and their keys, the
 links and their columns, which satellite holds an attribute, the metrics and the questions they
 answer, and each element's evidence and who accepted it. `tests/test_model_suggest.py` checks
-them against the library's answer key.
+them against the library's answer key. MQ06 (the data tests on each attribute, and how many rows broke
+each) and MQ11 (the dbt nodes that implement each element, and any node that traces back to
+none) run on the model's graph joined with its dbt project's (`concilium.dbt_check.joined_graph`;
+`ontology/queries/mq06.rq`, `mq11.rq`); `tests/test_model_dbt.py` checks them on the library.

@@ -107,6 +107,7 @@ From PyPI (Python 3.11 or later):
 pip install concilium              # the engine and the concilium command
 pip install 'concilium[mcp]'       # optional: the MCP server for agents (concilium mcp)
 pip install 'concilium[splink]'    # optional: the Splink adapter (the probabilistic tier)
+pip install 'concilium[dbt]'       # optional: dbt, dbt-duckdb, MetricFlow (concilium model generate)
 ```
 
 ```python
@@ -227,8 +228,17 @@ accepts each element; the `mdm-model` skill goes through them one at a time. The
 is a made-up library in `examples/library/`. `concilium model load model.toml --db store.duckdb`
 then loads every file into one store, an entity type per hub and link, with definitions derived
 from the model (`concilium model entities` writes them). See
-[docs/modelling.md](https://github.com/JJBon/concilium/blob/main/docs/modelling.md); generating a
-dbt project from the model is designed in
+[docs/modelling.md](https://github.com/JJBon/concilium/blob/main/docs/modelling.md).
+
+`concilium model generate model.toml --out dbt` (with `pip install 'concilium[dbt]'`) writes a
+dbt project of the accepted elements only: staging with missing keys and references resolved
+first, then hubs, links, satellites and the point-in-time table with datavault4dbt 2.4.0 and a
+small DuckDB shim shipped with Concilium, contracts typed by the same strict cast rule as the
+engine, data tests that report counts, `meta.concilium` on every node, and, with an export, each
+link row's stable entity ids. It refuses while an element is an `ask` or a `draft`.
+`concilium model check model.toml --dbt dbt` reads dbt's manifest as RDF and checks it with SHACL
+against the model, so a hand edit that drops a test or a column is refused by name. The semantic
+layer (MetricFlow metrics from the model's) is designed in
 [docs/design/modelling.md](https://github.com/JJBon/concilium/blob/main/docs/design/modelling.md)
 and not built yet.
 
