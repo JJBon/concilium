@@ -76,9 +76,9 @@ MANIFEST = {
         "model.datavault4dbt.x": {"resource_type": "model", "package_name": "datavault4dbt",
                                   "name": "x"},
     },
+    # parsed without an export: the export's source (concilium) is not enabled, so the golden
+    # satellites, reconciled and semantic layers are off; checked with vault_only (below)
     "sources": {},
-    # parsed without an export: dbt lists what is built from one as disabled, and the golden
-    # satellites, reconciled and semantic layers are not checked (test_semantic_layer.py)
     "disabled": {"source.shop.concilium.customer__golden_current": [{}]},
 }  # fmt: skip
 
@@ -97,18 +97,28 @@ def write(project, manifest, results=None):
         (t / "run_results.json").write_text(json.dumps(results), encoding="utf-8")
 
 
-def check(project):
-    return check_dbt(load_model(project / "model.toml"), project / "dbt").violations
+def check(project, vault_only=True):
+    return check_dbt(load_model(project / "model.toml"), project / "dbt",
+                     vault_only=vault_only).violations  # fmt: skip
 
 
 def test_parsed_with_an_export_the_golden_satellite_and_semantic_model_are_required(project):
     m = copy.deepcopy(MANIFEST)
-    del m["disabled"]  # nothing disabled: the project was parsed with an export
+    del m["disabled"]  # parsed with an export: its source is enabled
+    m["sources"] = {"source.shop.concilium.customer__golden_current": {
+        "resource_type": "source", "package_name": "shop", "name": "customer__golden_current",
+        "source_name": "concilium", "original_file_path": "models/business_vault/x.yml",
+        "config": meta("hub/customer", "export")}}  # fmt: skip
     write(project, m)
-    assert check(project) == [
+    gone = ": the model generates it, and it is not in the project's semantic manifest " \
+           "(removed, renamed or disabled): edit the model and generate again"  # fmt: skip
+    assert check(project, vault_only=False) == [
+        "dimension 'reconciled_at' of semantic model 'customer'" + gone,
+        "entity 'customer' of semantic model 'customer'" + gone,
         "hub 'customer': has no golden satellite model in the dbt project (its reconciled values, "
         "by stable entity id)",
         "hub 'customer': has no semantic model in the dbt project",
+        "semantic model 'customer'" + gone,
     ]
 
 
@@ -178,9 +188,39 @@ def test_drift_is_named(project):
     ]
 
 
+def test_without_an_export_the_check_fails_unless_vault_only(project):
+    """Review 4, S8: the layers built from an export were not checked: not a pass."""
+    write(project, MANIFEST)
+    (v,) = check(project, vault_only=False)
+    assert v.startswith("the project was parsed without an export") and "--vault-only" in v
+    assert check(project) == []
+
+
+def test_a_disabled_node_is_named_when_parsed_with_an_export(project):
+    """Review 4, M1 and S5: with an export nothing the generator writes is off."""
+    m = copy.deepcopy(MANIFEST)
+    m["sources"] = {"source.shop.concilium.customer__golden_current": {"name": "x"}}
+    m["disabled"] = {
+        "metric.shop.fees": [
+            {
+                "name": "fees",
+                "package_name": "shop",
+                "original_file_path": "models\\semantic\\s.yml",
+            }
+        ]
+    }
+    write(project, m)
+    found = check(project, vault_only=False)
+    assert (
+        "MetricFlow metric 'fees' (models/semantic/s.yml): disabled (enabled: false) by "
+        "hand; the model generates it enabled: edit the model and generate again" in found
+    )
+
+
 def test_cli(project, capsys):
     write(project, MANIFEST)
-    args = ["model", "check", str(project / "model.toml"), "--dbt", str(project / "dbt")]
+    args = ["model", "check", str(project / "model.toml"), "--dbt", str(project / "dbt"),
+            "--vault-only"]  # fmt: skip
     assert cli.main(args) == 0
     out = capsys.readouterr().out
     assert "matches the model 'shop' (1 models, 2 columns, 2 tests checked)" in out

@@ -16,17 +16,31 @@ It stops at the first step that fails, with a plain message, and prints counts o
 project is generated beforehand (``concilium model generate``) and its packages fetched once
 (``dbt deps``, the only step that needs the network). Nothing here decides for a person: open
 items stay open, and are counted.
+
+**All or nothing.** Steps 2 to 4 work in ``DIR/.concilium-build/``: the export is written there,
+dbt builds a copy of the warehouse there (its own ``target/``), MetricFlow validates that copy,
+and the check reads it, with the engine's record counts compared with the warehouse's (per
+source, and per reconciled link). Only when all of it passes do the new warehouse, ``target/``
+and export replace the old ones. After a failed build, the project's warehouse, ``target/``
+and export are the last good build's, whole, so MetricFlow answers as it did before; the store
+keeps what step 1 loaded (a person's decisions are never undone), and the next build tries
+again.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import re
+import shutil
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 EXPORT_NAME = "concilium-export.duckdb"
+BUILDING = ".concilium-build"  # where a build works until it has passed
 
 
 class BuildFailed(Exception):
@@ -38,10 +52,14 @@ class BuildFailed(Exception):
         self.code = code
 
 
-def _run(cmd: list[str], cwd: Path, timeout: int = 1800) -> subprocess.CompletedProcess:
+def _run(
+    cmd: list[str], cwd: Path, timeout: int = 1800, **env_extra: str
+) -> subprocess.CompletedProcess:
     from .model_dbt import dbt_env
 
-    env = dbt_env(DBT_PROFILES_DIR=str(cwd.resolve()), DBT_SEND_ANONYMOUS_USAGE_STATS="false")
+    env = dbt_env(
+        DBT_PROFILES_DIR=str(cwd.resolve()), DBT_SEND_ANONYMOUS_USAGE_STATS="false", **env_extra
+    )
     env.pop("DBT_PROJECT_DIR", None)
     return subprocess.run(
         cmd, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8",
@@ -57,10 +75,17 @@ def export_vars(export: str | Path, load_date: str | None = None) -> str:
     return json.dumps(v)
 
 
-def _results(dbt_dir: Path) -> dict[str, int]:
+def warehouse_path(dbt_dir: Path) -> Path:
+    """The warehouse file the project's profile names (``$CONCILIUM_WAREHOUSE``, default
+    ``warehouse.duckdb``, relative to the project)."""
+    p = Path(os.environ.get("CONCILIUM_WAREHOUSE") or "warehouse.duckdb")
+    return p if p.is_absolute() else dbt_dir / p
+
+
+def _results(target: Path) -> dict[str, int]:
     """The last run's nodes by status (counts only)."""
     try:
-        data = json.loads((dbt_dir / "target" / "run_results.json").read_text(encoding="utf-8"))
+        data = json.loads((target / "run_results.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     out: dict[str, int] = {}
@@ -69,10 +94,10 @@ def _results(dbt_dir: Path) -> dict[str, int]:
     return out
 
 
-def _failed(dbt_dir: Path) -> list[str]:
+def _failed(target: Path) -> list[str]:
     """The names of the nodes that failed or errored at the last run (no rows)."""
     try:
-        data = json.loads((dbt_dir / "target" / "run_results.json").read_text(encoding="utf-8"))
+        data = json.loads((target / "run_results.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
     return sorted(
@@ -82,6 +107,90 @@ def _failed(dbt_dir: Path) -> list[str]:
     )
 
 
+def engine_counts(engines: dict[str, Any]) -> dict[tuple[str, str], int]:
+    """The engine's records per (type, source): counts only."""
+    out = {}
+    for t, e in engines.items():
+        for r in e.db.query(f"SELECT source, COUNT(*) AS n FROM {e.t.records} GROUP BY source"):
+            out[(t, str(r["source"]))] = int(r["n"])
+    return out
+
+
+def compare_counts(model, counts: dict[tuple[str, str], int], warehouse: Path, dbt_dir: Path,
+                   export_layers: bool = True) -> list[str]:  # fmt: skip
+    """Where the warehouse does not hold what the engine loaded: per source, the record ids
+    of its rows in staging (``prep_<source>``) against the engine's records from it (for each
+    hub whose records are its rows, and each link from it); per reconciled link, its rows in
+    ``<link>_entities`` against the engine's records of that link. Counts only."""
+    import duckdb
+
+    from .backend import quote_ident
+    from .model_dbt import _reconciled_link, plan
+    from .model_store import transaction_source
+
+    m = plan(model).model
+    con = duckdb.connect(str(warehouse), read_only=True)
+    try:
+        # the staging views read the source files relative to the project
+        con.execute(f"SET file_search_path = '{dbt_dir.resolve().as_posix()}'")
+        out = []
+        for s in m.sources:
+            types = [h.name for h in m.hubs if s.name in h.sources
+                     and not transaction_source(m, h, s.name)]  # fmt: skip
+            types += [lk.name for lk in m.links if lk.source == s.name]
+            if not types or len(s.record_id) != 1:
+                continue
+            rid = quote_ident(s.record_id[0])
+            n = con.execute(f"SELECT COUNT(DISTINCT {rid}) FROM prep_{s.name}").fetchone()[0]
+            for t in types:
+                e = counts.get((t, s.name), 0)
+                if e != n:
+                    out.append(f"source {s.name!r}: the engine has {e} records of {t} from it, "
+                               f"staging {n} record ids")  # fmt: skip
+        if export_layers:
+            for lk in m.links:
+                if not _reconciled_link(m, lk):
+                    continue
+                n = con.execute(f"SELECT COUNT(*) FROM {lk.name}_entities").fetchone()[0]
+                e = counts.get((lk.name, lk.source), 0)
+                if e != n:
+                    out.append(f"link {lk.name!r}: the engine has {e} records, "
+                               f"{lk.name}_entities {n} rows")  # fmt: skip
+        return out
+    finally:
+        con.close()
+
+
+_RECORD_ID = re.compile(r"""\b(record(?: id)?) (?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")""")
+
+
+def _no_record_ids(message: str) -> str:
+    """The engine's load errors name the record (``record 'M0001': ...``); a record id can be
+    personal (an email used as one), and the build prints counts only: the id is left out, and
+    ``concilium model load`` (run by the person) names it."""
+    out, n = _RECORD_ID.subn(r"\1 (its id not shown)", message)
+    return out + ("; concilium model load names it" if n else "")
+
+
+def _replace(src: Path, dst: Path) -> None:
+    """``src`` takes the place of ``dst`` (a file or a directory)."""
+    if src.is_dir():
+        old = dst.with_name(dst.name + ".old")
+        if old.exists():
+            shutil.rmtree(old)
+        if dst.exists():
+            dst.rename(old)
+        src.rename(dst)
+        if old.exists():
+            shutil.rmtree(old)
+    else:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dst))
+
+
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
 def build(
     model_path: str | Path,
     *,
@@ -89,21 +198,31 @@ def build(
     dbt_dir: str | Path,
     export: str | Path | None = None,
     load_date: str | None = None,
+    busy_timeout: float = 30.0,
     echo: Callable[[str], Any] = print,
 ) -> dict[str, Any]:
     """Run the four steps (see the module text). Returns the counts of each step; raises
     ``BuildFailed`` at the first step that fails."""
+    from datetime import date
+
     from .backend import DuckDBBackend, WriterBusy
     from .config import ConfigError
-    from .dbt_check import check_dbt
     from .engine import DefinitionChanged
-    from .export import export_file
     from .model import load_model
-    from .model_dbt import MARKER, dbt_executable, mf_executable
+    from .model_dbt import MARKER
     from .model_store import load, summary
 
     dbt_dir = Path(dbt_dir)
     export = Path(export) if export else dbt_dir / EXPORT_NAME
+    if load_date is not None:
+        try:
+            if not _DAY.match(load_date):
+                raise ValueError
+            date.fromisoformat(load_date)
+        except ValueError:
+            raise BuildFailed(
+                "load", f"--load-date {load_date!r} is not a day YYYY-MM-DD"
+            ) from None
     try:
         m = load_model(model_path)
     except ConfigError as e:
@@ -123,17 +242,28 @@ def build(
     done: dict[str, Any] = {}
 
     # 1. load: the engine reconciles each hub
+    end, wait = time.monotonic() + busy_timeout, 0.05
+    while True:
+        try:
+            store = DuckDBBackend(db)
+            break
+        except WriterBusy as e:
+            if time.monotonic() >= end:
+                raise BuildFailed(
+                    "load", f"{e}; waited {busy_timeout:g} s (--busy-timeout)", 3
+                ) from None
+            time.sleep(min(wait, max(0.0, end - time.monotonic())))
+            wait = min(wait * 2, 1.0)
     try:
-        store = DuckDBBackend(db)
-    except WriterBusy as e:
-        raise BuildFailed("load", str(e), 3) from None
-    try:
-        counts = summary(load(m, store))
+        engines = load(m, store)
+        counts = summary(engines)
+        records_by = engine_counts(engines)
     except (ConfigError, DefinitionChanged, ValueError, OSError) as e:
-        raise BuildFailed("load", str(e)) from None
+        raise BuildFailed("load", _no_record_ids(str(e))) from None
     finally:
         store.con.close()
     done["load"] = counts
+    done["records"] = records_by  # the engine's records per (type, source)
     records = sum(c["records"] for c in counts.values())
     entities = sum(c["entities"] for c in counts.values())
     open_items = sum(c["open_conflicts"] + c["open_candidates"] for c in counts.values())
@@ -142,65 +272,128 @@ def build(
         f"{open_items} open item{'' if open_items == 1 else 's'} for a person"
     )
 
-    # 2. export: what dbt reads
+    work = dbt_dir / BUILDING
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
     try:
-        rows = export_file(db, export)
+        return _steps(m, Path(db), work, dbt_dir, export, load_date, busy_timeout, records_by,
+                      done, echo)  # fmt: skip
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _steps(m, db: Path, work: Path, dbt_dir: Path, export: Path, load_date: str | None,
+           busy_timeout: float, records_by: dict, done: dict, echo) -> dict[str, Any]:  # fmt: skip
+    """Steps 2 to 4 in ``work``, then the swap (see the module text)."""
+    from .backend import WriterBusy
+    from .dbt_check import check_dbt
+    from .export import export_file
+    from .model_dbt import dbt_executable, mf_executable
+
+    final = warehouse_path(dbt_dir)
+    wh = work / final.name  # the same file name: DuckDB names the database after it
+    for suffix in ("", ".wal"):
+        old = final.with_name(final.name + suffix)
+        if old.is_file():
+            shutil.copy2(old, wh.with_name(wh.name + suffix))
+    target = work / "target"
+
+    # 2. export: what dbt reads
+    tmp_export = work / EXPORT_NAME
+    try:
+        rows = export_file(db, tmp_export, busy_timeout=busy_timeout)
     except (WriterBusy, ValueError, OSError) as e:
         raise BuildFailed("export", str(e), 3 if isinstance(e, WriterBusy) else 2) from None
     done["export"] = rows
     echo(f"2/4 export: {len(rows)} tables, {sum(rows.values())} rows")
 
-    # 3. dbt build from the export, then MetricFlow's own checks
+    # 3. dbt build from the export, into the copy; then MetricFlow's own checks
+    env = {"CONCILIUM_WAREHOUSE": str(wh.resolve())}
+    cmd = [dbt_executable(), "build", "--vars", export_vars(tmp_export, load_date),
+           "--target-path", str(target.resolve())]  # fmt: skip
     try:
-        ran = _run([dbt_executable(), "build", "--vars", export_vars(export, load_date)], dbt_dir)
-    except (OSError, subprocess.TimeoutExpired) as e:
+        ran = _run(cmd, dbt_dir, **env)
+    except subprocess.TimeoutExpired:
+        raise BuildFailed("dbt build", "dbt build did not finish in 30 minutes") from None
+    except OSError as e:
         raise BuildFailed(
             "dbt build", f"cannot run dbt (pip install 'concilium[dbt]'): {e}"
         ) from None
-    status = _results(dbt_dir)
+    status = _results(target)
     done["dbt"] = status
     if ran.returncode != 0:
-        failed = _failed(dbt_dir)
+        failed = _failed(target)
         what = ", ".join(failed[:10]) + (
             f" and {len(failed) - 10} more" if len(failed) > 10 else ""
         )
         raise BuildFailed(
             "dbt build",
-            "dbt build failed"
+            ("dbt build failed" if ran.returncode == 1 else "dbt could not build the project")
             + (f" ({len(failed)}: {what})" if failed else "")
-            + f"; run dbt build in {dbt_dir.as_posix()} to see why",
-            1,
+            + f"; run dbt build in {dbt_dir.as_posix()} to see why (the warehouse is the last "
+            "good build's)",
+            1 if ran.returncode == 1 else 2,
         )
     try:
-        mf = _run([mf_executable(), "validate-configs"], dbt_dir)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise BuildFailed(
-            "dbt build", f"cannot run MetricFlow's mf (pip install 'concilium[dbt]'): {e}"
-        ) from None
-    if mf.returncode != 0 or "ERRORS: 0" not in mf.stdout:
-        raise BuildFailed(
-            "dbt build",
-            f"mf validate-configs found errors in the semantic models or metrics; run it in "
-            f"{dbt_dir.as_posix()} to see them",
-            1,
-        )
+        semantic = json.loads((target / "semantic_manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        semantic = {}
+    if semantic.get("metrics"):  # MetricFlow validates nothing without a metric (it refuses)
+        for f in ("dbt_project.yml", "profiles.yml"):
+            shutil.copy2(dbt_dir / f, work / f)
+        try:
+            mf = _run([mf_executable(), "validate-configs"], work, **env)
+        except subprocess.TimeoutExpired:
+            raise BuildFailed(
+                "dbt build", "mf validate-configs did not finish in 30 minutes"
+            ) from None
+        except OSError as e:
+            raise BuildFailed(
+                "dbt build", f"cannot run MetricFlow's mf (pip install 'concilium[dbt]'): {e}"
+            ) from None
+        if mf.returncode != 0:
+            raise BuildFailed(
+                "dbt build",
+                "mf validate-configs found errors in the semantic models or metrics; run it in "
+                f"{dbt_dir.as_posix()} after dbt build to see them",
+                1,
+            )
+        checked = "MetricFlow's checks passed"
+    else:
+        checked = "no metric for MetricFlow to check"
     echo(
         "3/4 dbt build: "
         + ", ".join(f"{n} {s}" for s, n in sorted(status.items()))
-        + "; MetricFlow's checks passed"
+        + f"; {checked}"
     )
 
-    # 4. the project against the model, through the ontology
-    r = check_dbt(m, dbt_dir)
+    # 4. the project against the model, through the ontology, and the counts
+    r = check_dbt(m, dbt_dir, target=target)
     done["check"] = r
-    if r.violations:
-        lines = [f"the dbt project does not match the model ({len(r.violations)}):"]
-        lines += [f"  - {v}" for v in r.violations]
+    problems = list(r.violations)
+    if not problems:
+        problems = compare_counts(m, records_by, wh, dbt_dir)
+    if problems:
+        lines = [f"the dbt project does not match the model ({len(problems)}):"]
+        lines += [f"  - {v}" for v in problems]
         raise BuildFailed("check", "\n".join(lines), 1)
+
+    # passed: the new warehouse, target/ and export take the old ones' place
+    try:
+        _replace(wh, final)
+        if wh.with_name(wh.name + ".wal").is_file():
+            _replace(wh.with_name(wh.name + ".wal"), final.with_name(final.name + ".wal"))
+        _replace(target, dbt_dir / "target")
+        _replace(tmp_export, export)
+    except OSError as e:
+        raise BuildFailed(
+            "check", f"the build passed but could not replace the warehouse (is it open?): {e}"
+        ) from None
     c = r.counts
     echo(
         f"4/4 check: the project matches the model ({c.get('models', 0)} models, "
         f"{c.get('semantic_models', 0)} semantic models, {c.get('metrics', 0)} metrics, "
-        f"{c.get('tests', 0)} tests)"
+        f"{c.get('tests', 0)} tests); the warehouse holds the engine's {sum(records_by.values())} "
+        "records"
     )
     return done

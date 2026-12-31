@@ -94,6 +94,7 @@ def test_build_stops_at_the_first_failure_with_a_plain_message(packages, tmp_pat
     assert cli.main(args) == 2
     captured = capsys.readouterr()
     assert "error: load: duplicate record id" in captured.err
+    assert lines[1].split(",")[0] not in captured.err  # review 4, m2: counts only, no id
     assert not (out2 / EXPORT_NAME).exists()
     head, first, *rest = lines  # a late fee that is not a decimal: the engine counts it, and
     cells = first.split(",")  # dbt's cast test fails the build
@@ -208,12 +209,23 @@ def test_a_hand_edit_to_the_semantic_layer_is_refused_by_name(built, tmp_path):
     done = _parse(edited, tmp / "dbt" / EXPORT_NAME)
     assert done.returncode == 0, done.stdout[-2000:]
     r = check_dbt(load_model(model), edited)
+    again = ": edit the model and generate again"
     assert r.violations == [
+        "models/semantic/_semantic_models.yml: not what was generated (edited by hand)" + again,
         "MetricFlow metric 'fees_by_hand' (models/semantic/_semantic_models.yml): implements no "
         "element of the model (it has no meta.concilium): drift; add the element to the model "
         "and generate again, or remove the node",
+        "MetricFlow metric 'fees_by_hand' (models/semantic/_semantic_models.yml): the model "
+        "does not generate it (added by hand, or renamed): drift; add the element to the model "
+        "and generate again, or remove the node",
         "attribute 'joined_on' of satellite 'member_members': its dimension joined_on in the "
         "semantic model member is categorical: its datatype date needs a time dimension",
+        "dimension 'joined_on' of semantic model 'member': its time_granularity is none in the "
+        "project; the model generates day" + again,
+        "dimension 'joined_on' of semantic model 'member': its type is categorical in the "
+        "project; the model generates time" + again,
+        "measure 'late_fee_sum' of semantic model 'loan': its agg is max in the project; the "
+        "model generates sum" + again,
         "metric 'late_fees': its MetricFlow metric late_fees measures the max of late_fee "
         "(late_fee_sum); the model says the sum of late_fee",
     ]
@@ -232,8 +244,14 @@ def test_a_dropped_measure_is_refused_by_name(built, tmp_path):
     done = _parse(edited, tmp / "dbt" / EXPORT_NAME)
     assert done.returncode == 0, done.stdout[-2000:]
     r = check_dbt(load_model(model), edited)
+    gone = (": the model generates it, and it is not in the project's semantic manifest "
+            "(removed, renamed or disabled): edit the model and generate again")  # fmt: skip
     assert r.violations == [
-        "metric 'average_loan_days': has no MetricFlow metric in the dbt project"
+        "models/semantic/_semantic_models.yml: not what was generated (edited by hand): edit "
+        "the model and generate again",
+        "MetricFlow metric 'average_loan_days'" + gone,
+        "measure 'days_average' of semantic model 'loan'" + gone,
+        "metric 'average_loan_days': has no MetricFlow metric in the dbt project",
     ]
     # a measure dropped while a metric still uses it: dbt (MetricFlow) refuses it by name
     yml.write_text(text[:a] + text[b:], encoding="utf-8")
@@ -241,14 +259,21 @@ def test_a_dropped_measure_is_refused_by_name(built, tmp_path):
     assert done.returncode != 0 and "days_average" in done.stdout
 
 
-def test_without_an_export_the_semantic_layer_is_off_and_said_so(built, tmp_path):
+def test_without_an_export_the_check_fails_unless_vault_only(built, tmp_path):
+    """Review 4, S8: a project parsed without an export has its layers off; that is not a
+    pass, it is said and refused, unless the person asks for the vault alone."""
     tmp, out, model, _ = built
     edited = _edited(out, tmp_path)
     assert dbt(edited, "parse").returncode == 0
     r = check_dbt(load_model(model), edited)
-    assert r.violations == []
-    assert r.counts["semantic_models"] == 0
-    assert any("parsed without an export" in n for n in r.notes)
+    assert len(r.violations) == 1 and "parsed without an export" in r.violations[0]
+    assert "--vault-only" in r.violations[0]
+    r = check_dbt(load_model(model), edited, vault_only=True)
+    assert r.violations == [] and r.counts["semantic_models"] == 0
+    assert any("--vault-only" in n for n in r.notes)
+    args = ["model", "check", str(model), "--dbt", str(edited)]
+    assert cli.main(args) == 1
+    assert cli.main([*args, "--vault-only"]) == 0
     # model check --parse parses with the export's layers on, so they are checked
     args = ["model", "check", str(model), "--dbt", str(edited), "--parse"]
     assert cli.main(args) == 0
@@ -367,3 +392,238 @@ def test_mq07_and_mq08_say_where_the_answers_are(built):
         ("member_ids", "current_id", "loan_entities", "member_ref__entity_id", m, "member")
         for m in ("loans_per_month", "average_loan_days", "late_fees")
     }
+
+
+# ---------------------------------------------------------------------------- review 4
+# One test per finding of the fourth review, from its probes (made-up data, counts only).
+
+SEMANTIC = Path("models/semantic/_semantic_models.yml")
+
+
+def _copy_built(built, tmp_path: Path) -> tuple[Path, Path, Path]:
+    """A copy of the built library (its model, store and project), to change and build again."""
+    tmp, _, _, _ = built
+    shutil.copytree(tmp, tmp_path / "w", symlinks=True)
+    w = tmp_path / "w"
+    return w / "library" / "model.toml", w / "store.duckdb", w / "dbt"
+
+
+def _loans(model: Path) -> tuple[Path, list[str]]:
+    f = model.parent / "loans.csv"
+    return f, f.read_text(encoding="utf-8").splitlines()
+
+
+def _metric_loans(out: Path, tmp: Path) -> int:
+    rows = mf_rows(out, tmp / "all.csv", "--metrics", "loans_per_month")
+    return sum(int(r["loans_per_month"]) for r in rows)
+
+
+def test_m5_a_back_dated_loan_is_counted(built, tmp_path):
+    """M5 (p02): a loan dated before the latest loaded one reaches the metrics: the vault's
+    high-water mark is off, so a late row is added by its hash key, and the build compares the
+    engine's records with the warehouse's."""
+    model, store, out = _copy_built(built, tmp_path)
+    f, rows = _loans(model)
+    head = rows[0].split(",")
+    late = dict(zip(head, rows[1].split(","), strict=True))
+    late.update({"loan_id": "L09001", "loaned_on": min(r.split(",")[head.index("loaned_on")]
+                                                       for r in rows[1:])})  # fmt: skip
+    f.write_text("\n".join([*rows, ",".join(late[h] for h in head)]) + "\n", encoding="utf-8")
+    done = build(model, db=store, dbt_dir=out, echo=quiet)
+    assert done["records"][("loan", "loans")] == len(rows)  # one more than before
+    assert warehouse(out, "SELECT COUNT(*) FROM loan_entities") == [(len(rows),)]
+    assert _metric_loans(out, tmp_path) == len(rows)
+
+
+def test_m5_a_corrected_loan_is_counted_once_and_builds_again(built, tmp_path):
+    """M5 and S1 (p13): the source corrects a loan (another member, another date); the link
+    holds both versions, the reconciled rows hold the current one, and the next build passes."""
+    model, store, out = _copy_built(built, tmp_path)
+    f, rows = _loans(model)
+    head = rows[0].split(",")
+    cells = rows[-1].split(",")
+    cells[head.index("loaned_on")] = "2026-12-05"
+    rows[-1] = ",".join(cells)
+    f.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    for _ in range(2):
+        build(model, db=store, dbt_dir=out, echo=quiet)
+        rid = cells[head.index("loan_id")]
+        assert warehouse(out, "SELECT COUNT(*) FROM loan_entities WHERE loan_id = ?",
+                         [rid]) == [(1,)]  # fmt: skip
+        assert _metric_loans(out, tmp_path) == len(rows) - 1
+
+
+def test_m5_the_build_refuses_a_warehouse_that_disagrees_with_the_engine(built, tmp_path):
+    """M5: the counts are compared per source and per link, and a mismatch is a failure."""
+    from concilium.build import compare_counts
+
+    model, _, out = _copy_built(built, tmp_path)
+    m = load_model(model)
+    good = {("loan", "loans"): 300, ("member", "members"): 57, ("member", "events"): 40}
+    assert compare_counts(m, good, out / "warehouse.duckdb", out) == []
+    bad = compare_counts(m, good | {("loan", "loans"): 301}, out / "warehouse.duckdb", out)
+    assert bad and all("301" in x and "300" in x for x in bad)
+
+
+def test_s1_a_failed_build_leaves_the_last_good_warehouse(built, tmp_path):
+    """S1 (p08): the build goes to a copy, swapped in only when dbt and the check pass; a
+    failed one leaves the warehouse, the export and target/ of the last good build."""
+    from concilium.build import BuildFailed
+
+    model, store, out = _copy_built(built, tmp_path)
+    before = warehouse(out, "SELECT COUNT(*) FROM loan_entities")
+    export = (out / EXPORT_NAME).read_bytes()
+    manifest = (out / "target" / "manifest.json").read_bytes()
+    f, rows = _loans(model)
+    head = rows[0].split(",")
+    cells = rows[1].split(",")
+    cells[head.index("late_fee")] = "n/a"  # dbt's cast test fails the build
+    extra = list(cells)
+    extra[head.index("loan_id")] = "L09002"
+    f.write_text("\n".join([*rows, ",".join(extra)]) + "\n", encoding="utf-8")
+    with pytest.raises(BuildFailed) as e:
+        build(model, db=store, dbt_dir=out, echo=quiet)
+    assert e.value.step == "dbt build"
+    assert warehouse(out, "SELECT COUNT(*) FROM loan_entities") == before
+    assert (out / EXPORT_NAME).read_bytes() == export
+    assert (out / "target" / "manifest.json").read_bytes() == manifest
+    assert not (out / ".concilium-build").exists()
+
+
+def _edit_yaml(out: Path, tmp_path: Path, edit) -> Path:
+    import yaml
+
+    edited = _edited(out, tmp_path)
+    doc = yaml.safe_load((edited / SEMANTIC).read_text(encoding="utf-8"))
+    edit(doc)
+    (edited / SEMANTIC).write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    return edited
+
+
+def _sm(doc, name):
+    return next(s for s in doc["semantic_models"] if s["name"] == name)
+
+
+def _mt(doc, name):
+    return next(m for m in doc["metrics"] if m["name"] == name)
+
+
+def _set(path, value):
+    def f(doc):
+        *head, last = path
+        x = doc
+        for k in head:
+            x = k(x) if callable(k) else x[k]
+        x[last] = value
+
+    return f
+
+
+def _named(kind, name):
+    return lambda xs: next(x for x in xs[kind] if x["name"] == name)
+
+
+DRIFT = {  # p03, p03b, p07, p16: each changes an answer or what an answer means
+    "metric_filter": _set([lambda d: _mt(d, "late_fees"), "filter"],
+                          "{{ Dimension('loan__loaned_on') }} >= '2026-06-01'"),
+    "measure_filter": _set([lambda d: _mt(d, "late_fees"), "type_params", "measure"],
+                           {"name": "late_fee_sum", "fill_nulls_with": 7}),
+    "entity_expr": _set([lambda d: _sm(d, "loan"), _named("entities", "member"), "expr"],
+                        "item_code__entity_id"),
+    "dimension_expr": _set([lambda d: _sm(d, "member"), _named("dimensions", "name"), "expr"],
+                           "joined_on"),
+    "metric_grain": _set([lambda d: _mt(d, "late_fees"), "time_granularity"], "year"),
+    "dimension_grain": _set([lambda d: _sm(d, "loan"), _named("dimensions", "loaned_on"),
+                             "type_params", "time_granularity"], "month"),
+    "non_additive": _set([lambda d: _sm(d, "loan"), _named("measures", "late_fee_sum"),
+                          "non_additive_dimension"], {"name": "loaned_on"}),
+    "borrowed_iri": _set([lambda d: _sm(d, "member"), _named("dimensions", "name"), "config",
+                          "meta", "concilium"], "urn:concilium:model:library/link/loan"),
+    "no_meta": lambda d: _sm(d, "loan")["entities"][1].pop("config"),
+    "renamed_metric": _set([lambda d: _mt(d, "late_fees"), "name"], "fees_total"),
+    "disabled_metric": _set([lambda d: _mt(d, "average_loan_days"), "config", "enabled"], False),
+    "model_ref": _set([lambda d: _sm(d, "loan"), "model"], "ref('nhl_loan')"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", sorted(DRIFT))
+def test_m1_every_property_metricflow_reads_is_checked(built, tmp_path, name):
+    """M1, M2, M3, S5 (p03, p03b, p07, p16): an edit to anything MetricFlow reads is refused
+    by the comparison with what the model generates, besides the file's own hash (S2)."""
+    tmp, out, model, _ = built
+    edited = _edit_yaml(out, tmp_path, DRIFT[name])
+    done = _parse(edited, tmp / "dbt" / EXPORT_NAME)
+    if done.returncode != 0:  # dbt itself refused it: also not passed
+        return
+    r = check_dbt(load_model(model), edited)
+    by_file = [v for v in r.violations if v.startswith(str(SEMANTIC.as_posix()))]
+    assert by_file, name
+    assert [v for v in r.violations if v not in by_file], name
+
+
+def test_s2_a_hand_edit_to_generated_sql_is_refused(built, tmp_path):
+    """S2 (p03b): a generated SQL file edited by hand (the current rows' filter dropped), with
+    nothing MetricFlow reads changed, is named; CRLF line ends are not an edit."""
+    tmp, out, model, _ = built
+    edited = _edited(out, tmp_path)
+    sql = edited / "models" / "semantic" / "member_current.sql"
+    text = sql.read_text(encoding="utf-8")
+    sql.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+    assert _parse(edited, tmp / "dbt" / EXPORT_NAME).returncode == 0
+    assert check_dbt(load_model(model), edited).violations == []
+    sql.write_text(text.replace(" WHERE valid_to IS NULL", ""), encoding="utf-8")
+    assert check_dbt(load_model(model), edited).violations == [
+        "models/semantic/member_current.sql: not what was generated (edited by hand): edit the "
+        "model and generate again"
+    ]
+
+
+def test_s5_a_project_that_disables_its_layers_is_refused(built, tmp_path):
+    """S5 (p04): turning the semantic layer off in dbt_project.yml, with the export given, is
+    named node by node."""
+    tmp, out, model, _ = built
+    edited = _edited(out, tmp_path)
+    p = edited / "dbt_project.yml"
+    text = p.read_text(encoding="utf-8")
+    on = "+enabled: \"{{ var('concilium_export', '') != '' }}\""
+    i = text.index("semantic-models:")
+    off = text[:i] + text[i:].replace(on, "+enabled: false")  # semantic models and metrics
+    p.write_text(off, encoding="utf-8")
+    assert _parse(edited, tmp / "dbt" / EXPORT_NAME).returncode == 0
+    v = check_dbt(load_model(model), edited).violations
+    assert "dbt_project.yml: not what was generated (edited by hand): edit the model and " \
+           "generate again" in v  # fmt: skip
+    assert sum("disabled (enabled: false) by hand" in x for x in v) == 6  # 3 and 3
+    # the semantic models alone: dbt refuses it (a metric uses their measures)
+    p.write_text(text[:i] + text[i:].replace(on, "+enabled: false", 1), encoding="utf-8")
+    assert _parse(edited, tmp / "dbt" / EXPORT_NAME).returncode != 0
+
+
+def test_s6_personal_attributes_are_no_dimension(built):
+    """S6: the satellites' phone is personal (suggest drafts it so): the hub's view and
+    semantic model have no phone, and the business key is no fallback dimension."""
+    tmp, out, model, _ = built
+    m = load_model(model)
+    assert {s.name: s.personal for s in m.satellites} == {
+        "member_members": ("phone",),
+        "member_events": ("phone",),
+    }
+    semantic = json.loads((out / "target" / "semantic_manifest.json").read_text("utf-8"))
+    dims = {sm["name"]: {d["name"] for d in sm["dimensions"]} for sm in
+            semantic["semantic_models"]}  # fmt: skip
+    assert "phone" not in dims["member"] and "name" in dims["member"]
+    assert "phone" not in (out / "models" / "semantic" / "member_current.sql").read_text("utf-8")
+    ignored = (out / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert {"*.duckdb", "target/", "dbt_packages/"} <= set(ignored)  # the data stays out of git
+
+
+def test_s3_a_model_with_no_metrics_builds(packages, tmp_path):
+    """S3 (p12): no metric, no MetricFlow check; the build passes and says so."""
+    lines = []
+    out = library_project(
+        tmp_path, packages, leave={"metrics": {"loans_per_month", "average_loan_days", "late_fees"}}
+    )
+    model = tmp_path / "library" / "model.toml"
+    done = build(model, db=tmp_path / "store.duckdb", dbt_dir=out, echo=lines.append)
+    assert done["check"].violations == []
+    assert "no metric for MetricFlow to check" in lines[2]

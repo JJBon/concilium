@@ -492,7 +492,15 @@ def generate(
         "seed": seed,
         "datavault4dbt": DATAVAULT4DBT,
         "left_out": p.left_out,
+        # how it was generated, so that the check can generate it again and compare
+        "data_dir": None if data_dir is None else Path(data_dir).as_posix(),
         "files": sorted(w.files) + _shim_files(),
+        # each file's content (sha256 of its text with LF line ends): a hand edit is named
+        # (profiles.yml is the person's to adapt: a path, a thread count)
+        "sha256": {
+            rel: text_sha256(text) for rel, text in sorted(w.files.items()) if rel != "profiles.yml"
+        }
+        | _shim_hashes(),  # fmt: skip
     }
     out.mkdir(parents=True, exist_ok=True)
     for rel in previous - set(marker["files"]) - {MARKER}:
@@ -518,6 +526,13 @@ def generate(
         "drafts": p.drafts,
         "seeds": sum(1 for f in w.files if f.startswith("seeds/") and f.endswith(".csv")),
     }
+
+
+def text_sha256(text: str) -> str:
+    """The sha256 of a text with LF line ends (git may write CRLF on Windows)."""
+    import hashlib
+
+    return hashlib.sha256(text.replace("\r\n", "\n").encode("utf-8")).hexdigest()
 
 
 def render(
@@ -574,6 +589,14 @@ def _shim_files() -> list[str]:
         and p.suffix != ".pyc"
         and "__pycache__" not in p.parts
     )
+
+
+def _shim_hashes() -> dict[str, str]:
+    root = shim_dir()
+    return {
+        rel: text_sha256((root / Path(rel).relative_to(f"shim/{SHIM}")).read_text(encoding="utf-8"))
+        for rel in _shim_files()
+    }
 
 
 def _previous_files(out: Path) -> set[str]:
@@ -687,6 +710,12 @@ def _project(w: _Writer, m: Model, data_dir: str | Path | None, seed: bool = Fal
         }
     }
     w.yml("profiles.yml", (profile))
+    w.add(
+        ".gitignore",
+        "# what dbt and concilium build write here: the warehouse, Concilium's export (the golden\n"
+        "# values of every entity), dbt's target/ and logs/, and the packages dbt deps fetches\n"
+        "*.duckdb\n*.duckdb.wal\ntarget/\nlogs/\ndbt_packages/\n.concilium-build/\n",
+    )
     w.yml(
         "packages.yml",
         (
@@ -1220,6 +1249,7 @@ def _raw_vault(w: _Writer, m: Model, iri: _Iris) -> None:
             "hashkey": hk,
             "business_keys": list(h.business_key),
             "source_models": [{"name": f"stg_{s}"} for s in h.sources],
+            "disable_hwm": True,
         }
         w.add(
             f"models/raw_vault/{hub_model(h.name)}.sql",
@@ -1280,6 +1310,7 @@ def _raw_vault(w: _Writer, m: Model, iri: _Iris) -> None:
             "link_hashkey": link_hk(lk.name),
             "foreign_hashkeys": fks,
             "source_models": f"stg_{lk.source}",
+            "disable_hwm": True,
         }
         if lk.kind == "transaction":
             meta["payload"] = list(lk.payload)
@@ -1346,6 +1377,7 @@ def _satellite(
         "src_hashdiff": hd,
         "src_payload": list(attributes),
         "source_model": f"stg_{source}",
+        "disable_hwm": True,
     }
     w.add(
         f"models/raw_vault/{v0}.sql",
@@ -1421,10 +1453,19 @@ def _check_tests(m: Model, iri: _Iris, docs: list[dict]) -> None:
         tests = col.setdefault("data_tests", [])
         if c.required:
             tests.append(_test("not_null", c_iri, where=where))
-        if c.unique:
+        if c.unique and not _unique_on_current(m, owner, attr):
             tests.append(_test("unique", c_iri, where=where))
         if c.values:
             tests.append(_test("accepted_values", c_iri, {"values": list(c.values)}, where=where))
+
+
+def _unique_on_current(m: Model, owner: str, attr: str) -> bool:
+    """A ``unique`` check on a payload column of a transaction link with reconciled rows is a
+    test on ``<link>_entities`` (one row per record id, the source as it is now), not on the
+    insert-only link, which keeps every version a source gave (a corrected row is a second row
+    of the same record id)."""
+    lk = next((x for x in m.links if x.name == owner), None)
+    return bool(lk and lk.kind == "transaction" and attr in lk.payload and _reconciled_link(m, lk))
 
 
 # ---------------------------------------------------------------------------- business vault
@@ -1594,6 +1635,20 @@ def _hub_attributes(m: Model, h: Hub) -> dict[str, str]:
     return out or {k: "text" for k in h.business_key}
 
 
+def hub_dimensions(m: Model, h: Hub) -> dict[str, tuple[str, str]]:
+    """A hub's dimensions in the semantic layer: each attribute of its satellites that no
+    satellite marks ``personal``, with its datatype and the satellite it is first in (a hub
+    with no satellite has none: its business key is not shown)."""
+    out: dict[str, tuple[str, str]] = {}
+    personal = {a for s in m.satellites if s.parent == h.name for a in s.personal}
+    for s in m.satellites:
+        if s.parent == h.name:
+            for a, dt in s.attributes.items():
+                if a not in personal:
+                    out.setdefault(a, (dt, s.name))
+    return out
+
+
 def _export_tables(m: Model, iri: _Iris) -> list[dict]:
     """The tables of a `concilium export` the project reads (the dbt source ``concilium``)."""
     tables = []
@@ -1684,14 +1739,15 @@ def _reconciled(w: _Writer, m: Model, iri: _Iris) -> None:
             continue
         s = next(x for x in m.sources if x.name == lk.source)
         rid = s.record_id[0]
-        cols = [f"l.{_qi(link_hk(lk.name))}", f"l.{_qi(rid)}", "l.ldts AS loaded_at"]
+        hk = _qi(link_hk(lk.name))
+        cols = [f"l.{hk}", f"s.{_qi(rid)}", "l.ldts AS loaded_at"]
         joins = []
         doc_cols = []
         for i, col in enumerate(lk.columns, start=1):
             a = f"r{i}"
             joins.append(
                 f"LEFT JOIN {{{{ source('concilium', '{lk.name}__references') }}}} AS {a} "
-                f"ON {a}.record_id = l.{_qi(rid)} AND {a}.field = {_q(col)}"
+                f"ON {a}.record_id = s.{_qi(rid)} AND {a}.field = {_q(col)}"
             )
             cols.append(f"{a}.entity_id AS {_qi(col + '__entity_id')}")
             r_iri = iri("link", lk.name, "reference", str(i))
@@ -1707,16 +1763,25 @@ def _reconciled(w: _Writer, m: Model, iri: _Iris) -> None:
             for a in lk.payload:
                 if a != rid:
                     cols.append(f"l.{_qi(a)}")
-                doc_cols.append(_col(a, iri.attribute("link", lk.name, a), "payload"))
+                tests = [
+                    _test("unique", iri("check", c.target))
+                    for c in m.checks
+                    if c.unique and c.target == f"{lk.name}.{a}"
+                ]
+                doc_cols.append(_col(a, iri.attribute("link", lk.name, a), "payload", tests=tests))
         w.add(
             f"models/reconciled/{lk.name}_entities.sql",
-            f"-- link {lk.name}: each row with the stable entity id of each hub it points to, as "
-            "Concilium resolved it\n-- (a merge or a split moves the row with nothing recomputed "
-            "here)\nSELECT "
+            f"-- link {lk.name}: one row per record id of {lk.source}, as the source has it now "
+            "(its latest version),\n-- with the stable entity id of each hub it points to, as "
+            "Concilium resolved it (a merge or a split\n-- moves the row with nothing recomputed "
+            "here). The link itself keeps every version it was given.\n"
+            f"WITH current_rows AS (\n    SELECT * FROM {{{{ ref('stg_{lk.source}') }}}}\n"
+            f"    WHERE {NOT_GHOST.format(col=hk)}\n"
+            f"    QUALIFY ROW_NUMBER() OVER (PARTITION BY {_qi(rid)} ORDER BY ldts DESC, {hk}) = 1"
+            "\n)\nSELECT "
             + ",\n    ".join(cols)
-            + f"\nFROM {{{{ ref('{link_model(lk)}') }}}} AS l\n"
-            + "\n".join(joins)
-            + f"\nWHERE {NOT_GHOST.format(col='l.' + _qi(link_hk(lk.name)))}",
+            + f"\nFROM current_rows AS s\nJOIN {{{{ ref('{link_model(lk)}') }}}} AS l ON l.{hk} = "
+            f"s.{hk}\n" + "\n".join(joins),
             "--",
         )
         docs.append(
@@ -1776,16 +1841,23 @@ def _semantic_views(w: _Writer, m: Model, iri: _Iris) -> list[dict]:
     docs = []
     on = f"{{{{ config(enabled={EXPORT_ON}) }}}}\n"
     for h in m.hubs:
-        attrs = ", ".join(_qi(a) for a in _hub_attributes(m, h))
+        attrs = "".join(f", {_qi(a)}" for a in hub_dimensions(m, h))
         w.add(
             f"models/semantic/{hub_view(h.name)}.sql",
             f"-- hub {h.name}: one row per stable entity id, with its current reconciled values "
-            "(a semantic model goes here)\n" + on +
-            f"SELECT entity_id, CAST(valid_from AS DATE) AS {HUB_TIME}, {attrs}\n"
+            "(a semantic model goes here;\n-- personal attributes are not here: MetricFlow "
+            "cannot list them)\n" + on +
+            f"SELECT entity_id, CAST(valid_from AS DATE) AS {HUB_TIME}{attrs}\n"
             f"FROM {{{{ ref('{golden_model(h.name)}') }}}} WHERE valid_to IS NULL",
             "--",
         )  # fmt: skip
-        docs.append({"name": hub_view(h.name), "config": _meta(iri.hub(h.name), "semantic_hub")})
+        h_iri = iri.hub(h.name)
+        docs.append({
+            "name": hub_view(h.name), "config": _meta(h_iri, "semantic_hub"),
+            # one row per stable id, or every metric by this hub would fan out
+            "columns": [_col("entity_id", h_iri, "entity_id",
+                             tests=[_test("unique", h_iri), _test("not_null", h_iri)])],
+        })  # fmt: skip
     for lk in m.links:
         if not _reconciled_link(m, lk):
             continue
@@ -1797,9 +1869,14 @@ def _semantic_views(w: _Writer, m: Model, iri: _Iris) -> list[dict]:
             f"{{{{ ref('{lk.name}_entities') }}}}",
             "--",
         )  # fmt: skip
-        docs.append(
-            {"name": link_view(lk.name), "config": _meta(iri.link(lk.name), "semantic_link")}
-        )
+        l_iri = iri.link(lk.name)
+        rid = next(x for x in m.sources if x.name == lk.source).record_id[0]
+        docs.append({
+            "name": link_view(lk.name), "config": _meta(l_iri, "semantic_link"),
+            # one row per record id: a row counted twice would count twice in every metric
+            "columns": [_col(rid, l_iri, "record_id",
+                             tests=[_test("unique", l_iri), _test("not_null", l_iri)])],
+        })  # fmt: skip
     return docs
 
 
@@ -1826,7 +1903,10 @@ def _semantic_models(w: _Writer, m: Model, iri: _Iris) -> None:
         time = mt.time or fallback
         have = measures.setdefault(owner, [])
         same = [x for x in have if x["name"] == name]
-        if same and same[0]["agg_time_dimension"] != time:
+        # a measure is one attribute's aggregation in time by one dimension: keyed by the
+        # attribute's IRI too, so two attributes never share one
+        if same and (same[0]["agg_time_dimension"] != time
+                     or same[0]["config"]["meta"]["concilium"] != str(a_iri)):  # fmt: skip
             name = f"{name}_by_{time}"
         if not any(x["name"] == name for x in have):
             have.append(
@@ -1843,8 +1923,10 @@ def _semantic_models(w: _Writer, m: Model, iri: _Iris) -> None:
             "label": mt.name.replace("_", " "),
             "description": f"{mt.question}: {m.questions.get(mt.question, '')}".strip(),
             "type": "simple",
-            "type_params": {"measure": name},
-        }
+            # a count over no rows is 0, not empty (MetricFlow leaves it null otherwise)
+            "type_params": {"measure": {"name": name, "fill_nulls_with": 0}
+                            if mt.agg in ("count", "count_distinct") else name},
+        }  # fmt: skip
         if mt.grain:
             metric["time_granularity"] = mt.grain
         metric["config"] = _meta(iri("metric", mt.name), "metric")
@@ -1853,8 +1935,10 @@ def _semantic_models(w: _Writer, m: Model, iri: _Iris) -> None:
     for h in m.hubs:
         h_iri = iri.hub(h.name)
         dims = [_time_dim(HUB_TIME, h_iri, "reconciled_at")]
-        for a, dt in _hub_attributes(m, h).items():
-            dims.append(_dim(a, _dimension_type(dt), h_iri, "dimension"))
+        for a, (dt, sat) in hub_dimensions(m, h).items():
+            dims.append(
+                _dim(a, _dimension_type(dt), iri.attribute("satellite", sat, a), "dimension")
+            )
         sm: dict[str, Any] = {
             "name": h.name,
             "description": f"hub {h.name}: an entity per stable entity id (a merge or a split "
@@ -1901,7 +1985,7 @@ def _semantic_models(w: _Writer, m: Model, iri: _Iris) -> None:
         dims = [_time_dim(LINK_TIME, l_iri, "loaded_at")]
         if lk.kind == "transaction":
             for a, dt in lk.payload.items():
-                if parse_datatype(dt) in ("text", "date", "timestamp"):
+                if parse_datatype(dt) in ("text", "date", "timestamp") and a not in lk.personal:
                     dims.append(
                         _dim(a, _dimension_type(dt), iri.attribute("link", lk.name, a), "dimension")
                     )

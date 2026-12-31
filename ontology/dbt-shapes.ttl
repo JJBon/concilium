@@ -212,11 +212,16 @@ dbtsh:CheckShape
         sh:select """
             SELECT $this ?mname ?kind WHERE {
                 $this mdl:target ?a .
-                ?m dbt:hasColumn ?c ; dbt:role ?role ; dbt:name ?mname . ?c dbt:implements ?a .
-                FILTER (?role IN ("satellite", "link", "link_satellite"))
                 { $this mdl:required true . BIND ("not_null" AS ?kind) }
                 UNION { $this mdl:unique true . BIND ("unique" AS ?kind) }
                 UNION { $this mdl:allowedValue ?v . BIND ("accepted_values" AS ?kind) }
+                # unique on a reconciled transaction link: on its current rows (one per record
+                # id), since the insert-only link keeps every version a source gave
+                BIND (?kind = "unique" && EXISTS {
+                    ?l a mdl:TransactionLink ; mdl:hasAttribute ?a ; dbt:reconciled true } AS ?current)
+                ?m dbt:hasColumn ?c ; dbt:role ?role ; dbt:name ?mname . ?c dbt:implements ?a .
+                FILTER ((!?current && ?role IN ("satellite", "link", "link_satellite"))
+                        || (?current && ?role = "reconciled_link"))
                 FILTER NOT EXISTS { ?t dbt:onColumn ?c ; dbt:testKind ?kind ; dbt:implements $this }
             }""" ] ;
     sh:sparql [
@@ -349,6 +354,11 @@ dbtsh:SemanticAttributeShape
         sh:select """
             SELECT $this ?aname ?smname WHERE {
                 $this rdfs:label ?aname ; dbt:expectedDimension ?want .
+                FILTER NOT EXISTS { $this mdl:personal true }
+                # a hub's attribute that another of its satellites marks personal is none
+                FILTER NOT EXISTS { ?o mdl:hasAttribute $this ; mdl:parent ?hh .
+                                    ?o2 mdl:parent ?hh ; mdl:hasAttribute ?b .
+                                    ?b rdfs:label ?aname ; mdl:personal true }
                 { ?owner mdl:hasAttribute $this ; a mdl:Satellite ; mdl:parent ?e . ?e a mdl:Hub .
                   BIND ("hub" AS ?role) }
                 UNION
@@ -356,6 +366,20 @@ dbtsh:SemanticAttributeShape
                   ?e a mdl:TransactionLink ; mdl:hasAttribute $this . BIND ("link" AS ?role) }
                 ?sm a dbt:SemanticModel ; dbt:implements ?e ; dbt:role ?role ; dbt:name ?smname .
                 FILTER NOT EXISTS { ?sm dbt:hasDimension ?d . ?d dbt:name ?aname }
+            }""" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "is personal, and the semantic model {?smname} has a dimension {?aname}: MetricFlow could list it; take the dimension out (generate again)" ;
+        sh:select """
+            SELECT $this ?aname ?smname WHERE {
+                $this rdfs:label ?aname ; mdl:personal true .
+                { ?owner mdl:hasAttribute $this ; a mdl:Satellite ; mdl:parent ?e . ?e a mdl:Hub .
+                  BIND ("hub" AS ?role) }
+                UNION
+                { ?e a mdl:TransactionLink ; mdl:hasAttribute $this . BIND ("link" AS ?role) }
+                ?sm a dbt:SemanticModel ; dbt:implements ?e ; dbt:role ?role ; dbt:name ?smname ;
+                    dbt:hasDimension ?d .
+                ?d dbt:name ?aname .
             }""" ] ;
     sh:sparql [
         sh:prefixes dbtsh:prefixes ;
@@ -486,4 +510,45 @@ dbtsh:TracedShape
             SELECT $this ?e WHERE {
                 $this dbt:implements ?e .
                 FILTER NOT EXISTS { ?e a ?any }
+            }""" ] .
+
+# ---------------------------------------------------------------------------- semantic drift
+# The semantic layer must be exactly what the generator writes from the accepted model: every
+# generated node is in the project, with every field that changes an answer as generated, and
+# no other node is (review 4: a filter, an entity on another column, a dimension reading
+# another column, a renamed metric, a grain, a node added by hand or with a borrowed IRI).
+
+dbtsh:GeneratedSemanticShape
+    a sh:NodeShape ;
+    sh:targetClass dbt:ExpectedNode ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "the model generates it, and it is not in the project's semantic manifest (removed, renamed or disabled): edit the model and generate again" ;
+        sh:select """
+            SELECT $this WHERE {
+                $this dbt:nodeKey ?k .
+                FILTER NOT EXISTS { ?f a dbt:FoundNode ; dbt:nodeKey ?k }
+            }""" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "its {?field} is {?got} in the project; the model generates {?want}: edit the model and generate again" ;
+        sh:select """
+            SELECT $this ?field ?got ?want WHERE {
+                $this dbt:nodeKey ?k ; dbt:hasField ?e .
+                ?e dbt:fieldName ?field ; dbt:fieldValue ?want .
+                ?f a dbt:FoundNode ; dbt:nodeKey ?k ; dbt:hasField ?x .
+                ?x dbt:fieldName ?field ; dbt:fieldValue ?got .
+                FILTER (?got != ?want)
+            }""" ] .
+
+dbtsh:HandSemanticShape
+    a sh:NodeShape ;
+    sh:targetClass dbt:FoundNode ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "the model does not generate it (added by hand, or renamed): drift; add the element to the model and generate again, or remove the node" ;
+        sh:select """
+            SELECT $this WHERE {
+                $this dbt:nodeKey ?k .
+                FILTER NOT EXISTS { ?e a dbt:ExpectedNode ; dbt:nodeKey ?k }
             }""" ] .

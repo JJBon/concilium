@@ -173,3 +173,42 @@ def test_an_export_another_program_has_open_is_left_as_it_was(tmp_path, monkeypa
     assert sorted(p.name for p in tmp_path.iterdir()) == before  # no .part left
     assert os.path.exists(out)
     db.con.close()
+
+
+def _generated(tmp_path):
+    """The accepted library, generated (no dbt needed), its packages folder in place."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from library_accepted import accept
+
+    from concilium.model import load_model
+    from concilium.model_dbt import generate
+
+    model = accept(tmp_path / "library")
+    generate(load_model(model), tmp_path / "dbt")
+    (tmp_path / "dbt" / "dbt_packages" / "datavault4dbt").mkdir(parents=True)
+    return model, tmp_path / "dbt"
+
+
+def test_build_waits_for_a_busy_store_then_says_so(held, tmp_path, capsys):
+    """Review 4, m3: build waits up to --busy-timeout for a held store, as export does."""
+    import time
+
+    model, out = _generated(tmp_path / "p")
+    args = ["build", str(model), "--db", str(held), "--dbt", str(out), "--busy-timeout", "1"]
+    t = time.monotonic()
+    assert cli.main(args) == 3
+    assert time.monotonic() - t >= 1
+    err = capsys.readouterr().err
+    _plain(err, held)
+    assert "waited 1 s (--busy-timeout)" in err
+
+
+def test_build_checks_the_load_date_before_it_loads(tmp_path, capsys):
+    """Review 4, m1: a load date that is no day is refused first: nothing is loaded."""
+    model, out = _generated(tmp_path)
+    store = tmp_path / "store.duckdb"
+    for bad in ("2026-13-45", "26-01-01", "2026-01-01T00:00"):
+        args = ["build", str(model), "--db", str(store), "--dbt", str(out), "--load-date", bad]
+        assert cli.main(args) == 2
+        assert "is not a day YYYY-MM-DD" in capsys.readouterr().err
+    assert not store.exists()

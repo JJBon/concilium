@@ -139,3 +139,25 @@ dbt:expectedDimension a owl:DatatypeProperty ; rdfs:label "expected dimension"@e
 dbt:reconciled a owl:DatatypeProperty ; rdfs:label "reconciled"@en ;
     rdfs:comment "A link that has reconciled rows (its source has a one-column record id), so a semantic model: added when the check joins the graphs."@en ;
     rdfs:range xsd:boolean ; mdm:answers "MQ11" .
+
+# The semantic layer as generated against as parsed (the check's comparison, S2 of review 4):
+# every node MetricFlow reads, keyed by its kind, its semantic model and its name, with every
+# field that changes an answer, normalised.
+dbt:ExpectedNode a owl:Class ; rdfs:label "expected semantic node"@en ;
+    rdfs:comment "A semantic model, entity, dimension, measure or metric as the generator writes it from the accepted model: added when the check joins the graphs."@en ;
+    mdm:answers "MQ11" .
+dbt:FoundNode a owl:Class ; rdfs:label "found semantic node"@en ;
+    rdfs:comment "A semantic node as dbt parsed it (target/semantic_manifest.json)."@en ;
+    mdm:answers "MQ11" .
+dbt:nodeKey a owl:DatatypeProperty ; rdfs:label "node key"@en ;
+    rdfs:comment "kind/semantic model/name: the same for a generated node and the parsed one."@en ;
+    mdm:answers "MQ11" .
+dbt:describe a owl:DatatypeProperty ; rdfs:label "description"@en ;
+    rdfs:comment "How a message names an expected node."@en ; mdm:answers "MQ11" .
+dbt:hasField a owl:ObjectProperty ; rdfs:label "has field"@en ;
+    rdfs:comment "One field MetricFlow reads (agg, expr, filter, time_granularity, the meta, ...), with its value."@en ;
+    mdm:answers "MQ11" .
+dbt:fieldName a owl:DatatypeProperty ; rdfs:label "field name"@en ; mdm:answers "MQ11" .
+dbt:fieldValue a owl:DatatypeProperty ; rdfs:label "field value"@en ;
+    rdfs:comment "The field's value, normalised (none for an empty one, JSON for a mapping)."@en ;
+    mdm:answers "MQ11" .

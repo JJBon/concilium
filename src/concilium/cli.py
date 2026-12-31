@@ -154,6 +154,13 @@ def _main(argv: list[str] | None = None) -> int:
         "--export", help="where the export is written (default: DIR/concilium-export.duckdb)"
     )
     bd.add_argument(
+        "--busy-timeout",
+        type=float,
+        default=30.0,
+        metavar="SECONDS",
+        help="how long to wait for a store another process has open for writing (default 30)",
+    )
+    bd.add_argument(
         "--load-date",
         help="the day of this load, YYYY-MM-DD: the point-in-time tables' last snapshot "
         "(default: today)",
@@ -290,6 +297,12 @@ def _main(argv: list[str] | None = None) -> int:
         "--parse",
         action="store_true",
         help="with --dbt: run dbt parse in DIR first (needs concilium[dbt]), so a hand edit is seen",
+    )
+    mk.add_argument(
+        "--vault-only",
+        action="store_true",
+        help="with --dbt: accept a project parsed without an export, and check its vault only "
+        "(without this, the golden satellites, reconciled and semantic layers must be on)",
     )
     mk.add_argument(
         "--export",
@@ -697,7 +710,7 @@ def _build(args) -> int:
 
     try:
         build(args.model, db=args.db, dbt_dir=args.dbt, export=args.export,
-              load_date=args.load_date)  # fmt: skip
+              load_date=args.load_date, busy_timeout=args.busy_timeout)  # fmt: skip
     except BuildFailed as e:
         print(f"error: {e.step}: {e}", file=sys.stderr)
         return e.code
@@ -733,7 +746,7 @@ def _model_check_dbt(m, args) -> int:
             print(f"error: dbt parse failed in {args.dbt}:\n{tail}", file=sys.stderr)
             return 2
     try:
-        r = dbt_check.check_dbt(m, args.dbt)
+        r = dbt_check.check_dbt(m, args.dbt, vault_only=args.vault_only)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
