@@ -154,7 +154,7 @@ def export(
         if fmt == "duckdb":
             target.execute("CHECKPOINT")
             target.close()
-            os.replace(tmp, out)
+            _in_use(lambda: os.replace(tmp, out), out)
         else:
             for table in [*counts, MANIFEST]:
                 dest = tmp / f"{table}.parquet"
@@ -162,7 +162,7 @@ def export(
                     f"COPY {quote_ident(table)} TO {quote_literal(str(dest))} (FORMAT PARQUET)"
                 )
             target.close()
-            _swap(tmp, out)
+            _in_use(lambda: _swap(tmp, out), out)
     except BaseException:
         target.close()
         if fmt == "duckdb":
@@ -171,6 +171,20 @@ def export(
             shutil.rmtree(tmp, ignore_errors=True)
         raise
     return counts
+
+
+def _in_use(step, out: Path) -> None:
+    """Run the step that puts the new export in place. On Windows a file another program has
+    open (dbt, say, which attaches the export) cannot be replaced: say so plainly."""
+    try:
+        step()
+    except PermissionError as e:
+        raise OSError(
+            f"{out} is open in another program, so the new export cannot take its place (on "
+            "Windows a file in use cannot be replaced). Close that program (a dbt run, a "
+            "database viewer, a Python session) and export again; the earlier export is as "
+            f"it was ({e.strerror})"
+        ) from None
 
 
 def _swap(new: Path, out: Path) -> None:

@@ -124,3 +124,36 @@ def test_the_windows_message_in_any_language_is_recognised(monkeypatch, tmp_path
 def test_a_free_store_opens(tmp_path):
     db = DuckDBBackend(tmp_path / "free.duckdb")
     db.con.close()
+
+
+@pytest.mark.parametrize("fmt", ["duckdb", "parquet"])
+def test_an_export_another_program_has_open_is_left_as_it_was(tmp_path, monkeypatch, fmt):
+    """On Windows the earlier export cannot be replaced while a program has it open; the
+    export then stops in plain words, leaves no part behind and the earlier export intact.
+    (Simulated with the error Windows gives, so that it runs on every system.)"""
+    import os
+
+    import concilium.export as export_mod
+    from concilium import Engine, EntityType
+
+    db = DuckDBBackend(tmp_path / "store.duckdb")
+    e = Engine(EntityType.from_toml(ORGS / "entity.toml"), db)
+    e.load_batch(ORGS / "records.csv")
+    out = tmp_path / ("w.duckdb" if fmt == "duckdb" else "w")
+    export_mod.export(db, out, format=fmt)
+    before = sorted(p.name for p in tmp_path.iterdir())
+
+    def in_use(*a, **k):
+        err = PermissionError(13, "The process cannot access the file")
+        err.winerror = 32
+        raise err
+
+    monkeypatch.setattr(export_mod.os, "replace", in_use)
+    monkeypatch.setattr(export_mod.os, "rename", in_use)
+    with pytest.raises(OSError, match="is open in another program") as got:
+        export_mod.export(db, out, format=fmt)
+    monkeypatch.undo()
+    assert str(out) in str(got.value) and "Close that program" in str(got.value)
+    assert sorted(p.name for p in tmp_path.iterdir()) == before  # no .part left
+    assert os.path.exists(out)
+    db.con.close()
