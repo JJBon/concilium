@@ -7,7 +7,8 @@ generated from a model nobody accepted. From the accepted model Concilium genera
 the raw vault, the business vault (golden satellites by stable entity id, point-in-time tables),
 the reconciled links, and a MetricFlow semantic layer whose metrics answer the model's questions,
 all checked against the model through the ontology. The design, and the phases still to come
-(bridges, the stewardship dry run), are in [design/modelling.md](design/modelling.md).
+(rollups across links, #33; bridge tables; the stewardship dry run), are in
+[design/modelling.md](design/modelling.md).
 
 ```
 concilium profile members.csv events.csv loans.csv        # each file, then across the files
@@ -235,7 +236,8 @@ datavault4dbt from dbt Hub, so it needs the network once; nothing else does.
 It refuses, and writes nothing, while an element it would generate is an `ask` or a `draft`,
 naming each one; `--allow-drafts` writes a first look from the drafts (the project's
 `concilium-generated.json` says so). An element nobody accepted is left out, with what depends
-on it, and listed; so are bridges (not generated yet) and a metric on a link's satellite.
+on it, and listed; so are Data Vault bridge tables (not generated yet: metrics need none, see
+the semantic layer below) and a metric on a link's satellite.
 Generating again replaces what it wrote before and removes what it no longer writes; a folder
 it did not write is refused. Edit the model, not the project.
 
@@ -315,6 +317,15 @@ count):
   description, its `grain` as its default grain. A metric's `by` hubs are not part of the
   metric: they are what it can be grouped by, through the entities (the check makes sure they
   join).
+
+A link's semantic model is MetricFlow's bridge (junction) model: MetricFlow joins a foreign
+entity to a primary one (a left join, at most two hops) and refuses primary to foreign and
+foreign to foreign as fan-out ([join logic](https://docs.getdbt.com/docs/build/join-logic)). So
+metrics on loans slice by member and by item. What cannot be generated is a metric at one hub's
+grain sliced by another hub's dimension through a link, such as members by borrowed item
+category: that needs a declared pre-aggregation in the business vault, issue #33
+(`[[rollups]]`). Data Vault bridge tables (for performance or BI) are a separate thing, not
+generated yet.
 
 Every semantic model, entity, dimension, measure and metric carries `meta.concilium`, its
 element's IRI. Ask MetricFlow from the project folder, after a build from an export:

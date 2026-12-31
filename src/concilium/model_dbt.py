@@ -51,8 +51,12 @@ it implements (``model.model_graph``), which ``concilium model check --dbt`` fol
 Only accepted elements (``accepted_by``) are generated, and only when nothing they depend on is
 left out; while an element to be generated has an ``ask`` or is a ``draft``, nothing is written
 and the blocking elements are named, unless ``allow_drafts`` (which also takes elements nobody
-accepted yet, for a first look). Bridges, and metrics on a link's satellite, are not generated
-yet, and are listed as left out.
+accepted yet, for a first look). Data Vault bridge tables, and metrics on a link's satellite,
+are not generated yet, and are listed as left out. MetricFlow needs no bridge to slice a metric by
+a hub: a link's semantic model is its bridge (junction) model, with a foreign entity per hub, and
+MetricFlow joins foreign to primary. A metric at one hub's grain sliced by another hub's
+dimension through a link (members by borrowed item category) would be a fan-out MetricFlow
+refuses; it needs a declared pre-aggregation (issue #33, ``[[rollups]]``).
 """
 
 from __future__ import annotations
@@ -151,7 +155,11 @@ def plan(model: Model, *, allow_drafts: bool = False) -> Plan:
         if ok("check", c, [("element", c.target.split(".")[0], have_sat | have_l)])
     ]
     for b in model.bridges:
-        left.append(f"bridge {b.name!r}: bridges are not generated yet")
+        left.append(
+            f"bridge {b.name!r}: Data Vault bridge tables are not generated yet (metrics already "
+            "slice by each hub through the link's semantic model; a metric across a link at "
+            "another hub's grain needs a rollup, issue #33)"
+        )
     reconciled = {lk.name for lk in links if _reconciled_link(model, lk)}
     metrics = []
     for mt in model.metrics:

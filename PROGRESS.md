@@ -69,7 +69,11 @@ From docs/design/modelling.md, phase 4. Details in docs/modelling.md, section 6.
 - **The semantic layer**, generated from the accepted model: a MetricFlow semantic model per hub
   (entity: the hub, keyed by stable entity id; dimensions: its current golden values) and per
   reconciled link (foreign entities to the hubs; measures), and a metric per accepted
-  `[[metrics]]` element, all with `meta.concilium`. Bridges are not generated yet.
+  `[[metrics]]` element, all with `meta.concilium`. A link's semantic model is MetricFlow's
+  bridge (junction) model: metrics on loans slice by member and by item. A metric at one hub's
+  grain sliced by another hub's dimension through a link (members by borrowed item category)
+  needs a declared pre-aggregation: issue #33, `[[rollups]]`. Data Vault bridge tables are not
+  generated yet.
 - **The check reads MetricFlow's semantic manifest** as RDF (`dbt.ttl` extended) and checks it
   with SHACL: a metric added by hand, a measure of another aggregation or a dimension of the
   wrong type is refused by name. MQ07 and MQ08 have their queries; MQ04 and MQ11 cover the
@@ -81,7 +85,7 @@ From docs/design/modelling.md, phase 4. Details in docs/modelling.md, section 6.
   revising it splits them again (`tests/test_semantic_layer.py`). Lesson 14 shows the build and
   the metric.
 
-Next: bridges, and phase 5.
+Next: rollups across links (#33), bridge tables, and phase 5.
 
 ## 2026-12-30: modelling phase 3, the generated dbt project (#5)
 
