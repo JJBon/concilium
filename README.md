@@ -224,7 +224,9 @@ with SHACL shapes (every hub has a key, every link joins hubs that exist, every 
 declared column and answers a question, every element has evidence), then the columns it names
 against the source files' headers, in plain words. The person
 accepts each element; the `mdm-model` skill goes through them one at a time. The worked example
-is a made-up library in `examples/library/`. See
+is a made-up library in `examples/library/`. `concilium model load model.toml --db store.duckdb`
+then loads every file into one store, an entity type per hub and link, with definitions derived
+from the model (`concilium model entities` writes them). See
 [docs/modelling.md](https://github.com/JJBon/concilium/blob/main/docs/modelling.md); generating a
 dbt project from the model is designed in
 [docs/design/modelling.md](https://github.com/JJBon/concilium/blob/main/docs/design/modelling.md)

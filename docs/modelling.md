@@ -120,6 +120,43 @@ concilium model check model.toml [--data DIR] [--rdf model.ttl]
 
 `--rdf` writes the RDF form whole or not at all (a temporary file, then a rename).
 
+## 5. Load the files into one store
+
+```
+concilium model entities model.toml [--out DIR] [--check]
+concilium model load model.toml --db store.duckdb [--rebuild]
+```
+
+Each hub is an entity type Concilium reconciles, and each link is one too. `model entities`
+writes their definitions next to the model, as `<type>.entity.toml` (or the file a hub's
+`entity` names); they are derived from the model, so edit the model and generate them again
+(`--check` writes nothing and exits with 1 if a file differs; a test does this for the library).
+`model load` reads every source file and loads each type into one store, hubs first, with
+`load_batch` (it replaces a type's records and keeps people's decisions), and prints counts per
+type: records, entities, open conflicts and candidates, versions, and the references that point
+to no entity, by status. No values. The Python form is `concilium.model_store.load(model, db)`.
+
+How the model becomes entity types (`concilium.model_store` has the details):
+
+- **A hub**: its records are the rows of each of its sources, with the record id, the source's
+  name and its `observed_at`, the business key (each source's key columns, under the key's
+  names), the `when_key_missing` columns and the satellite attributes. It matches on the key in
+  the engine's normal form, and on the `when_key_missing` columns for a record with no key. The
+  same columns, for two records whose keys differ, make a possible duplicate **for a person**
+  (a candidate rule), never a merge. Its attributes are its satellites', with their datatypes
+  (the hub's order of sources first, then the most recent); a hub with no satellite shows its
+  key. It keeps versions when one of its sources declares `versions`.
+- **A link**: each row is its own entity (its record id is the key), its payload are its
+  attributes, and each of its columns refers to the hub it points to: by record id when
+  `refers_to` names the record ids of that hub's sources, by business key otherwise. Its
+  `<link>__references` view says, for each row, which entity it points to or why none.
+- A record id used by two sources of one type is refused, before anything is written.
+
+For the library: `member` (from members and events, by email; 73 entities, one possible
+duplicate queued), `item` (from the loans, by item code; 108) and `loan` (300, each with two
+references that all resolve, 16 of them by attendee id). `concilium export` then writes the
+golden satellites, references and id registry of all three.
+
 ## The model file
 
 | Section | Keys |
