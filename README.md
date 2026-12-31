@@ -99,6 +99,88 @@ W3C PROV-O for lineage, with SHACL shapes that check every export. Lineage can b
   configuration: entity definitions and SKOS vocabularies. The examples here use small generated
   "organisation" and "product" records.
 
+## Architecture
+
+Concilium has two halves that share one ontology. **Modelling** turns raw files into a checked
+Data Vault model and a generated dbt project. The **MDM engine** reconciles the records into
+entities with stable ids, golden values, lineage and a queue for people. Every definition is
+code (TOML in git), and every definition and generated artefact is checked as an RDF graph
+against SHACL shapes. Rows are checked by dbt's contracts and tests, never by SHACL. The full
+picture, with every interaction, is in [docs/architecture.md](docs/architecture.md).
+
+```mermaid
+flowchart LR
+    classDef planned stroke-dasharray: 5 5,color:#777
+    classDef person fill:#fff4d6,stroke:#b38600
+    classDef gate fill:#e8f1ff,stroke:#2f6fd6
+
+    files["Source files<br/>and streams"]
+
+    subgraph ONT["Ontology: RDF vocabularies + SHACL shapes"]
+        core["lineage<br/>core.ttl, PROV-O"]
+        mdl["Data Vault model<br/>model.ttl"]
+        dbtv["dbt project<br/>dbt.ttl"]
+    end
+
+    subgraph MOD["Modelling"]
+        sugg["profile + suggest"] --> model["model.toml"]
+        model --> mcheck{"model check"}:::gate
+    end
+
+    subgraph MDM["MDM engine"]
+        eng["match, cluster,<br/>survivorship, views"] --> queue["steward queue"]
+        eng --> lin["lineage"]
+        eng --> exp["export"]
+    end
+
+    subgraph DBT["Generated dbt project"]
+        stg["staging"] --> rv["raw vault<br/>datavault4dbt"] --> bv["business vault"]
+        rv --> rec["reconciled<br/>stable entity ids"]
+        rv --> sem["semantic layer<br/>MetricFlow"]:::planned
+    end
+
+    person(["Person"]):::person
+    agent(["Agent, MCP"])
+
+    files --> sugg
+    files --> eng
+    person -- accepts --> model
+    model -- generate --> stg
+    model -- "entity types" --> eng
+    exp --> rec
+    DBT -- manifest --> dcheck{"model check --dbt"}:::gate
+    model --> dcheck
+    mdl -.-> mcheck
+    dbtv -.-> dcheck
+    core -.-> lin
+    agent -- "read, propose" --> queue
+    person -- decides --> queue
+```
+
+```mermaid
+flowchart LR
+    classDef planned stroke-dasharray: 5 5,color:#777
+    classDef gate fill:#e8f1ff,stroke:#2f6fd6
+    classDef person fill:#fff4d6,stroke:#b38600
+
+    A["profile"] --> B["model suggest"] --> C{"model check<br/>SHACL"}:::gate
+    C --> D(["person accepts"]):::person --> E["model generate"]
+    D --> F["model load<br/>reconcile"] --> G(["person decides<br/>open items"]):::person --> H["export"]
+    E --> I["dbt build"]
+    H --> I
+    I --> J{"model check --dbt<br/>SHACL"}:::gate --> K["metrics<br/>phase 4"]:::planned
+```
+
+| Component | Role | Code |
+|---|---|---|
+| Ontology and RDF | vocabularies for lineage, the model and the dbt project; definitions and metadata become RDF graphs | `ontology/`, `rdf.py`, `model.py`, `dbt_check.py` |
+| Schema validation | SHACL shapes over those graphs; SPARQL competency questions; dbt contracts and tests on the data | `ontology/*-shapes.ttl`, `ontology/queries/` |
+| Modelling | profile, suggest, check, generate, check the project | `crossprofile.py`, `model_suggest.py`, `model_dbt.py` |
+| MDM engine | matching, stable ids, survivorship, golden views, lineage, steward queue | `engine.py`, `cluster.py`, `sql.py`, `backend.py`, `steward.py` |
+| Data Vault | raw vault and business vault, by datavault4dbt on DuckDB through a shipped shim | generated project, `dbt/datavault4dbt_duckdb_shim` |
+| Semantic layer | semantic views and time spine now; MetricFlow metrics in phase 4 (#6) | `models/semantic` |
+| Interfaces | CLI, Python API, MCP server (agents propose, people decide) | `cli.py`, `mcp_server.py` |
+
 ## Quick start
 
 From PyPI (Python 3.11 or later):
