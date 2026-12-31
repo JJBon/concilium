@@ -208,6 +208,15 @@ pip install 'concilium[dbt]'
 (`sha256sum FILE` on Linux, `shasum -a 256 FILE` on macOS.) In PowerShell and cmd, quote the
 extra with double quotes or none: `pip install concilium[dbt]`.
 
+On Windows, installing that package can fail while pip builds it in its cache folder (seen
+in a field test; the likely cause is a path longer than the 260 characters Windows allows by
+default). Install without the cache, or turn on long paths (the Windows setting
+`LongPathsEnabled`, which needs an administrator):
+
+```
+pip install --no-cache-dir "concilium[dbt]"
+```
+
 ### The project
 
 `model generate` writes a dbt project (dbt Core on DuckDB, through `dbt-duckdb`) for the
