@@ -210,6 +210,12 @@ def main(argv: list[str] | None = None) -> int:
         help="where the project reads the source files (default: the model's directory, "
         "relative to --out)",
     )
+    mg.add_argument(
+        "--seed",
+        action="store_true",
+        help="copy the source files into the project's seeds/ for dbt seed (every column as "
+        "text), the sources pointing at the seeded tables: for sample data",
+    )
     mk.add_argument(
         "--dbt",
         metavar="DIR",
@@ -558,7 +564,9 @@ def _model(args) -> int:
 
         try:
             m = mdl.load_model(args.model)
-            done = generate(m, args.out, allow_drafts=args.allow_drafts, data_dir=args.data)
+            done = generate(
+                m, args.out, allow_drafts=args.allow_drafts, data_dir=args.data, seed=args.seed
+            )
         except ConfigError as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
@@ -569,14 +577,16 @@ def _model(args) -> int:
                 print(f"  - {r}", file=sys.stderr)
             return 2
         what = "a first look, from drafts" if done["drafts"] else "from accepted elements"
-        print(f"wrote the dbt project {done['out']} ({what}): {done['models']} models, "
-              f"{done['files']} files")  # fmt: skip
+        seeds = f", {done['seeds']} seeds" if done["seeds"] else ""
+        print(f"wrote the dbt project {done['out']} ({what}): {done['models']} models"
+              f"{seeds}, {done['files']} files")  # fmt: skip
         if done["left_out"]:
             print(f"left out ({len(done['left_out'])}):")
             for x in done["left_out"]:
                 print(f"  - {x}")
-        print(f"next: cd {done['out']} && dbt deps && dbt build (dbt deps needs the network "
-              "once; dbt reads the project's own profiles.yml there)")  # fmt: skip
+        steps = "dbt deps && dbt seed && dbt build" if done["seeds"] else "dbt deps && dbt build"
+        print(f"next: cd {done['out']} && {steps} (dbt deps needs the network once; dbt reads "
+              "the project's own profiles.yml there)")  # fmt: skip
         return 0
 
     from .model_suggest import format_suggestion, suggest_model

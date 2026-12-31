@@ -163,8 +163,8 @@ golden satellites, references and id registry of all three.
 
 ```
 pip install 'concilium[dbt]'                 # dbt-core, dbt-duckdb, dbt-metricflow, pinned
-concilium model generate model.toml --out dbt [--allow-drafts] [--data DIR]
-cd dbt && dbt deps && dbt build
+concilium model generate model.toml --out dbt [--allow-drafts] [--data DIR] [--seed]
+cd dbt && dbt deps && dbt build            # with --seed: dbt deps && dbt seed && dbt build
 ```
 
 `model generate` writes a dbt project (dbt Core on DuckDB, through `dbt-duckdb`) for the
@@ -186,6 +186,13 @@ What the project holds (`concilium.model_dbt` has the details):
 
 - `models/sources.yml`: each source file, read as text (`read_csv`, all columns as `VARCHAR`)
   from the folder in the `concilium_data` variable (the model file's folder unless `--data`).
+  With `--seed`, the files are copied into the project's `seeds/` instead, for `dbt seed` to
+  load (every column `VARCHAR` too, `meta.concilium` naming the source), and each source points
+  at its seeded table; the staging models depend on the seeds, so a bare `dbt build` loads them
+  first. It suits sample data (the tutorial's lesson 14): the project then holds what it builds
+  from, and no path to the files is needed. A real system's files stay sources: generate again (with
+  `--seed`) after the files change, and `dbt seed` replaces the tables; the vault is
+  insert-only, so only the new rows arrive in it.
 - `models/staging/`: per source, `prep_<source>` normalises the business keys (the engine's
   normal form) and resolves a missing key by the hub's `when_key_missing` columns
   (`key_<hub>`: only a combination that names one key), and each link column through its
@@ -232,7 +239,7 @@ takes; all of them for a project generated from drafts), and checks it with the 
 `ontology/dbt-shapes.ttl`: every hub, link, satellite and point-in-time table has its one dbt
 model with its tests, every link and satellite depends on its parents, every attribute has its
 column in the type its datatype gives, every vault model enforces its contract, every check has
-its tests, and every dbt node implements an element of the model. A hand edit is named:
+its tests, and every dbt node (seeds too) implements an element of the model. A hand edit is named:
 
 ```
 The dbt project in dbt does not match the model 'library' (3):

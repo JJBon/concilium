@@ -59,7 +59,7 @@ def manifest_graph(manifest: dict, run_results: dict | None = None) -> Graph:
         uid: n
         for uid, n in nodes.items()
         if n.get("package_name") == project
-        and n.get("resource_type") in ("model", "test", "source")
+        and n.get("resource_type") in ("model", "test", "source", "seed")
     }
     status = {}
     for r in (run_results or {}).get("results", []):
@@ -74,7 +74,8 @@ def manifest_graph(manifest: dict, run_results: dict | None = None) -> Graph:
     for uid, n in sorted(mine.items()):
         s = _iri(uid)
         kind = n["resource_type"]
-        g.add((s, RDF.type, {"model": DBT.Model, "test": DBT.Test, "source": DBT.Source}[kind]))
+        g.add((s, RDF.type, {"model": DBT.Model, "test": DBT.Test, "source": DBT.Source,
+                             "seed": DBT.Seed}[kind]))  # fmt: skip
         g.add((s, DBT.name, Literal(n["name"])))
         g.add((s, DBT.file, Literal(n.get("original_file_path", ""))))
         implements(s, _meta(n))
@@ -141,6 +142,8 @@ def _describe_dbt(g: Graph, node) -> str:
     if (node, RDF.type, DBT.Model) in g or (node, RDF.type, DBT.Test) in g:
         kind = "dbt model" if (node, RDF.type, DBT.Model) in g else "dbt test"
         return f"{kind} {str(g.value(node, DBT.name))!r} ({g.value(node, DBT.file)})"
+    if (node, RDF.type, DBT.Seed) in g:
+        return f"dbt seed {str(g.value(node, DBT.name))!r} ({g.value(node, DBT.file)})"
     if (node, RDF.type, DBT.Source) in g:
         return f"dbt source {str(g.value(node, DBT.name))!r} ({g.value(node, DBT.file)})"
     if (node, RDF.type, DBT.Column) in g:

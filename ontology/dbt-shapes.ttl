@@ -20,7 +20,7 @@
 #   declares (the one cast rule), and every vault model enforces its contract;
 # - every check has its tests: required -> not_null, unique -> unique, values ->
 #   accepted_values, a datatype other than text -> a cast count (concilium_casts);
-# - every model, column, source and test of the project implements an element of the model
+# - every model, column, source, seed and test of the project implements an element of the model
 #   (meta.concilium): one that implements nothing, or something the model does not have, is
 #   drift (MQ11).
 #
@@ -227,7 +227,7 @@ dbtsh:CheckShape
 
 dbtsh:TracedShape
     a sh:NodeShape ;
-    sh:targetClass dbt:Model, dbt:Test, dbt:Source, dbt:Column ;
+    sh:targetClass dbt:Model, dbt:Test, dbt:Source, dbt:Seed, dbt:Column ;
     sh:property [
         sh:path dbt:implements ;
         sh:minCount 1 ;

@@ -28,6 +28,9 @@ dbt:Column a owl:Class ; rdfs:label "dbt column"@en ;
 dbt:Source a owl:Class ; rdfs:label "dbt source"@en ;
     rdfs:comment "A source table of the dbt project: a file of the model's sources, or a table of a Concilium export."@en ;
     mdm:answers "MQ11" .
+dbt:Seed a owl:Class ; rdfs:label "dbt seed"@en ;
+    rdfs:comment "A CSV file of the dbt project that dbt seed loads into a table: a source file copied into seeds/ (concilium model generate --seed)."@en ;
+    mdm:answers "MQ11" .
 dbt:Test a owl:Class ; rdfs:label "dbt data test"@en ;
     rdfs:comment "A data test of the dbt project, on a model or one of its columns."@en ;
     mdm:answers "MQ06", "MQ11" .

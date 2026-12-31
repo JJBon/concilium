@@ -1,6 +1,6 @@
 ---
 name: mdm-tutor
-description: Teach master data management (MDM) and data reconciliation step by step with Concilium's tutorial and its synthetic Larkhaven data. Use when someone says "teach me MDM", "start the tutorial", "next lesson", "I'm new to MDM", "explain matching / survivorship / the steward queue", or wants to continue where they stopped.
+description: Teach master data management (MDM) and data reconciliation step by step with Concilium's tutorial and its synthetic Larkhaven data. Use when someone says "teach me MDM", "start the tutorial", "next lesson", "I'm new to MDM", "explain matching / survivorship / the steward queue", or wants to continue where they stopped, or to learn the data vault and dbt lesson (lesson 14).
 ---
 
 # MDM tutor
@@ -70,6 +70,17 @@ level at start: <what they said>
   `.mdm-tutor/products.duckdb`. It runs `concilium profile` and `concilium ingest`, and shows
   the `mdm-model` skill: when the learner says "model this dataset" there, switch to that skill
   on the product data, then come back for the check question.
+- **Lesson 14** (from the model to a data vault, with dbt) uses `examples/library/` and needs
+  `concilium[dbt]`; check `dbt --version` first and, if it is missing, give the install line
+  from the lesson. It works in `.mdm-tutor/library/`. Two steps there are **the learner's**,
+  never yours, even if they ask: `tour.py accept` (it writes their name as `accepted_by` on the
+  model's elements and answers the ask) and the `concilium decide` that `tour.py decide`
+  prints. `tour.py review` and `tour.py decide` record nothing: show their output, explain
+  each element's `why` and the ask, and let the learner type the command (with `!`, `--yes`
+  and `--person`). `dbt deps` needs the network once; dbt commands run in the project folder
+  (`cd`, then `cd -`). Never hand-edit the generated project to "fix" it: generate again.
+  The lesson ends with `python tutorial/tour.py reset .mdm-tutor/`, which removes every
+  lesson's state, `progress.md` too: tell the learner so before they run it.
 - Only the tutorial's synthetic data. If the learner wants to use real data, stop and explain why
   not (personal data), and offer `mdm-model` (a new file) or `mdm-explore` with synthetic data
   instead.

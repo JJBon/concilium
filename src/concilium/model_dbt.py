@@ -7,7 +7,9 @@ through the DuckDB shim shipped with Concilium (copied into the project, so it i
 it holds, per element of the model (docs/modelling.md, "Generating the dbt project"):
 
 - ``models/sources.yml``: each ``[[sources]]`` file, read as text (``read_csv``, every column
-  ``VARCHAR``) from ``var('concilium_data')``;
+  ``VARCHAR``) from ``var('concilium_data')``; or, with ``seed=True`` (``--seed``), the file
+  copied into ``seeds/`` and loaded by ``dbt seed`` (every column ``VARCHAR`` too), the source
+  then pointing at the seeded table: for sample data, so the project holds what it builds from;
 - ``models/staging``: per source a ``prep_<source>`` view that casts every typed column with
   the one strict cast (``datatypes.strict_sql``), puts each hub's business key in the engine's
   normal form, resolves a missing key by the hub's ``when_key_missing`` columns (the one key
@@ -385,21 +387,24 @@ def generate(
     *,
     allow_drafts: bool = False,
     data_dir: str | Path | None = None,
+    seed: bool = False,
 ) -> dict[str, Any]:
     """Write the dbt project for ``model`` into ``out`` (see the module text). ``out`` must be
     empty, missing, or a project this function wrote before (its files are then replaced, and
     the ones no longer generated are removed). ``data_dir`` is where the source files are, as
     the project reads them (default: the model's directory, relative to ``out`` when it can
-    be). Returns what was written and left out. ``GenerateRefused`` names what blocks."""
+    be). With ``seed``, the source files are copied into ``seeds/`` for ``dbt seed`` instead.
+    Returns what was written and left out. ``GenerateRefused`` names what blocks."""
     out = Path(out)
     previous = _previous_files(out)
-    p, w = render(model, out, allow_drafts=allow_drafts, data_dir=data_dir)
+    p, w = render(model, out, allow_drafts=allow_drafts, data_dir=data_dir, seed=seed)
     m = p.model
     marker = {
         "generated_by": "concilium model generate",
         "model": m.name,
         "base": m.base,
         "drafts": p.drafts,
+        "seed": seed,
         "datavault4dbt": DATAVAULT4DBT,
         "left_out": p.left_out,
         "files": sorted(w.files) + _shim_files(),
@@ -426,6 +431,7 @@ def generate(
         "models": sum(1 for f in w.files if f.endswith(".sql") and f.startswith("models/")),
         "left_out": p.left_out,
         "drafts": p.drafts,
+        "seeds": sum(1 for f in w.files if f.startswith("seeds/") and f.endswith(".csv")),
     }
 
 
@@ -435,6 +441,7 @@ def render(
     *,
     allow_drafts: bool = False,
     data_dir: str | Path | None = None,
+    seed: bool = False,
 ) -> tuple[Plan, _Writer]:
     """The project's files (``.files``, text) and its YAML files' data (``.data``), written
     nowhere; ``generate`` writes them."""
@@ -442,9 +449,20 @@ def render(
     w = _Writer(p.model, Path(out))
     m = p.model
     iri = _Iris(m)
-    _project(w, m, data_dir)
-    _sources(w, m, iri)
+    _project(w, m, data_dir, seed)
+    if seed:
+        _seeds(w, m, iri, data_dir)
+    else:
+        _sources(w, m, iri)
     _staging(w, m, iri)
+    if seed:  # dbt builds a seed before the models that read its table through the source
+        for rel, text in list(w.files.items()):
+            if rel.startswith("models/staging/") and rel.endswith(".sql"):
+                used = [x.name for x in m.sources if f"source({_q(m.name)}, {_q(x.name)})" in text]
+                if used:
+                    head, _, body = text.partition("\n")
+                    deps = "".join(f"-- depends_on: {{{{ ref({_q(n)}) }}}}\n" for n in used)
+                    w.files[rel] = f"{head}\n{deps}{body}"
     _raw_vault(w, m, iri)
     _business_vault(w, m, iri)
     _semantic(w, m, iri)
@@ -498,10 +516,12 @@ def _previous_files(out: Path) -> set[str]:
     return set()
 
 
-def _project(w: _Writer, m: Model, data_dir: str | Path | None) -> None:
+def _project(w: _Writer, m: Model, data_dir: str | Path | None, seed: bool = False) -> None:
     import os
 
-    if data_dir is None:
+    if seed:
+        data = ""  # the seeds are in the project
+    elif data_dir is None:
         base = (m.base_dir or Path.cwd()).resolve()
         try:
             data = os.path.relpath(base, w.out.resolve())
@@ -517,13 +537,15 @@ def _project(w: _Writer, m: Model, data_dir: str | Path | None) -> None:
         "config-version": 2,
         "profile": m.name,
         "model-paths": ["models"],
+        "seed-paths": ["seeds"],
         "macro-paths": ["macros"],
         "test-paths": ["tests"],
         "flags": {"send_anonymous_usage_stats": False, "version_check": False},
         "dispatch": [{"macro_namespace": "datavault4dbt", "search_order": [SHIM, "datavault4dbt"]}],
         "on-run-start": ["{{ concilium_attach_export() }}"],
         "vars": {
-            # where the source files are, as dbt reads them (relative to where dbt runs)
+            # where the source files are, as dbt reads them (relative to where dbt runs;
+            # empty when the files are seeds, in seeds/)
             "concilium_data": data,
             # a `concilium export` file; when given, models/reconciled is built from it
             "concilium_export": "",
@@ -554,7 +576,12 @@ def _project(w: _Writer, m: Model, data_dir: str | Path | None) -> None:
     w.yml(
         "dbt_project.yml",
         project,
-        "Run it from this directory: dbt deps (needs the network once), then dbt build.",
+        "Run it from this directory: dbt deps (needs the network once), "
+        + (
+            "then dbt seed (the sample data in seeds/), then dbt build."
+            if seed
+            else "then dbt build."
+        ),
     )
     profile = {
         m.name: {
@@ -630,6 +657,53 @@ def _sources(w: _Writer, m: Model, iri: _Iris) -> None:
     w.yml(
         "models/sources.yml",
         ({"version": 2, "sources": [{"name": m.name, "tables": tables}]}),
+    )
+
+
+def _seeds(w: _Writer, m: Model, iri: _Iris, data_dir: str | Path | None) -> None:
+    """``--seed``: each source file copied into seeds/ (every column text, as read_csv's
+    all_varchar), and the source pointing at the table ``dbt seed`` loads it into."""
+    import csv
+
+    base = Path(data_dir) if data_dir is not None else (m.base_dir or Path.cwd())
+    seeds, tables = [], []
+    for s in m.sources:
+        path = base / (Path(s.file).name if data_dir is not None else s.file)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as e:
+            raise GenerateRefused(
+                [f"source {s.name!r}: cannot read {path} to seed it ({e})"]
+            ) from None
+        header = next(csv.reader([text.splitlines()[0]])) if text.strip() else []
+        if not header:
+            raise GenerateRefused([f"source {s.name!r}: {path} has no header to seed"])
+        w.files[f"seeds/{s.name}.csv"] = text if text.endswith("\n") else text + "\n"
+        seeds.append(
+            {
+                "name": s.name,
+                "description": f"{s.file}, copied for dbt seed; every column as text",
+                "config": {
+                    "column_types": {c: "VARCHAR" for c in header},
+                    "quote_columns": True,
+                    **_meta(iri.source(s.name), "seed"),
+                },
+            }
+        )
+        tables.append(
+            {
+                "name": s.name,
+                "description": f"{s.file}, as dbt seed loaded it (seeds/{s.name}.csv)",
+                "config": _meta(iri.source(s.name), "source"),
+            }
+        )
+    w.yml("seeds/_seeds.yml", {"version": 2, "seeds": seeds})
+    w.yml(
+        "models/sources.yml",
+        {
+            "version": 2,
+            "sources": [{"name": m.name, "schema": "{{ target.schema }}", "tables": tables}],
+        },
     )
 
 

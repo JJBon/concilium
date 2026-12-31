@@ -16,4 +16,6 @@ whose idea they are unsure of.
 Someone who answers all of them well can start at lesson 9 or go straight to the `mdm-explore`
 or `mdm-rules` skill. Even then, offer lesson 8: the "agents suggest, people decide" guard is
 specific to this project. Someone who wants to bring their own (synthetic) data can go to
-lesson 13, which models a new dataset, and then to the `mdm-model` skill.
+lesson 13, which models a new dataset, and then to the `mdm-model` skill. Someone who works with dbt or
+a data warehouse can go to lesson 14 after lesson 8: the model, accepted by them, becomes a
+generated dbt project and a data vault.
