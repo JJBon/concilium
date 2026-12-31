@@ -1,0 +1,7 @@
+# Every text file is checked out with LF, on Windows too (where git's core.autocrlf would turn
+# it into CRLF): the tests compare generated files with committed ones byte for byte, and some
+# committed files are pinned by their sha256 (a Splink model, its term frequencies).
+* text=auto eol=lf
+*.duckdb binary
+*.parquet binary
+*.whl binary

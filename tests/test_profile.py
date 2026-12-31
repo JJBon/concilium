@@ -53,7 +53,7 @@ def test_the_product_data_shows_its_hazards():
 
 
 def test_no_values_are_shown_unless_asked():
-    with open(TOWN, newline="") as f:
+    with open(TOWN, newline="", encoding="utf-8") as f:
         values = {v for r in csv.DictReader(f) for v in r.values() if v and len(v) > 3}
     p = profile_file(TOWN)
     text = json.dumps(p) + format_profile(p)
@@ -67,7 +67,7 @@ def test_no_values_are_shown_unless_asked():
 
 def test_the_same_file_gives_the_same_profile_and_a_large_one_is_sampled(tmp_path):
     big = tmp_path / "big.csv"
-    with open(big, "w", newline="") as f:
+    with open(big, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["record_id", "source", "code", "updated_at"])
         for i in range(3000):
@@ -83,7 +83,7 @@ def test_the_same_file_gives_the_same_profile_and_a_large_one_is_sampled(tmp_pat
 def test_parquet_and_json_lines(tmp_path):
     rows = [{"record_id": f"r{i}", "source": "ab"[i % 2], "n": str(i)} for i in range(6)]
     jl = tmp_path / "x.jsonl"
-    jl.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    jl.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
     pq = tmp_path / "x.parquet"
     con = duckdb.connect()
     con.execute(f"COPY (SELECT * FROM read_json_auto('{jl}')) TO '{pq}' (FORMAT parquet)")
@@ -107,7 +107,7 @@ def test_the_statistics_run_with_external_access_off(tmp_path):
 
 def test_a_column_without_a_plain_name_is_not_profiled(tmp_path):
     f = tmp_path / "odd.csv"
-    f.write_text('record_id,source,"x"") FROM t; --"\nr1,a,1\nr2,b,2\n')
+    f.write_text('record_id,source,"x"") FROM t; --"\nr1,a,1\nr2,b,2\n', encoding="utf-8")
     p = profile_file(f)
     assert [c["column"] for c in p["columns"]] == ["record_id", "source"]
     assert p["skipped_columns"] == ['x") FROM t; --']
@@ -116,7 +116,7 @@ def test_a_column_without_a_plain_name_is_not_profiled(tmp_path):
 
 def test_notes_when_no_source_or_time(tmp_path):
     f = tmp_path / "bare.csv"
-    f.write_text("id,name\n1,Alpha One\n2,Beta Two\n")
+    f.write_text("id,name\n1,Alpha One\n2,Beta Two\n", encoding="utf-8")
     p = profile_file(f)
     assert any("no column looks like a source" in n for n in p["notes"])
     assert any("no column parses as dates" in n for n in p["notes"])

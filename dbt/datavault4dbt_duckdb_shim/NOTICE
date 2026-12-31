@@ -1,0 +1,10 @@
+datavault4dbt_duckdb_shim
+DuckDB dispatch shim for datavault4dbt 2.4.0. Licensed under the Apache License, Version 2.0.
+
+This shim calls, and in macros/ported.sql adapts, macros of datavault4dbt
+(Copyright Scalefree International GmbH, https://github.com/ScalefreeCOM/datavault4dbt,
+Apache License 2.0). macros/delegates.sql is generated from datavault4dbt's own
+postgres__ macro signatures by tools/gen_delegates.py.
+
+The public DuckDB fork davidraoulmaas/datavault4dbt (Apache License 2.0, November 2025)
+was read as a reference for which macros need DuckDB versions. No code was copied from it.

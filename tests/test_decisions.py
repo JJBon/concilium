@@ -90,10 +90,11 @@ def test_a_decision_holds_on_a_reload_and_reopens_on_a_reload_with_another_value
     again.load_batch(ORG_RECORDS)
     assert founded(again)["decision_id"] == dec
     extra = tmp_path / "more.csv"
-    text = ORG_RECORDS.read_text()
+    text = ORG_RECORDS.read_text(encoding="utf-8")
     extra.write_text(
         text.rstrip("\n")
-        + "\nr10,web,REG-001,Alder Bakery,Easton,,,1997,confirmed,2026-06-01 09:00:00,\n"
+        + "\nr10,web,REG-001,Alder Bakery,Easton,,,1997,confirmed,2026-06-01 09:00:00,\n",
+        encoding="utf-8",
     )
     again.load_batch(extra)
     assert founded(again)["status"] == "conflict"

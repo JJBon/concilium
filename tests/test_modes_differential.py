@@ -11,7 +11,7 @@ import pytest
 from concilium import Engine, EntityType
 
 
-def definition(variant: int) -> EntityType:
+def definition(variant: int, **more) -> EntityType:
     d = {
         "entity": {"name": "org"},
         "fields": {"record_id": "record_id", "source": "source", "observed_at": "updated_at",
@@ -34,6 +34,9 @@ def definition(variant: int) -> EntityType:
         },
         "views": [{"name": "current"}, {"name": "confirmed_only", "only_confirmed": True}],
         "blocking": {"max_block_size": 4},
+        # references to this type's own entities: a parent by key, an earlier record by id
+        "references": {"parent": {"type": "org", "by": "key"},
+                       "branch_of": {"type": "org", "by": "record_id"}},
     }  # fmt: skip
     if variant >= 1:
         d["key_guard"] = {"fields": ["name", "postcode"]}
@@ -41,11 +44,11 @@ def definition(variant: int) -> EntityType:
         d["lookalike_guard"] = {"names": ["name"], "contact": ["postcode"]}
     if variant == 3:
         d["keyless"] = {"bridges": "merge"}
-    return EntityType.from_dict(d)
+    return EntityType.from_dict({**d, **more})
 
 
 FIELDS = ["record_id", "source", "reg", "name", "postcode", "phone", "status", "updated_at",
-          "corrects"]  # fmt: skip
+          "corrects", "parent", "branch_of"]  # fmt: skip
 
 
 def records(rng: random.Random, n: int) -> list[dict]:
@@ -58,14 +61,16 @@ def records(rng: random.Random, n: int) -> list[dict]:
              "phone": rng.choice(["1", "2", None]),
              "status": rng.choice(["confirmed", "proposed"]),
              "updated_at": f"2026-01-{rng.randint(1, 9):02d}",
-             "corrects": f"r{rng.randrange(i):02d}" if i and rng.random() < 0.15 else None}  # fmt: skip
+             "corrects": f"r{rng.randrange(i):02d}" if i and rng.random() < 0.15 else None,
+             "parent": rng.choice([None, None, "K1", "k2", "K9"]),
+             "branch_of": rng.choice([None, "r00", "r03", "r99"])}  # fmt: skip
         out.append(r)
     return out
 
 
 def batch(et, recs, tmp_path) -> Engine:
     f = tmp_path / "r.csv"
-    with open(f, "w", newline="") as fh:
+    with open(f, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, FIELDS)
         w.writeheader()
         w.writerows({k: r.get(k) for k in FIELDS} for r in recs)
@@ -181,3 +186,30 @@ def test_the_correction_joins_are_hash_joins():
     )
     assert "HASH JOIN" in plan
     assert not any(j in plan for j in ("NESTED LOOP", "BLOCKWISE NL", "CROSS PRODUCT"))
+
+
+def versions_of(rng: random.Random, recs: list[dict]) -> list[dict]:
+    """[intake] versions: some records get later (or earlier) versions with other values."""
+    out = []
+    for r in recs:
+        days = rng.sample(range(10, 28), rng.choice([0, 0, 1, 2]))
+        out.append(r)
+        for d in days:
+            out.append({**r, "updated_at": f"2026-01-{d:02d}",
+                        "reg": rng.choice([r["reg"], None, "K2"]),
+                        "name": rng.choice([r["name"], "Birch"]),
+                        "phone": rng.choice([r["phone"], "3"]),
+                        "status": rng.choice(["confirmed", "proposed"])})  # fmt: skip
+    return out
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_random_versions_give_the_batch_result(seed, tmp_path):
+    warnings.simplefilter("ignore")
+    rng = random.Random(1000 + seed)
+    et = definition(seed % 4, intake={"versions": True})
+    recs = versions_of(rng, records(rng, rng.randint(4, 10)))
+    order = recs[:]
+    rng.shuffle(order)
+    want = batch(et, recs, tmp_path).snapshot(canonical=True)
+    assert incremental(et, order, rng).snapshot(canonical=True) == want

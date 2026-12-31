@@ -1,0 +1,19 @@
+# MQ06 Which data tests apply to attribute A, and how many rows broke each at the last load?
+# On the model's graph joined with its dbt project's (concilium.dbt_check.joined_graph): each
+# attribute, the dbt tests on a column that implements it or that implement a check of it, and
+# the last run's status and count of broken rows (counts only). Filter on ?attribute for one.
+PREFIX mdl: <https://w3id.org/concilium/model#>
+PREFIX dbt: <https://w3id.org/concilium/dbt#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT DISTINCT ?attribute ?owner ?test ?kind ?status ?failures WHERE {
+  ?o mdl:hasAttribute ?a ; rdfs:label ?owner .
+  ?a a mdl:Attribute ; rdfs:label ?attribute .
+  { ?t dbt:onColumn/dbt:implements ?a }
+  UNION { ?c mdl:target ?a . ?t dbt:implements ?c }
+  UNION { ?t dbt:implements ?a }
+  ?t a dbt:Test ; dbt:name ?test ; dbt:testKind ?kind .
+  OPTIONAL { ?t dbt:status ?status }
+  OPTIONAL { ?t dbt:failures ?failures }
+}
+ORDER BY ?owner ?attribute ?test

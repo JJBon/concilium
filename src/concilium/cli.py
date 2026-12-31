@@ -6,12 +6,57 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 
 from .config import EntityType
 from .engine import DefinitionChanged, Engine
 
 
 def main(argv: list[str] | None = None) -> int:
+    """The concilium command. A store that another program holds stops any command with a
+    plain message (which file, what to do) and exit 3, never a traceback."""
+    from .backend import WriterBusy
+
+    _utf8_when_redirected()
+    try:
+        return _main(argv)
+    except WriterBusy as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 3
+
+
+def _toml_path(path: str, windows: bool | None = None) -> str:
+    """A path as a TOML string to paste into a definition. A Windows path is written with
+    forward slashes, which Windows reads too, so that its backslashes are not TOML escapes
+    (``"C:\\models\\m.json"`` is not valid TOML); the string is escaped in any case."""
+    import json
+    import os
+    from pathlib import PureWindowsPath
+
+    if os.name == "nt" if windows is None else windows:
+        path = PureWindowsPath(path).as_posix()
+    return json.dumps(path, ensure_ascii=False)
+
+
+def _utf8_when_redirected() -> None:
+    """Output that goes to a pipe or a file is UTF-8 on every system. On Windows it would be the
+    locale's code page (cp1252, say), which cannot write most names (Cyrillic, Greek, CJK): the
+    command stopped with a UnicodeEncodeError, and a TOML or JSON file written with ``>`` must
+    be UTF-8 anyway. A terminal is left as it is (Python already writes Unicode to a Windows
+    console)."""
+    for stream in (sys.stdout, sys.stderr):
+        enc = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
+        if enc == "utf8" or not hasattr(stream, "reconfigure"):
+            continue
+        try:
+            if stream.isatty():
+                continue
+            stream.reconfigure(encoding="utf-8")
+        except (OSError, ValueError):
+            pass
+
+
+def _main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="concilium", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
     run = sub.add_parser("run", help="load a table in batch mode and print a summary")
@@ -75,6 +120,24 @@ def main(argv: list[str] | None = None) -> int:
     rl.add_argument("entity_type", help="entity type definition (TOML)")
     rl.add_argument("--db", required=True, help="the DuckDB file that keeps the state")
     rl.add_argument("--pairs", help="a matcher whose pairs are passed in: pairs of every record")
+    ex = sub.add_parser(
+        "export",
+        help="write the store's outputs (golden satellites, references, the id registry) to a "
+        "separate DuckDB file or Parquet files, for a warehouse such as dbt to read",
+    )
+    ex.add_argument("--db", required=True, help="the DuckDB file that keeps the state")
+    ex.add_argument(
+        "--out", required=True, help="a .duckdb file (replaced whole), or a directory for Parquet"
+    )
+    ex.add_argument("--type", action="append", dest="types", help="only this entity type")
+    ex.add_argument("--format", choices=["duckdb", "parquet"], help="default: from --out")
+    ex.add_argument(
+        "--busy-timeout",
+        type=float,
+        default=30.0,
+        help="while another process holds the store for writing, wait up to this many seconds "
+        "(default 30)",
+    )
     dc = sub.add_parser(
         "decide",
         help="a person answers one steward question (or revises a decision) in the terminal; "
@@ -107,7 +170,12 @@ def main(argv: list[str] | None = None) -> int:
         help="profile a raw file before modelling it: per-column counts and format patterns, "
         "and suggested record id, source, time, keys and match pairs, each with a reason",
     )
-    pf.add_argument("file", help="CSV, Parquet or JSON (lines) file")
+    pf.add_argument(
+        "file",
+        nargs="+",
+        help="CSV, Parquet or JSON (lines) file; with several, each is profiled and then they "
+        "are profiled across each other (shapes, unique row ids, versions, inclusions)",
+    )
     pf.add_argument(
         "--sample",
         type=int,
@@ -123,6 +191,116 @@ def main(argv: list[str] | None = None) -> int:
         "default 0: no values, only counts and patterns)",
     )
     pf.add_argument("--json", action="store_true", help="print the profile as JSON, for agents")
+    md = sub.add_parser(
+        "model",
+        help="a Data Vault model of several files: suggest a draft model.toml from their "
+        "profiles, or check a model file (see docs/modelling.md)",
+    )
+    msub = md.add_subparsers(dest="model_cmd", required=True)
+    ms = msub.add_parser(
+        "suggest",
+        help="profile the files together and write a draft model.toml, a why on every element "
+        "and an ask where the evidence is weak; nothing is accepted for the person",
+    )
+    ms.add_argument("files", nargs="+", help="CSV, Parquet or JSON (lines) files")
+    ms.add_argument(
+        "--questions",
+        help="questions.md (Q1: ..., Q2: ...): metrics are drafted only for questions that ask "
+        "for a count, sum or average",
+    )
+    ms.add_argument("--name", help="the model's name (default: the first file's directory)")
+    ms.add_argument(
+        "--out", help="write the draft here (default: print it); file paths are made relative"
+    )
+    ms.add_argument("--force", action="store_true", help="overwrite --out if it exists")
+    ms.add_argument(
+        "--sample",
+        type=int,
+        default=None,
+        help="profile at most this many rows of each file (default 100000)",
+    )
+    ms.add_argument(
+        "--json", action="store_true", help="print the suggestion and its profile as JSON"
+    )
+    mk = msub.add_parser(
+        "check",
+        help="validate a model file: its form, then its RDF form against the model shapes; "
+        "lists open questions and elements not yet accepted",
+    )
+    mk.add_argument("model", help="the model file (TOML)")
+    mk.add_argument("--rdf", help="also write the model's RDF form as Turtle to this file")
+    mk.add_argument(
+        "--data",
+        help="the directory with the source files (default: the paths in the model, relative "
+        "to it); their headers are checked against the columns the model names",
+    )
+    mg = msub.add_parser(
+        "generate",
+        help="write the dbt project of the model's accepted elements: staging, raw vault, "
+        "point-in-time tables, contracts and data tests on datavault4dbt (docs/modelling.md); "
+        "refuses while an element has an ask or is a draft",
+    )
+    mg.add_argument("model", help="the model file (TOML)")
+    mg.add_argument("--out", required=True, help="the project's directory (new, empty, or "
+                    "generated before)")  # fmt: skip
+    mg.add_argument(
+        "--allow-drafts",
+        action="store_true",
+        help="generate a first look anyway: every element, accepted or not, asks and drafts too",
+    )
+    mg.add_argument(
+        "--data",
+        help="where the project reads the source files (default: the model's directory, "
+        "relative to --out)",
+    )
+    mg.add_argument(
+        "--seed",
+        action="store_true",
+        help="copy the source files into the project's seeds/ for dbt seed (every column as "
+        "text), the sources pointing at the seeded tables: for sample data",
+    )
+    mk.add_argument(
+        "--dbt",
+        metavar="DIR",
+        help="also check the dbt project in DIR against the model (its target/manifest.json, "
+        "from dbt parse): every element has its models, columns and tests, and every dbt node "
+        "traces back to an element",
+    )
+    mk.add_argument(
+        "--parse",
+        action="store_true",
+        help="with --dbt: run dbt parse in DIR first (needs concilium[dbt]), so a hand edit is seen",
+    )
+    mk.add_argument(
+        "--tests",
+        action="store_true",
+        help="with --dbt: per attribute, the data tests that apply to it and how many rows broke "
+        "each at the last run (MQ06; counts only)",
+    )
+    me = msub.add_parser(
+        "entities",
+        help="write the entity definition of each hub and link (<type>.entity.toml, next to the "
+        "model), derived from the model; --check only compares them",
+    )
+    me.add_argument("model", help="the model file (TOML)")
+    me.add_argument("--out", help="the directory to write to (default: the model's)")
+    me.add_argument(
+        "--check",
+        action="store_true",
+        help="write nothing; exit 1 if a file is missing or differs from the model's derivation",
+    )
+    ml = msub.add_parser(
+        "load",
+        help="load every source file of the model into one store, a type per hub and link "
+        "(batch mode: replaces each type's records, keeps people's decisions); prints counts",
+    )
+    ml.add_argument("model", help="the model file (TOML)")
+    ml.add_argument("--db", required=True, help="the DuckDB file that keeps the state")
+    ml.add_argument(
+        "--rebuild",
+        action="store_true",
+        help="rebuild a type whose stored definition differs (default: refuse, naming the change)",
+    )
     ig = sub.add_parser(
         "ingest",
         help="add JSON-lines records from a stream (or a file) in micro-batches, one "
@@ -209,10 +387,38 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "profile":
         return _profile(args)
+    if args.cmd == "model":
+        return _model(args)
     if args.cmd == "ingest":
         return _ingest(args)
 
     from .backend import DuckDBBackend
+
+    if args.cmd == "export":
+        from .backend import WriterBusy
+        from .export import export_file
+
+        try:
+            counts = export_file(
+                args.db,
+                args.out,
+                types=args.types,
+                format=args.format,
+                busy_timeout=args.busy_timeout,
+            )
+        except WriterBusy as e:
+            print(
+                f"error: {e}; waited {args.busy_timeout:g} s. concilium mcp and concilium ingest "
+                "close the store between calls, so try again (or a longer --busy-timeout); an "
+                "application that keeps its engine open exports through it (Engine.export)",
+                file=sys.stderr,
+            )
+            return 3
+        except (ValueError, OSError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        print(json.dumps(counts))
+        return 0
 
     if args.cmd == "splink-train":
         import tomllib
@@ -244,7 +450,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         default = min(v["merge_at"], 0.99) if v else 0.99
         print(f"# merge_at defaults to {default}", file=sys.stderr)
-        print(f'model = "{args.out}"\nmodel_sha256 = "{done["sha256"]}"')
+        print(f'model = {_toml_path(args.out)}\nmodel_sha256 = "{done["sha256"]}"')
         if done["term_frequencies"]:
             t = done["term_frequencies"]
             print(f"# term-frequency table {t['path']} (recorded in the model, used by default)")
@@ -277,7 +483,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{v['overlap']} records equal to training records)",
             file=sys.stderr,
         )
-        print(f'validation = "{args.out}"\nvalidation_sha256 = "{done["sha256"]}"')
+        print(f'validation = {_toml_path(args.out)}\nvalidation_sha256 = "{done["sha256"]}"')
         return 0
 
     if args.cmd == "reload":
@@ -305,7 +511,7 @@ def main(argv: list[str] | None = None) -> int:
         engine = Engine(et, DuckDBBackend(None))
         engine.load_batch(args.source)
         digest = trust.write(trust.estimate(engine, args.attribute), args.out)
-        print(f'ranking = "{args.out}"\nranking_sha256 = "{digest}"')
+        print(f'ranking = {_toml_path(args.out)}\nranking_sha256 = "{digest}"')
         return 0
 
     # a batch load replaces every record and rebuilds every entity: a store built with another
@@ -332,16 +538,215 @@ def main(argv: list[str] | None = None) -> int:
 def _profile(args) -> int:
     from .profile import DEFAULT_SAMPLE, format_profile, profile_file
 
+    sample = DEFAULT_SAMPLE if args.sample is None else args.sample
     try:
-        p = profile_file(
-            args.file,
-            sample=DEFAULT_SAMPLE if args.sample is None else args.sample,
-            examples=args.examples,
-        )
+        if len(args.file) > 1:
+            from .crossprofile import format_profiles, profile_files
+
+            p = profile_files(args.file, sample=sample, examples=args.examples)
+            print(json.dumps(p, indent=2) if args.json else format_profiles(p))
+            return 0
+        p = profile_file(args.file[0], sample=sample, examples=args.examples)
     except (ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     print(json.dumps(p, indent=2) if args.json else format_profile(p))
+    return 0
+
+
+def _write_whole(path, write) -> None:
+    """Write a file whole or not at all: ``write(tmp)`` writes a file next to it, which then
+    replaces it; on an error the file is as it was, and the temporary one is removed."""
+    import os
+    import tempfile
+    from pathlib import Path
+
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent or ".", prefix=f".{path.name}.", suffix=".tmp")
+    os.close(fd)
+    try:
+        write(Path(tmp))
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _model(args) -> int:
+    from pathlib import Path
+
+    from . import model as mdl
+    from .config import ConfigError
+
+    if args.model_cmd == "check":
+        try:
+            m = mdl.load_model(args.model)
+        except ConfigError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        g = mdl.model_graph(m)
+        result = mdl.check_model(m, data=args.data or True, graph=g)
+        print(mdl.format_check(m, result))
+        if args.rdf:
+            try:
+                _write_whole(Path(args.rdf), lambda tmp: g.serialize(str(tmp), format="turtle"))
+            except Exception as e:  # nothing half-written is left
+                print(f"error: cannot write {args.rdf}: {e}", file=sys.stderr)
+                return 2
+        if args.dbt:
+            done = _model_check_dbt(m, args)
+            if done:
+                return done
+        return 0 if result.conforms else 1
+
+    if args.model_cmd in ("entities", "load"):
+        return _model_store(args)
+
+    if args.model_cmd == "generate":
+        from .model_dbt import GenerateRefused, generate
+
+        try:
+            m = mdl.load_model(args.model)
+            done = generate(
+                m, args.out, allow_drafts=args.allow_drafts, data_dir=args.data, seed=args.seed
+            )
+        except ConfigError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        except GenerateRefused as e:
+            print(f"Nothing was written: the model {Path(args.model).name} cannot be generated "
+                  f"yet ({len(e.reasons)}):", file=sys.stderr)  # fmt: skip
+            for r in e.reasons:
+                print(f"  - {r}", file=sys.stderr)
+            return 2
+        what = "a first look, from drafts" if done["drafts"] else "from accepted elements"
+        seeds = f", {done['seeds']} seeds" if done["seeds"] else ""
+        print(f"wrote the dbt project {done['out']} ({what}): {done['models']} models"
+              f"{seeds}, {done['files']} files")  # fmt: skip
+        if done["left_out"]:
+            print(f"left out ({len(done['left_out'])}):")
+            for x in done["left_out"]:
+                print(f"  - {x}")
+        steps = "dbt deps && dbt seed && dbt build" if done["seeds"] else "dbt deps && dbt build"
+        print(f"next: cd {done['out']} && {steps} (dbt deps needs the network once; dbt reads "
+              "the project's own profiles.yml there)")  # fmt: skip
+        return 0
+
+    from .model_suggest import format_suggestion, suggest_model
+    from .profile import DEFAULT_SAMPLE
+
+    out = Path(args.out) if args.out else None
+    if out and out.exists() and not args.force:
+        print(f"error: {out} exists; nothing was written (--force to overwrite)", file=sys.stderr)
+        return 2
+    try:
+        s = suggest_model(
+            args.files,
+            questions=args.questions,
+            name=args.name,
+            relative_to=out.parent if out else Path.cwd(),
+            sample=DEFAULT_SAMPLE if args.sample is None else args.sample,
+        )
+    except (ValueError, OSError, ConfigError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps({k: v for k, v in s.items()}, indent=2))
+    elif not out:
+        print(s["toml"], end="")
+    if out:
+        out.write_text(s["toml"], encoding="utf-8", newline="\n")
+        print(f"# wrote {out}", file=sys.stderr)
+    print(format_suggestion(s), file=sys.stderr)
+    return 0
+
+
+def _model_check_dbt(m, args) -> int:
+    """``model check --dbt``: 0 when the project matches the model, 1 when not, 2 on an error."""
+    import subprocess
+
+    from . import dbt_check
+
+    if args.parse:
+        from .model_dbt import dbt_env, dbt_executable
+
+        try:
+            done = subprocess.run(
+                [dbt_executable(), "parse"], cwd=args.dbt, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=600,
+                env=dbt_env(DBT_PROFILES_DIR=str(Path(args.dbt).resolve())),
+            )  # fmt: skip
+        except OSError as e:
+            print(
+                f"error: cannot run dbt parse (pip install 'concilium[dbt]'): {e}", file=sys.stderr
+            )
+            return 2
+        if done.returncode != 0:
+            tail = "\n".join(done.stdout.splitlines()[-15:])
+            print(f"error: dbt parse failed in {args.dbt}:\n{tail}", file=sys.stderr)
+            return 2
+    try:
+        r = dbt_check.check_dbt(m, args.dbt)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    print(dbt_check.format_dbt_check(m, args.dbt, r))
+    if args.tests and r.conforms:
+        drafts = any("drafts" in n for n in r.notes)
+        rows = dbt_check.data_tests(dbt_check.joined_graph(m, args.dbt, allow_drafts=drafts))
+        print(f"Data tests per attribute (MQ06; {len(rows)}):")
+        for x in rows:
+            ran = x["status"] or "not run"
+            broke = "" if x["failures"] is None else f", {x['failures']} rows broke it"
+            print(f"  - {x['owner']}.{x['attribute']}: {x['kind']} ({ran}{broke})")
+    return 0 if r.conforms else 1
+
+
+def _model_store(args) -> int:
+    from pathlib import Path
+
+    from . import model_store
+    from .backend import DuckDBBackend, WriterBusy
+    from .config import ConfigError
+    from .engine import DefinitionChanged
+    from .model import load_model
+
+    try:
+        m = load_model(args.model)
+        files = model_store.definition_files(m)
+    except ConfigError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    if args.model_cmd == "entities":
+        out = Path(args.out) if args.out else Path(args.model).parent
+        if args.check:
+            bad = [f for f, text in files.items() if not (out / f).is_file()
+                   or (out / f).read_text(encoding="utf-8") != text]  # fmt: skip
+            for f in bad:
+                print(f"{out / f}: differs from the model's derivation (or is missing)")
+            return 1 if bad else 0
+        out.mkdir(parents=True, exist_ok=True)
+        for f, text in files.items():
+            _write_whole(
+                out / f, lambda tmp, text=text: tmp.write_text(text, encoding="utf-8", newline="\n")
+            )
+            print(f"# wrote {out / f}", file=sys.stderr)
+        return 0
+    try:
+        db = DuckDBBackend(args.db)
+    except WriterBusy as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 3
+    try:
+        engines = model_store.load(
+            m, db, definition_changed="rebuild" if args.rebuild else "refuse"
+        )
+        print(json.dumps(model_store.summary(engines), indent=2))
+    except (ConfigError, DefinitionChanged, ValueError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    finally:
+        db.con.close()
     return 0
 
 

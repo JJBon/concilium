@@ -125,6 +125,24 @@ def _check_rows(total: int, max_rows: int | None, name: str) -> None:
         )
 
 
+def header_names(path: str | Path, *, within=None) -> list[str]:
+    """The column names of a file, as the file has them; no value is read."""
+    import duckdb
+
+    p = Path(path)
+    _relation(p)
+    real = exact_file(p, within)
+    _, rel = _relation(real)
+    reader = _reader()
+    try:
+        return [d[0] for d in reader.execute(f"SELECT * FROM {rel} LIMIT 0").description]
+    except duckdb.Error as e:
+        first = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
+        raise ValueError(f"cannot read {p.name}: {first}") from None
+    finally:
+        reader.close()
+
+
 def measure(path: str | Path, columns, *, within=None, max_rows: int | None = None) -> dict:
     """The rows of a file and the longest value of each of ``columns`` it has, read in one
     streaming pass (no value is kept, nor returned): {"rows": n, "longest": {column: n}}. The
@@ -158,55 +176,106 @@ def measure(path: str | Path, columns, *, within=None, max_rows: int | None = No
 
 
 def _read(
-    path: Path, sample: int, within=None, max_rows: int | None = None
+    path: Path,
+    sample: int,
+    within=None,
+    max_rows: int | None = None,
+    *,
+    into: DuckDBBackend | None = None,
+    table: str = "t",
+    renames: dict[str, str] | None = None,
 ) -> tuple[DuckDBBackend, str, list[str], list[str], int, int]:
     """The file's rows (all, or a repeatable sample) copied as text into a secure in-memory
     database: (backend, format, columns, columns skipped, rows in the file, rows profiled).
-    Each value is cut after MAX_VALUE_CHARS + 1 characters."""
+    Each value is cut after MAX_VALUE_CHARS + 1 characters. ``into``: copy into this database
+    (as ``table``) instead of a new one; it is left open on an error (its owner closes it).
+    ``renames``: a dict to fill; then no column is skipped: one whose name is not plain is
+    copied under a plain name (``plain_name``), and ``renames[plain] = original``."""
     import duckdb
 
     _relation(path)  # a known format, before the file is looked at
     real = exact_file(path, within)  # one regular file, never a pattern (see backend)
     fmt, rel = _relation(real)
     reader = _reader()
-    db = DuckDBBackend(None)
+    db = into if into is not None else DuckDBBackend(None)
+    owned = into is None
+    tab = quote_ident(table)
     try:
         names = [d[0] for d in reader.execute(f"SELECT * FROM {rel} LIMIT 0").description]
-        cols = [c for c in names if _PLAIN.match(c)]
-        skipped = [c for c in names if not _PLAIN.match(c)]
+        if renames is not None:
+            originals = list(names)
+            safe = plain_names(names)
+            renames.update({n: o for n, o in zip(safe, originals, strict=True) if n != o})
+            cols, skipped = safe, []
+        else:
+            originals = [c for c in names if _PLAIN.match(c)]
+            cols, skipped = list(originals), [c for c in names if not _PLAIN.match(c)]
         if not cols:
             raise ValueError("the file has no columns with plain names")
         total = _row_count(reader, real, rel)
         _check_rows(total, max_rows, path.name)
         cut = MAX_VALUE_CHARS + 1
-        sel = ", ".join(f"LEFT(CAST({quote_ident(c)} AS VARCHAR), {cut})" for c in cols)
+        sel = ", ".join(f"LEFT(CAST({_header(c)} AS VARCHAR), {cut})" for c in originals)
         query = f"SELECT {sel} FROM {rel}"
         if total > sample:
             query += f" USING SAMPLE reservoir({int(sample)} ROWS) REPEATABLE ({SAMPLE_SEED})"
         db.con.execute(
-            "CREATE TABLE t AS SELECT "
+            f"CREATE TABLE {tab} AS SELECT "
             + ", ".join(f"CAST(NULL AS VARCHAR) AS {quote_ident(c)}" for c in cols)
             + " WHERE FALSE"
         )
         cur = reader.execute(query)
         while rows := cur.fetchmany(50_000):
-            db.insert_rows("t", cols, rows)
+            db.insert_rows(table, cols, rows)
     except duckdb.Error as e:
-        db.con.close()
+        if owned:
+            db.con.close()
         first = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
         # only the first line: DuckDB's reader errors go on to quote the offending row
         raise ValueError(f"cannot read {path.name}: {first}") from None
     except BaseException:
-        db.con.close()
+        if owned:
+            db.con.close()
         raise
     finally:
         reader.close()
-    profiled = db.query("SELECT count(*) AS n FROM t")[0]["n"]
+    profiled = db.query(f"SELECT count(*) AS n FROM {tab}")[0]["n"]
     return db, fmt, cols, skipped, int(total), int(profiled)
 
 
-def _column(db: DuckDBBackend, col: str, rows: int, examples: int) -> dict[str, Any]:
+def _header(name: str) -> str:
+    """A column name as the file has it, double-quoted for the reader (any text: a quote in it
+    is doubled, so it cannot end the name)."""
+    return '"' + name.replace('"', '""') + '"'
+
+
+def plain_names(names: list[str]) -> list[str]:
+    """A plain identifier for each column name, distinct: a plain name is kept; another is
+    lower-cased with each run of other characters as one underscore (``Member No`` ->
+    ``member_no``, ``E-mail`` -> ``e_mail``), ``c_`` before a leading digit, and a number
+    after one that is taken."""
+    out: list[str] = []
+    taken = {n for n in names if _PLAIN.match(n)}
+    for n in names:
+        if _PLAIN.match(n):
+            out.append(n)
+            continue
+        base = re.sub(r"[^a-z0-9]+", "_", n.lower()).strip("_") or "column"
+        if base[0].isdigit():
+            base = "c_" + base
+        name, k = base, 2
+        while name in taken:
+            name, k = f"{base}_{k}", k + 1
+        taken.add(name)
+        out.append(name)
+    return out
+
+
+def _column(
+    db: DuckDBBackend, col: str, rows: int, examples: int, table: str = "t"
+) -> dict[str, Any]:
     v = _v(col)
+    t = quote_ident(table)
     s = db.query(
         f"SELECT count(v) AS filled, count(DISTINCT v) AS distinct_values, "
         f"min(length(v)) AS min_length, least(max(length(v)), {MAX_VALUE_CHARS}) AS max_length, "
@@ -218,7 +287,7 @@ def _column(db: DuckDBBackend, col: str, rows: int, examples: int) -> dict[str, 
         "count(v) FILTER (WHERE regexp_matches(v, '\\s')) AS with_space, "
         "count(v) FILTER (WHERE TRY_CAST(v AS DOUBLE) IS NOT NULL) AS numbers, "
         f"count(DISTINCT {_pattern_sql('v')}) AS pattern_count "
-        f"FROM (SELECT {v} AS v FROM t)"
+        f"FROM (SELECT {v} AS v FROM {t})"
     )[0]
     filled = s["filled"]
 
@@ -226,7 +295,7 @@ def _column(db: DuckDBBackend, col: str, rows: int, examples: int) -> dict[str, 
         return round(n / filled, 3) if filled else 0.0
 
     pats = db.query(
-        f"SELECT {_pattern_sql('v')} AS pattern, count(*) AS n FROM (SELECT {v} AS v FROM t) "
+        f"SELECT {_pattern_sql('v')} AS pattern, count(*) AS n FROM (SELECT {v} AS v FROM {t}) "
         f"WHERE v IS NOT NULL GROUP BY pattern ORDER BY n DESC, pattern LIMIT {TOP_PATTERNS}"
     )
     out = {
@@ -250,7 +319,7 @@ def _column(db: DuckDBBackend, col: str, rows: int, examples: int) -> dict[str, 
     }
     if examples:
         rows_ = db.query(
-            f"SELECT v, count(*) AS n FROM (SELECT {v} AS v FROM t) WHERE v IS NOT NULL "
+            f"SELECT v, count(*) AS n FROM (SELECT {v} AS v FROM {t}) WHERE v IS NOT NULL "
             f"GROUP BY v ORDER BY n DESC, v LIMIT {int(examples)}"
         )
         out["examples"] = [r["v"] for r in rows_]
@@ -261,7 +330,7 @@ def _cut(p: str) -> str:
     return p if len(p) <= PATTERN_WIDTH else p[:PATTERN_WIDTH] + "..."
 
 
-def _across_sources(db: DuckDBBackend, exprs: list[str], src: str) -> int:
+def _across_sources(db: DuckDBBackend, exprs: list[str], src: str, table: str = "t") -> int:
     """How many values (or combinations) of ``exprs`` appear under two or more sources."""
     cols = ", ".join(f"{e} AS c{i}" for i, e in enumerate(exprs))
     keys = ", ".join(f"c{i}" for i in range(len(exprs)))
@@ -269,13 +338,15 @@ def _across_sources(db: DuckDBBackend, exprs: list[str], src: str) -> int:
     return int(
         db.query(
             f"SELECT count(*) AS n FROM (SELECT {keys} FROM (SELECT {cols}, {_v(src)} AS src "
-            f"FROM t) WHERE {present} AND src IS NOT NULL GROUP BY {keys} "
+            f"FROM {quote_ident(table)}) WHERE {present} AND src IS NOT NULL GROUP BY {keys} "
             "HAVING count(DISTINCT src) > 1)"
         )[0]["n"]
     )
 
 
-def _repeated_in_a_source(db: DuckDBBackend, exprs: list[str], src: str | None) -> int:
+def _repeated_in_a_source(
+    db: DuckDBBackend, exprs: list[str], src: str | None, table: str = "t"
+) -> int:
     """How many values (or combinations) appear more than once within one source."""
     cols = ", ".join(f"{e} AS c{i}" for i, e in enumerate(exprs))
     keys = ", ".join(f"c{i}" for i in range(len(exprs)))
@@ -284,16 +355,16 @@ def _repeated_in_a_source(db: DuckDBBackend, exprs: list[str], src: str | None) 
     return int(
         db.query(
             f"SELECT count(*) AS n FROM (SELECT src, {keys} FROM (SELECT {cols}, {s} AS src "
-            f"FROM t) WHERE {present} GROUP BY src, {keys} HAVING count(*) > 1)"
+            f"FROM {quote_ident(table)}) WHERE {present} GROUP BY src, {keys} HAVING count(*) > 1)"
         )[0]["n"]
     )
 
 
-def _unique_in_source(db: DuckDBBackend, col: str, src: str | None) -> float:
+def _unique_in_source(db: DuckDBBackend, col: str, src: str | None, table: str = "t") -> float:
     s = _v(src) if src else "''"
     r = db.query(
         f"SELECT count(*) FILTER (WHERE n = 1) AS once, count(*) AS n FROM (SELECT count(*) AS n "
-        f"FROM (SELECT {_v(col)} AS v, {s} AS src FROM t) WHERE v IS NOT NULL GROUP BY src, v)"
+        f"FROM (SELECT {_v(col)} AS v, {s} AS src FROM {quote_ident(table)}) WHERE v IS NOT NULL GROUP BY src, v)"
     )[0]
     return round(r["once"] / r["n"], 3) if r["n"] else 0.0
 
@@ -306,7 +377,9 @@ def _pct(x: float) -> str:
     return f"{round(100 * x)}%"
 
 
-def suggest(db: DuckDBBackend, columns: list[dict], rows: int) -> tuple[dict, list[str]]:
+def suggest(
+    db: DuckDBBackend, columns: list[dict], rows: int, table: str = "t"
+) -> tuple[dict, list[str]]:
     """The heuristics, each suggestion with its reason; and notes. A suggestion is a starting
     point for a person, never a decision:
 
@@ -415,12 +488,12 @@ def suggest(db: DuckDBBackend, columns: list[dict], rows: int) -> tuple[dict, li
         )
         if not code or d["distinct_ratio"] < KEY_DISTINCT or d["max_length"] > 40:
             continue
-        unique = _unique_in_source(db, name, source)
+        unique = _unique_in_source(db, name, source, table)
         if unique < KEY_UNIQUE_IN_SOURCE:
             continue
         if source:
-            raw = _across_sources(db, [_v(name)], source)
-            compact = _across_sources(db, [_compact(_v(name))], source)
+            raw = _across_sources(db, [_v(name)], source, table)
+            compact = _across_sources(db, [_compact(_v(name))], source, table)
             if not compact:
                 continue
             reason = (
@@ -492,10 +565,10 @@ def suggest(db: DuckDBBackend, columns: list[dict], rows: int) -> tuple[dict, li
                 ):
                     continue
                 exprs = [_words(_v(n["column"])), _words(_v(other))]
-                found = _across_sources(db, exprs, source)
+                found = _across_sources(db, exprs, source, table)
                 if not found:
                     continue
-                twice = _repeated_in_a_source(db, exprs, source)
+                twice = _repeated_in_a_source(db, exprs, source, table)
                 reason = (
                     f"{_n(found, 'combination')} of the two, normalised, found under two or more "
                     "sources: together they may join rows with no key (when_key_missing)"
@@ -552,10 +625,27 @@ def profile_file(
     p = Path(path)
     db, fmt, cols, skipped, total, rows = _read(p, sample, within, max_rows)
     try:
-        columns = [_column(db, c, rows, examples) for c in cols]
-        suggestions, notes = suggest(db, columns, rows)
+        return profile_table(db, "t", path, fmt, cols, skipped, total, rows, examples)
     finally:
         db.con.close()
+
+
+def profile_table(
+    db: DuckDBBackend,
+    table: str,
+    path,
+    fmt: str,
+    cols: list[str],
+    skipped: list[str],
+    total: int,
+    rows: int,
+    examples: int = 0,
+    renames: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """The profile of a file already read into ``table`` (``_read``); see ``profile_file``.
+    ``renames``: plain column names given to columns whose names were not plain."""
+    columns = [_column(db, c, rows, examples, table) for c in cols]
+    suggestions, notes = suggest(db, columns, rows, table)
     long = [c["column"] for c in columns if c["longer_values"]]
     if long:
         notes.insert(
@@ -569,6 +659,9 @@ def profile_file(
             f"{len(skipped)} column(s) without a plain name (letters, digits, underscores) are "
             "not profiled, and a definition cannot use them: rename them first",
         )
+    if renames:
+        named = ", ".join(f"{o!r} as {n}" for n, o in renames.items())
+        notes.insert(0, f"columns without a plain name are profiled under one: {named}")
     return {
         "file": str(path),
         "format": fmt,
@@ -582,6 +675,7 @@ def profile_file(
         "values_shown": bool(examples),
         "columns": columns,
         "skipped_columns": skipped,
+        "renamed_columns": dict(renames or {}),
         "suggestions": suggestions,
         "notes": notes,
     }

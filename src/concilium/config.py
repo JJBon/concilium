@@ -54,6 +54,10 @@ RESERVED = {
     "key_norm",
     "entity_id",
 }
+# the golden satellites' own columns, and the suffixes of an attribute's columns there
+GOLDEN_COLUMNS = ("entity_id", "valid_from", "valid_to")
+GOLDEN_SUFFIXES = ("__text", "__status", "__rule", "__decision_id", "__records")
+RESERVED |= set(GOLDEN_COLUMNS)
 
 
 class ConfigError(ValueError):
@@ -235,10 +239,67 @@ class ProbabilisticRule:
         return self.model is None
 
 
+DATATYPES = ("text", "integer", "decimal", "date", "timestamp", "boolean")
+_DECIMAL = re.compile(r"^decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)$")
+# the typed columns of the view values (one per kind of datatype, so one table holds them all):
+# a declared decimal(p, s) fits DECIMAL(38, 18) exactly, as s <= 18 and p - s <= 20 are required
+DECIMAL_SCALE_MAX, DECIMAL_DIGITS_MAX = 18, 20
+
+
+def parse_datatype(spec: object) -> str:
+    """A declared datatype in its canonical text: ``text``, ``integer``, ``decimal(p,s)``,
+    ``date``, ``timestamp`` or ``boolean``."""
+    if not isinstance(spec, str):
+        raise ConfigError(f"datatype: one of {DATATYPES} (decimal as decimal(p,s)), got {spec!r}")
+    s = spec.strip().lower()
+    m = _DECIMAL.match(s)
+    if m:
+        p, sc = int(m.group(1)), int(m.group(2))
+        if not (
+            1 <= p <= 38 and sc <= p and sc <= DECIMAL_SCALE_MAX and p - sc <= DECIMAL_DIGITS_MAX
+        ):
+            raise ConfigError(
+                f"datatype {spec!r}: decimal(p,s) with 1 <= p <= 38, s <= p, at most "
+                f"{DECIMAL_SCALE_MAX} digits after the point and {DECIMAL_DIGITS_MAX} before it"
+            )
+        return f"decimal({p},{sc})"
+    if s in DATATYPES and s != "decimal":
+        return s
+    raise ConfigError(f"datatype: one of {DATATYPES} (decimal as decimal(p,s)), got {spec!r}")
+
+
+def datatype_kind(datatype: str) -> str:
+    """``decimal(8,2)`` -> ``decimal``; the others are their own kind."""
+    return datatype.split("(", 1)[0]
+
+
 @dataclass(frozen=True)
 class Attribute:
     name: str
     survivorship: tuple[str, ...]
+    # the value's type next to its text (the text is what is matched, chosen and shown)
+    datatype: str = "text"
+
+
+REFERENCE_BY = ("record_id", "key", "entity_id")
+# by record id: the normal form both sides are compared in (``normalise``); as written otherwise
+REFERENCE_NORMALISE = ("id",)
+
+
+@dataclass(frozen=True)
+class Reference:
+    """A field whose value names a thing of another entity type in the same store (or of this
+    one): by the referenced type's record id, by its business key (compared in normal form, so
+    both types must normalise it the same way), or by a stable entity id it issued (an old id
+    is followed through its aliases). The engine resolves it to the referenced type's stable
+    entity id (``<type>__references``). By record id, ``normalise = "id"`` compares the two
+    in the identifier normal form (``sql.ident_sql``): a record id written ``FV-00017`` is
+    found from ``fv 00017``; two record ids of one normal form in two entities are ambiguous."""
+
+    field: str
+    type: str
+    by: str = "record_id"
+    normalise: str | None = None
 
 
 @dataclass(frozen=True)
@@ -286,12 +347,30 @@ class EntityType:
     field_normalisers: tuple[tuple[str, str], ...] = ()  # field -> normaliser name
     vocab_files: tuple[tuple[str, str], ...] = ()  # extra vocabulary name -> file path
     views: tuple[View, ...] = (View("current"), View("confirmed_only", only_confirmed=True))
+    references: tuple[Reference, ...] = ()
+    # [intake] versions: a record with a stored record id and a later observed_at is a new
+    # version of it (kept in <type>__record_versions; the latest is the record), not refused
+    versions: bool = False
     extra: dict = field(default_factory=dict, compare=False)
     definition_path: str | None = field(default=None, compare=False)  # the TOML file, if any
 
     @property
     def attribute_names(self) -> tuple[str, ...]:
         return tuple(a.name for a in self.attributes)
+
+    def datatype_of(self, attribute: str) -> str:
+        for a in self.attributes:
+            if a.name == attribute:
+                return a.datatype
+        raise ValueError(
+            f"{self.name} has no attribute {attribute!r}; its attributes are "
+            f"{', '.join(self.attribute_names)}"
+        )
+
+    @property
+    def typed_attributes(self) -> tuple[Attribute, ...]:
+        """The attributes with a datatype other than text."""
+        return tuple(a for a in self.attributes if a.datatype != "text")
 
     def table(self, what: str) -> str:
         """The name of one of this entity type's persistent tables: prefixed by the type's
@@ -311,6 +390,7 @@ class EntityType:
         if self.lookalike_guard:
             cols += list(self.lookalike_guard.flat_fields)
         cols += list(self.model_fields)
+        cols += [r.field for r in self.references]
         return list(dict.fromkeys(cols))
 
     def compared_fields(self) -> list[str]:
@@ -336,6 +416,7 @@ class EntityType:
         compared in normal form by a rule or the key guard, the key fields, and every attribute."""
         out: dict[str, tuple[str, str | None]] = {}
         fields = list(self.key_fields) + self.normalised_fields() + list(self.attribute_names)
+        fields += [r.field for r in self.references if r.by == "key"]
         for f in fields:
             out.setdefault(self.norm_column(f), (f, self.normaliser_of(f)))
         for r in self.match_rules + self.candidate_rules:
@@ -421,8 +502,19 @@ class EntityType:
         attributes = []
         for name, spec in d.get("attributes", {}).items():
             _ident(name, "attribute name")
-            if name in RESERVED:
-                raise ConfigError(f"attribute name {name!r} is reserved")
+            if name.lower() in RESERVED:  # DuckDB compares column names in any case
+                raise ConfigError(
+                    f"attribute name {name!r} is reserved (in any case): the engine's own "
+                    f"columns are {', '.join(sorted(RESERVED))}"
+                )
+            if "__" in name:
+                raise ConfigError(
+                    f"attribute name {name!r}: no double underscore (the golden satellites name "
+                    f"an attribute's columns <attribute>{', <attribute>'.join(GOLDEN_SUFFIXES)})"
+                )
+            unknown = sorted(set(spec) - {"survivorship", "datatype"})
+            if unknown:
+                raise ConfigError(f"attribute {name}: unknown settings {unknown}")
             surv = tuple(spec.get("survivorship", []))
             for rule in surv:
                 if rule not in SURVIVORSHIP_RULES:
@@ -430,7 +522,7 @@ class EntityType:
                         f"attribute {name}: unknown survivorship rule {rule!r}; "
                         f"known: {SURVIVORSHIP_RULES}"
                     )
-            attributes.append(Attribute(name, surv))
+            attributes.append(Attribute(name, surv, parse_datatype(spec.get("datatype", "text"))))
         if not attributes:
             raise ConfigError("an entity type needs at least one attribute")
 
@@ -482,6 +574,8 @@ class EntityType:
             field_normalisers=field_norms,
             vocab_files=vocab_files,
             views=views,
+            references=_references(d.get("references", {})),
+            versions=_intake(d.get("intake", {})),
         )
         if any(c.startswith(NORM_PREFIX) for c in et.input_columns()):
             raise ConfigError(f"field names may not start with {NORM_PREFIX!r}")
@@ -490,8 +584,22 @@ class EntityType:
             raise ConfigError("an entity type needs a business key (key.fields)")
         if not et.match_rules:
             raise ConfigError("an entity type needs at least one match rule")
-        if len({v.name for v in et.views}) != len(et.views):
-            raise ConfigError("view names must be unique")
+        # DuckDB's names ignore case: two names that differ only in case would share a table
+        # (a view's golden satellite) or a column (an attribute's)
+        for what, names in (
+            ("view", [v.name for v in et.views]),
+            ("attribute", et.attribute_names),
+        ):
+            seen: dict[str, str] = {}
+            for n in names:
+                if n.lower() in seen:
+                    same = (
+                        ""
+                        if seen[n.lower()] == n
+                        else f" ({seen[n.lower()]!r} and {n!r} differ only in case)"
+                    )
+                    raise ConfigError(f"{what} names must be unique, in any case{same}")
+                seen[n.lower()] = n
         used = {r for a in et.attributes for r in a.survivorship}
         if "ranked_sources" in used and not et.source_ranking:
             raise ConfigError("ranked_sources needs sources.ranking (from concilium rank-sources)")
@@ -511,6 +619,11 @@ class EntityType:
                 raise ConfigError(f"probabilistic: unknown normaliser {n!r}")
             if f not in et.model_fields:
                 raise ConfigError(f"probabilistic.normalise: the model does not read {f!r}")
+        if et.versions and et.probabilistic:
+            raise ConfigError(
+                "intake.versions with a probabilistic matcher is not supported yet: a new "
+                "version would need the matcher's pairs of the record scored again"
+            )
         if lookalike and not lookalike.rules and not (lookalike.models and et.probabilistic):
             raise ConfigError("lookalike_guard: no match rule to hold, and no model")
         if et.probabilistic:
@@ -532,6 +645,42 @@ def _entity_name(name) -> str:
             "entity name: no double underscore, not starting with tmp_, at most 40 characters"
         )
     return name
+
+
+def _intake(spec) -> bool:
+    if not isinstance(spec, dict) or set(spec) - {"versions"}:
+        raise ConfigError("intake: a table with one setting, versions")
+    v = spec.get("versions", False)
+    if not isinstance(v, bool):
+        raise ConfigError("intake.versions is true or false")
+    return v
+
+
+def _references(spec) -> tuple[Reference, ...]:
+    """``[references.<field>]``: ``type`` (the referenced entity type), ``by`` (record_id,
+    key or entity_id; record_id by default) and, by record id, ``normalise`` (``"id"``)."""
+    if not isinstance(spec, dict):
+        raise ConfigError("references: a table of field = {type, by}")
+    out = []
+    for f, r in sorted(spec.items()):
+        _ident(f, "references field")
+        if not isinstance(r, dict) or set(r) - {"type", "by", "normalise"} or "type" not in r:
+            raise ConfigError(f"references.{f}: a table with type, by and normalise")
+        try:
+            target = _entity_name(r["type"])
+        except ConfigError:
+            raise ConfigError(f"references.{f}.type: the name of an entity type") from None
+        by = r.get("by", "record_id")
+        if by not in REFERENCE_BY:
+            raise ConfigError(f"references.{f}.by: one of {REFERENCE_BY}")
+        norm = r.get("normalise")
+        if norm is not None and (by != "record_id" or norm not in REFERENCE_NORMALISE):
+            raise ConfigError(
+                f"references.{f}.normalise: {', '.join(REFERENCE_NORMALISE)}, for a reference by "
+                "record_id (a reference by key is compared in the key's normal form)"
+            )
+        out.append(Reference(f, target, by, norm))
+    return tuple(out)
 
 
 def _key_guard(spec, match_rules, key_fields) -> KeyGuard | None:
@@ -1009,6 +1158,7 @@ def _no_bookkeeping_overlap(et: EntityType) -> None:
         if g:
             uses += [(f, f"a {what} field") for f in g.flat_fields]
     uses += [(f, "a model field") for f in et.model_fields]
+    uses += [(r.field, "a reference field") for r in et.references]
     for f, what in uses:
         if f in roles:
             raise ConfigError(

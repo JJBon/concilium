@@ -181,5 +181,5 @@ def test_a_second_process_is_refused_clearly(tmp_path):
         """
     )
     out = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True, text=True)
-    assert "busy:" in out.stdout and "another process" in out.stdout, out.stderr
+    assert "busy:" in out.stdout and "is open in another program" in out.stdout, out.stderr
     assert e.stats()["records"] == len(read_records())

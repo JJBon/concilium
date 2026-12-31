@@ -1,0 +1,32 @@
+# MQ11 Which dbt model, test, semantic model and metric implement each element and constraint of the model, and does every one trace back to an element?
+# On the model's graph joined with its dbt project's (concilium.dbt_check.joined_graph): each
+# element of the model with the dbt nodes that implement it (none: ?node unbound), and each
+# dbt node that traces back to nothing in the model (?element unbound; the dbt shapes refuse
+# those as drift). Semantic models and metrics come in phase 4.
+PREFIX mdl: <https://w3id.org/concilium/model#>
+PREFIX mdm: <https://w3id.org/concilium/core#>
+PREFIX dbt: <https://w3id.org/concilium/dbt#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT DISTINCT ?kind ?element ?node ?nodeKind ?role WHERE {
+  {
+    ?e a ?class ; rdfs:label ?element .
+    VALUES (?class ?kind) { (mdl:Hub "hub") (mdl:Link "link") (mdl:TransactionLink "link")
+                            (mdl:Satellite "satellite") (mdl:PointInTime "point-in-time")
+                            (mdl:Check "check") (mdl:Attribute "attribute") (mdm:Source "source") }
+    OPTIONAL {
+      ?n dbt:implements ?e ; a ?nc ; dbt:name ?node .
+      VALUES (?nc ?nodeKind) { (dbt:Model "model") (dbt:Test "test") (dbt:Source "source")
+                               (dbt:Seed "seed") (dbt:Column "column") }
+      OPTIONAL { ?n dbt:role ?role }
+    }
+  }
+  UNION
+  {
+    ?n a ?nc ; dbt:name ?node .
+    VALUES (?nc ?nodeKind) { (dbt:Model "model") (dbt:Test "test") (dbt:Source "source")
+                             (dbt:Seed "seed") }
+    FILTER NOT EXISTS { ?n dbt:implements ?x . ?x a ?anything }
+  }
+}
+ORDER BY ?kind ?element ?nodeKind ?node

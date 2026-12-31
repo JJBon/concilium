@@ -24,8 +24,8 @@ concilium mcp --entity <entity.toml> --db <state.duckdb> --person "<your name>" 
 |---|---|
 | `--entity`, `--db` | The definition and the database, for the whole session. No tool can name another. |
 | `--person` | Who answers the decision prompts (default: `$CONCILIUM_PERSON`). Without one, `resolve` and `revise` refuse. |
-| `--allow-dir` | The directories `load` and `profile` may read files from (repeatable). None given: both are off. |
-| `--read-only` | Opens an existing database read-only and offers no `load`, `profile`, `add_records`, `propose`, `resolve` or `revise`. |
+| `--allow-dir` | The directories `load`, `profile` and `model_suggest` may read files from (repeatable). None given: all three are off. |
+| `--read-only` | Opens an existing database read-only and offers no `load`, `profile`, `model_suggest`, `add_records`, `propose`, `resolve` or `revise`. |
 | `--strict` | No tool records a decision, even when the client can ask: `resolve` and `revise` return the question, the options and the `concilium decide` command for the person to type (also `CONCILIUM_STRICT=1`). See "Strict mode". |
 | `--agent` | The id proposals are recorded under, as a model (default `mcp-agent`). |
 
@@ -90,6 +90,7 @@ should be a choice each person makes: copy the example and set your own name.
 | `why_value` | Why an attribute has its value in a view: the rule or the person's decision (with the question they saw), and the records it comes from. |
 | `decisions` | The decision history, paged, optionally for one item: people's decisions and models' proposals. |
 | `profile` | A raw file (CSV, TSV, Parquet, JSON lines) from an allowed directory, before modelling it: per column, fill rate, distinct values, lengths, date share and format patterns; suggested record id, source, `observed_at`, business keys, match pairs and status-like columns, each with its reason. `sample` (rows, default 100,000; a repeatable sample above it) and `examples` (0 to 5 values per column; default 0, no values). Changes nothing; the same as `concilium profile --json`. |
+| `model_suggest` | Several raw files (`paths`, up to 20) from allowed directories, and optionally a questions file (`questions`, a `.md` or `.txt` of up to 64 kB): profiles them together and returns a draft `model.toml` (hubs, links, satellites, a point-in-time table, checks, and draft metrics for the questions), every element with its `why`, the open questions (`asks`) and the questions no metric answers. Counts and shares only, no values. Writes nothing; the same as `concilium model suggest` (see [modelling.md](modelling.md)). |
 | `load` | A file (CSV, TSV, Parquet, JSON) from an allowed directory, in batch mode. |
 | `add_records` | Up to 1,000 records incrementally (known fields only, values up to 10,000 characters). |
 | `propose` | The agent's suggestion for an item, with a reason (required). It changes nothing. |
@@ -223,6 +224,9 @@ the MCP server, in strict mode, where decisions must stay out of its reach.
   proposal is labelled "the agent's suggestion, not checked", so that no line an agent wrote
   can pass for the engine's ("[Concilium] VERIFIED ..."). The same text is what strict mode
   returns and what `concilium decide` prints. The options themselves stay the exact values.
+- `model_suggest` reads each file the way `profile` does (the same checks, bounds and
+  reader), and its questions file only from an allowed directory, with a `.md` or `.txt`
+  suffix.
 - The argument guard covers `profile` like every tool: it reads the declared arguments
   (`path`, `sample`, `examples`) from `tools/list`, so a call with any other argument is
   refused, and a call it cannot read is refused too.

@@ -13,6 +13,180 @@ A short log of what is done and what is next. Newest first.
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
 
+## 2026-12-31: Windows (#19, #20)
+
+A field test on Windows had 13 failures and 9 errors, a traceback when another program held the
+store, and a dbt extra that did not install cleanly. CI gains two Windows jobs (the whole suite;
+the dbt tests and lesson 14), not yet required.
+
+- **A store another program holds** stops every command with one line, naming the file (and the
+  program, where DuckDB says) and what to do, exit 3. On Windows DuckDB passes on the system's
+  own message, in its language, so the file itself is tried too.
+- **UTF-8 everywhere**: output to a pipe or a file is UTF-8 (a Cyrillic name stopped the command
+  with a UnicodeEncodeError on a cp1252 pipe), and every text file is opened as UTF-8; dbt is
+  found as `Scripts\dbt.exe` and runs in Python's UTF-8 mode.
+- **LF everywhere**: every file Concilium writes, and checkouts (`.gitattributes`), so the
+  sha256 that pins a Splink model or a ranking is the same on every system.
+- **Paths**: a file on another drive (CI's runner: D: and C:), forward slashes in the paths
+  Concilium writes into files and commands, and a valid TOML line for a Windows path.
+- **Files in use**: an export another program has open, and `tour.py reset`, say which file is
+  in use instead of a traceback.
+- **The dbt extra**: dbt-core 1.12 needs `dbt-core-experimental-parser`, a source package that
+  downloads its wheel from GitHub while it installs; pinned, and docs/modelling.md says how to
+  install it by hand where that download fails.
+- Tests that need what Windows lacks: named pipes (that check runs where they exist) and
+  symbolic links (skipped, with the reason, on an account that may not make them).
+
+## 2026-12-30: tutorial lesson 14, from the model to a data vault with dbt (#12)
+
+The tutorial's last lesson, on the library example, with nothing written by hand: the learner
+copies the example (`tour.py library`), sees `model check` list the open questions and
+`model generate` refuse and name what blocks, reviews the elements (`tour.py review`, which
+records nothing) and accepts them (`tour.py accept`, the learner's step, like `concilium
+decide`), generates the project with `--seed`, and runs `dbt deps`, `dbt seed` and
+`dbt build`. Each planted hazard is shown in the warehouse with a read-only query (`tour.py
+sql`), a second load adds one satellite row, the store's export gives the 16 attendee loans
+their members' stable ids, the learner's decision on the possible duplicate moves 4 loans in
+the reconciled layer and not in the hubs, and the ontology check names a dropped test until the
+project is generated again. `tour.py reset .mdm-tutor/` removes every lesson's state.
+
+- **`concilium model generate --seed`**: the source files copied into `seeds/` for `dbt seed`
+  (every column text, `meta.concilium` on each seed), the sources pointing at the seeded
+  tables; same vault counts as without it. `model check --dbt` maps seeds and names an unknown
+  one as drift.
+- `tests/test_tutorial.py` runs lesson 14's commands with dbt installed (its `dbt deps` uses
+  the cached datavault4dbt) and skips them, with a reason, without it.
+
+## 2026-12-30: modelling phase 3, the generated dbt project (#5)
+
+From docs/design/modelling.md, phase 3. Details in docs/modelling.md, section 6.
+
+- **`concilium model generate model.toml --out DIR`** (and `concilium.model_dbt.generate`)
+  writes a dbt project of the accepted elements: sources, staging with missing keys resolved by
+  `when_key_missing` and link columns by `refers_to` before hashing, datavault4dbt 2.4.0 hubs,
+  links, satellites and the point-in-time table, enforced contracts, data tests that report
+  counts, `meta.concilium` on every node, UTC, the time spine and ghost-free views for the
+  semantic layer, and the stable entity ids of each link row from an export. It refuses while an
+  `ask` or a `draft` remains (`--allow-drafts` for a first look) and names what blocks.
+- **The DuckDB shim** for datavault4dbt (`dbt/`, the `[dbt]` extra) now targets 2.4.0: the
+  phase 0 spike ran again and one port changed.
+- **One strict cast**: `datatypes.strict_sql` is the engine's `sql.typed` and the generated
+  project's cast test, checked against one table of 77 cases; contract types follow
+  `datatypes.sql_type`.
+- **`concilium model check model.toml --dbt DIR`** reads dbt's manifest as RDF (`ontology/dbt.ttl`)
+  and checks it with SHACL against the model (`ontology/dbt-shapes.ttl`): a hand edit that drops
+  a test or a column, or adds a model, is refused by name. MQ06 and MQ11 have their queries.
+- On the library, `dbt build` passes, a changed row becomes one new satellite row on the second
+  load, and the S11 store's export gives every loan its member and item entity ids
+  (`tests/test_model_dbt.py`, which needs dbt and skips without it).
+
+Next: phase 4, the semantic layer (MetricFlow metrics from the model's) and the golden
+satellites in the business vault.
+
+## 2026-12-30: the library loads into one store (review 3, S11)
+
+Phase 2's last acceptance item. `concilium model entities` derives an entity type from each hub
+and link of a model and writes `<type>.entity.toml` (`--check` compares); `concilium model load`
+(or `concilium.model_store.load`) loads every source file into one store. The library's
+`member`, `item` and `loan` definitions are in `examples/library/`, and
+`tests/test_library_store.py` checks the store against `answers.json`: the planted hazards, no
+unresolved loan reference, a golden satellite per view, and an export of only the allowed
+tables. A source can now say it keeps versions (`versions = "<observed_at column>"`,
+`mdl:versionedBy`), and `model suggest` sets it when a record id repeats.
+
+## 2026-12-30: modelling phase 2, fixes from review 3
+
+The third review (phases 1 and 2) found these with probes on made-up data; each probe is now a
+regression test. Details in docs/state.md.
+
+- **The export** leaves out `<type>__record_versions` (every version of every record): it holds
+  only the golden satellites, references and id registry, checked against a list of tables and
+  columns. `concilium export` waits for a store another process holds (`--busy-timeout`), then
+  stops with a plain error; `Engine.export` exports through a running engine. A Parquet export
+  is one directory, swapped in whole.
+- **Timestamps** are ISO 8601 and kept in UTC: an offset is converted, no offset is UTC, and
+  `infinity`, `epoch`, `24:00` and other forms do not parse. Versions are ordered on the instant.
+- **Names**: `valid_from`, `valid_to` and `entity_id` are reserved for attributes in any case,
+  and type, view and attribute names that differ only in case are refused (DuckDB's names
+  ignore case, so they would share tables).
+- **Golden history** rebuilt for a new datatype keeps the text and casts it strictly, and the
+  satellites' time never goes backwards (a `now` in the past is taken as just after the latest
+  change).
+- **Ingest with versions** refuses one unorderable line, not the batch, and counts replays
+  apart.
+- Read-only opens of old stores export RDF and show the golden rows; unknown attribute and view
+  names are plain errors.
+
+## 2026-12-30: modelling phase 2, the engine side
+
+From docs/design/modelling.md, phase 2: what the engine needs before a warehouse is generated
+from it (phase 3). Details in docs/state.md.
+
+- **Several entity types in one store**, each with its own engine over the same file and writer
+  lock: tests show each type's ids, decisions, queue and fingerprint are its own, a failed
+  operation rolls back only itself, and two engines on one file share the lock. No engine
+  change was needed.
+- **References between types** (`[references.<field>]`, by record id, business key or entity
+  id): resolved to the stable entity id in `<type>__references`, through merges, splits and
+  aliases; unresolved ones counted and listed by record id; RDF `mdm:Reference` (CQ18).
+- **Typed values**: `datatype` per attribute (text, integer, decimal(p,s), date, timestamp,
+  boolean); the text claim is unchanged and the typed form sits next to it; values that do not
+  cast are counted per attribute, never shown; RDF `mdm:typedValue` (CQ17). An `observed_at`
+  that does not parse is counted, listed by record id and warned about.
+- **Golden satellites** `<type>__golden_<view>`: one row per stable entity id per change,
+  valid from and to, typed values, statuses, rules, decision ids and records. `concilium export`
+  writes them, the references and the id registry to a separate DuckDB or Parquet file, so dbt
+  never opens the engine's file (DuckDB lets no other process open a file one has open for
+  writing).
+- **Versions of a record**, behind `[intake] versions = true`: a later `observed_at` makes a new
+  version that replaces the record; every version is kept; decisions reopen where a decided
+  value changed. The default (immutable records) is unchanged. The differential test covers
+  references, golden rows (current) and versions in any order.
+
+## 2026-12-30: modelling, phase 1 (suggest a Data Vault model for several files)
+
+Phase 1 of [docs/design/modelling.md](docs/design/modelling.md); user guide in
+[docs/modelling.md](docs/modelling.md).
+
+- **Worked example**: a made-up library in `examples/library/` (members, events, loans; written
+  by a seeded `generate.py`), its questions (Q1-Q4) and an answer key for MQ01-MQ05 with the
+  planted hazards: two members named alike, an email in capitals, phone changes as new versions,
+  attendees without email, a household phone, loans by attendee id for people only in the events
+  system, and a possible duplicate that borrowed under its attendee id. A second, made-up
+  invoices example (`examples/invoices/`, from a field test's shape: issues #16, #17, #18) has a
+  tax id written three ways, an item on 500 invoice lines, and credit notes and accruals that
+  name an invoice: keys compared in the identifier normal form (`normalise = "id"`), hubs fed by
+  transaction files with one record per key, and a draft that passes its own check.
+- **Cross-file profiling**: `concilium profile FILE FILE...` adds shapes and datatypes, unique
+  row ids (pairs too, and versions with the columns that changed), inclusion dependencies in the
+  engine's normal form, and name pairs found in two files. Counts only.
+- **`concilium model suggest`** (CLI, `concilium.model_suggest.suggest_model`, MCP
+  `model_suggest`): a draft `model.toml` with a `why` from measured evidence on every element,
+  an `ask` where the evidence is weak, and draft metrics only for questions asking for a count,
+  sum or average. On the library it drafts the design's model: hubs `member` (by email, with a
+  name + phone rule for a missing key) and `item`, the transaction link `loan` (asking about the
+  16 loans by attendee id), two satellites, a point-in-time table for `member`, and
+  `loans_per_month`, `average_loan_days` and `late_fees` for Q2-Q4.
+- **The model file and its RDF form**: `concilium.model` loads and checks the form
+  (`ConfigError`), maps it one to one onto the new `mdl:` module (`ontology/model.ttl`, every term
+  traced to MQ01-MQ11), and `concilium model check` validates it with `ontology/model-shapes.ttl`,
+  in plain words.
+- **MQ01-MQ05** as SPARQL (`ontology/queries/mq0*.rq`), tested against the answer key.
+- **The `mdm-model` skill** goes through a multi-file draft one element at a time; the person
+  sets `accepted_by`, never the agent.
+- **Fixes from the third review** (each probe a regression test in
+  `tests/test_model_regressions.py`): cross-file profiling compares only candidate pairs of
+  columns, at most 2000, and says what it left out (3 files of 40 columns: 80 s before, about
+  2.7 s now); inclusions are measured on every distinct value, not the sample, and a weak
+  reference keeps an `ask`; columns named like `Member No` are kept under a plain name
+  (`[[sources]] columns`); small whole-number ids are compared; datatypes are only `text`,
+  `integer`, `decimal(p,s)`, `date`, `timestamp`, `boolean`, suggested only when every value casts
+  strictly (`concilium.datatypes`: ISO 8601, offsets to UTC), and refused otherwise by the loader
+  and the shapes; `model check` reads the source files' headers (`--data DIR`); MQ01 pairs each
+  part of a composite key with its own columns; `[model] base` must be an absolute IRI; `--rdf`
+  is written whole or not at all; a file named twice is refused; the questions file is read once,
+  bounded, as opened.
+
 ## 2026-12-30: fixes from the second review, before 0.1.0a1
 
 An independent review of the release candidate found these with probes (synthetic data); each

@@ -446,7 +446,9 @@ def write_term_frequencies(et: EntityType, counts: dict, out: str | Path) -> str
             for f, c in sorted(counts.items())
         },
     }
-    Path(out).write_text(json.dumps(d, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    Path(out).write_text(
+        json.dumps(d, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
+    )
     return sha256(out)
 
 
@@ -676,5 +678,7 @@ def validate_matcher(
         "overlap": overlap,
     }
     _validation(record)  # the engine can read what is written
-    Path(out).write_text(json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    Path(out).write_text(
+        json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
+    )
     return {"validation": record, "sha256": sha256(out)}

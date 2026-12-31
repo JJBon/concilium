@@ -1,0 +1,20 @@
+# MQ02 Which links join which hubs, and from which columns of which files?
+# Parameters: none. One row per link, hub and the column of the link's source file that holds
+# it; refersTo: a record-id column of the hub's sources whose values that column holds (when
+# it holds them instead of the business key), one row each.
+PREFIX mdl: <https://w3id.org/concilium/model#>
+PREFIX mdm: <https://w3id.org/concilium/core#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+SELECT ?link ?kind ?hub ?file ?column ?refersTo WHERE {
+  ?l a ?type ; rdfs:label ?link ; mdl:source/mdl:file ?file ; mdl:hasReference ?r .
+  VALUES (?type ?kind) { (mdl:Link "relationship") (mdl:TransactionLink "transaction") }
+  ?r mdl:hub/rdfs:label ?hub ; mdl:column/rdfs:label ?column ; mdl:position ?pos .
+  OPTIONAL { ?r mdl:refersTo ?t . ?t mdl:inSource/rdfs:label ?ts ; rdfs:label ?tc .
+             BIND (CONCAT(?ts, ".", ?tc) AS ?refersTo) }
+}
+ORDER BY ?link ?pos ?refersTo

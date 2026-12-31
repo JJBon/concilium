@@ -1,0 +1,382 @@
+# Design: from raw data to a reconciled vault and governed metrics
+
+Status: **draft for review** (2026-12-30). Nothing here is built yet. It extends the engine described
+in [docs/state.md](../state.md) and keeps its rules: a person decides, every value has lineage, the
+engine runs on the user's own compute, and only synthetic or openly licensed data is used in the
+repository.
+
+## 1. Goal
+
+Concilium should take data it has never seen, **suggest how to model it** as a Data Vault, **suggest
+how to steward it**, **reconcile it**, and offer it through a **semantic layer of governed metrics**.
+The person reviews each suggestion; nothing is generated until they accept it. There is no separate
+star schema: metrics are defined on a thin business vault over the raw vault.
+
+| Concilium does | Concilium does not |
+|---|---|
+| suggests a model from profiled files, with a reason for each element | guess silently, or apply a model nobody accepted |
+| keeps the model as code (a model file, its RDF form, SHACL shapes) | keep the model inside a UI |
+| generates a **dbt** project: the raw vault, the business vault, data tests, and MetricFlow semantic models and metrics, all checked back against the ontology | run a warehouse or a scheduler; dbt runs the models on DuckDB (Spark later) |
+| reconciles hubs (matching, survivorship, decisions, lineage) | replace a matcher (Splink scores pairs) or a BI tool |
+| suggests stewardship: which source to trust, what reaches a person | decide for the person |
+
+The idea follows "MDM as code": the model, the rules and the decisions are files and tables the user
+owns, versioned and reviewed like code, on the compute they already have.
+
+## 2. Competency questions
+
+Following the method of writing questions before the model and tracing every element to one (Ontology
+Pipeline, pp. 192-194, 298-299), the modelling layer must answer these, with a known answer in the
+worked example (section 9). They extend CQ01-CQ16 in
+[ontology/competency-questions.md](../../ontology/competency-questions.md).
+
+| | Question |
+|---|---|
+| MQ01 | Which hubs does the model have, and which business key identifies each? |
+| MQ02 | Which links join which hubs, and from which columns of which files? |
+| MQ03 | Which satellite holds attribute A, for which hub or link, from which source? |
+| MQ04 | Which metrics are defined, from which measures of which link or satellite, and which question does each answer? |
+| MQ05 | For each element of the model, which profile fact or question supports it, and who accepted it? |
+| MQ06 | Which data tests apply to attribute A, and how many rows broke each at the last load? |
+| MQ07 | For entity E, which reconciled value held for attribute A on date D, and from which records? |
+| MQ08 | When two entities merge or one splits, which link rows and metric results follow, and through which stable id? |
+| MQ09 | For attribute A, which survivorship order was suggested, on what evidence, and how many queue items were expected and seen? |
+| MQ10 | Who may steward hub H or attribute A (the person, a delegate, nobody but a rule)? |
+| MQ11 | Which dbt model, test, semantic model and metric implement each element and constraint of the model, and does every one of them trace back to an element? |
+
+An element of the model that answers none of them is left out. Metrics, in particular, exist because
+a question asks for them.
+
+## 3. The pipeline
+
+```
+ raw files / stream
+        |
+  1 profile (per file, then across files)
+        |
+  2 suggest  ------------------------------>  model file (TOML)  <-- the person accepts, edits
+        |                                          |
+        |                                    3 model as RDF  --  4 SHACL: is the MODEL well formed?
+        |                                          |
+        |                                    5 generate the dbt project: staging, raw vault,
+        |                                      business vault, tests, semantic models, metrics,
+        |                                      and one entity definition per hub
+        |                                          |
+        |                                    5b dbt parse / mf validate-configs -> manifests as RDF
+        |                                       -> SHACL: does the dbt project match the MODEL?
+        v                                          |
+  6 raw vault (dbt + datavault4dbt, insert-only)  --  dbt tests: do the ROWS fit? (counts only)
+        |
+  7 business vault: Concilium reconciles each hub (golden satellites, stable ids, decisions,
+    lineage); dbt builds point-in-time and bridge tables over them
+        |
+  8 semantic layer: MetricFlow semantic models and metrics over the business vault
+        |
+  9 proof: PROV-O export of decisions and lineage, competency questions as tests
+```
+
+Three kinds of validation:
+
+| Check | On | Size | How |
+|---|---|---|---|
+| Is the model well formed? | the model's RDF graph | tens to hundreds of statements, whatever the data size | SHACL shapes over the model (step 4) |
+| Does the dbt project match the model? | dbt's `manifest.json` and MetricFlow's `semantic_manifest.json`, mapped to RDF | one node per model, column, test, semantic model and metric | SHACL shapes over those graphs joined with the model graph (step 5b) |
+| Do the rows fit the model? | the vault tables | every row | dbt tests generated from the same constraints, run by dbt (step 6) |
+
+SHACL checks under closed-world rules (a missing key is an error), which is what data quality needs;
+OWL's open-world reasoning would only call a missing key unknown (pp. 196-197, 324). No OWL reasoning
+is needed on the main path. RDF never carries warehouse rows: only the model, the manifests, and
+small exports for audit.
+
+## 4. The model file
+
+People and agents edit TOML (like `entity.toml`); the engine maps it one to one onto RDF for the
+shapes and the export. One file per subject area, `model.toml`:
+
+```toml
+[model]
+name = "library"
+questions = "questions.md"          # MQ05: what each element answers
+
+[[sources]]
+name = "members_system"
+file = "members.csv"
+record_id = "member_no"
+observed_at = "updated_at"
+
+[[hubs]]
+name = "member"
+business_key = ["email"]            # the key the outside world shares
+why = "profile: email is filled on 97% of rows, unique per source, and found in 2 sources"
+entity = "member.entity.toml"       # generated; Concilium reconciles this hub
+
+[[links]]
+name = "loan"
+hubs = ["member", "item"]
+kind = "transaction"                # an event that is never updated (a non-historized link)
+from = { source = "loans_system", columns = ["member_ref", "item_code"] }
+payload = { loan_id = "text", loaned_on = "date", days = "integer", fee = "decimal(8,2)" }
+why = "profile: 99% of loans.member_ref values are found in members.member_no; loan_id is unique"
+
+[[satellites]]
+name = "member_contact"
+parent = "member"
+source = "members_system"
+attributes = { name = "text", phone = "text", joined_on = "date" }
+why = "profile: these columns change together, about once a year per member"
+
+[[business_vault]]
+pit = ["member"]                    # point-in-time over the member satellites and its golden record
+bridges = []                        # pre-joined paths through many-to-many links, where needed
+
+[[metrics]]
+name = "loans_per_month"
+question = "Q2"                     # from questions.md: "How many loans do we make each month?"
+measure = { link = "loan", column = "loan_id", agg = "count" }
+time = "loaned_on"
+why = "Q2 asks for it; loan_id is unique per loan"
+
+[[checks]]                          # data tests, generated for dbt
+target = "member_contact.joined_on"
+datatype = "date"
+required = false
+```
+
+Each `why` is kept: it is MQ05's answer and the reason the person saw when accepting.
+
+## 5. Vocabulary
+
+A small module next to the core, `https://w3id.org/concilium/model#` (prefix `mdl:`), with labels
+and definitions for each term:
+
+| Term | Kind | Meaning |
+|---|---|---|
+| `mdl:Hub` | class | a business concept identified by a business key; reconciled by Concilium |
+| `mdl:Link` | class | a relationship between hubs, from columns of a source |
+| `mdl:TransactionLink` | class | a link for events that are never updated, carrying their measures |
+| `mdl:Satellite` | class | descriptive attributes of one hub or link, from one source, with history |
+| `mdl:GoldenSatellite` | class | a hub's reconciled values from one Concilium view, keyed by stable entity id |
+| `mdl:PointInTime`, `mdl:Bridge` | classes | business vault helpers: the version as of a date; a pre-joined path |
+| `mdl:Metric` | class | a governed metric, defined in MetricFlow, answering a competency question |
+| `mdl:businessKey`, `mdl:measure`, `mdl:aggregation`, `mdl:timeDimension` | properties | warehouse and metric choices RDF has no standard term for |
+| `mdl:answers`, `mdl:evidence`, `mdl:acceptedBy` | properties | MQ04 and MQ05: the question, the profile fact, and who accepted it |
+
+Elements reuse core terms where they exist (`mdm:Source`, `mdm:View`, `prov:` for who and when).
+SKOS stays the format for reference vocabularies that drive normalisation.
+
+## 6. Suggestion rules
+
+Deterministic rules on profile statistics; no model call. The agent explains each suggestion in plain
+words, and the person accepts, edits or drops it, one at a time (as the `mdm-model` skill does today).
+
+| Suggests | When (all are measured, and each is stated in the `why`) |
+|---|---|
+| hub and its business key | a column (or a few) that is nearly unique per source, mostly filled, looks like a code, and has values found in two or more sources |
+| link | an inclusion dependency: most values of a column in file X are found among a hub's key values in file Y |
+| transaction link | a file with many rows per key, a unique row id, a date, numeric columns, and columns that are links |
+| satellite | descriptive columns of one hub from one source; columns that change together go together |
+| point-in-time table | a hub with more than one satellite, or values that change over time |
+| bridge | a path through a many-to-many link that a metric needs |
+| metric | a question in `questions.md` that asks for a count, sum, average or rate, matched to a measure; the agent drafts it and the person accepts it, since a question's meaning cannot be measured |
+| data tests | datatype and required-ness from the profile (with the share of rows that break them today) |
+| stewardship | see section 8 |
+
+When the evidence is weak (for example a link found for only 60% of rows), the suggestion says so and
+asks the person, instead of choosing.
+
+## 7. Generation: a dbt project, checked against the ontology
+
+From an accepted model, Concilium writes a **dbt Core** project on **`dbt-duckdb`**. Nothing in it is
+written by hand at first, and every file names the model element it comes from
+(`meta: {concilium: <element IRI>}` on each model, column, test, semantic model and metric).
+
+### Packages
+
+| Package | Licence | Used for |
+|---|---|---|
+| dbt Core (Python, 1.x) with `dbt-duckdb` | Apache-2.0 | running the project on DuckDB |
+| **datavault4dbt** (Scalefree) | Apache-2.0 | staging (hashing), hubs, links, non-historized links, satellites, point-in-time tables |
+| a small **DuckDB shim** for datavault4dbt, shipped with Concilium | Apache-2.0 | `duckdb__` versions of the package's dispatched macros; datavault4dbt lists PostgreSQL but not DuckDB. A public fork (davidraoulmaas/datavault4dbt, Apache-2.0, November 2025, based on datavault4dbt's main branch of early November 2025, a late 1.x, no tests) shows the size of the work: its DuckDB table macros are the PostgreSQL ones unchanged (except the control snapshot), and the real changes are in about 14 supporting macros (hashing, default datatypes, timestamps, ghost records). The shim targets datavault4dbt 2.x (the spike used 2.0.0; dbt Hub has up to 2.4.0): table macros delegate to the PostgreSQL versions, supporting macros get DuckDB versions, using the fork as a reference with its notice kept; offered upstream once tested |
+| **MetricFlow** (`dbt-metricflow` 0.16, with `metricflow` 0.214; MetricFlow is Apache-2.0 from 0.209) | Apache-2.0 | semantic models and metrics, `mf validate-configs`, `mf query`; runs locally on `dbt-duckdb` (checked by the maintainer) |
+| `dbt-utils` (if needed) | Apache-2.0 | generic helpers |
+
+AutomateDV was the other candidate: it is developed on Snowflake first and does not list DuckDB.
+dbt v2 (the Fusion engine) ships its own DuckDB adapter, in beta; the project stays on the Python dbt
+Core and `dbt-duckdb` until the packages above are known to work on v2. Versions are pinned in
+`packages.yml` and the generated `requirements.txt`.
+
+### What is generated
+
+| dbt artifact | From | Notes |
+|---|---|---|
+| `sources.yml` | `[[sources]]` | raw files or tables, with the record source and load time |
+| staging models | sources | datavault4dbt's stage: hash keys of the **normalised** business key (the engine's normal form), hash diffs, load time, record source |
+| raw vault models (`hub_*`, `link_*`, `nhl_*`, `sat_*`) | hubs, links, satellites | datavault4dbt macros, insert-only; a changed source row is a new satellite row, which also gives the engine updates without a full reload |
+| model **contracts** (`contract: {enforced: true}`) | attribute datatypes | dbt refuses to build a model whose columns or types differ from the contract |
+| data **tests** | `[[checks]]` and the SHACL constraints | `required` -> `not_null`; `unique` -> `unique`; allowed values -> `accepted_values`; a link -> `relationships`; datatype and pattern -> a small generic test shipped with the project; Concilium records counts of broken rows only, never their values |
+| golden satellites (`sat_*_golden`) | Concilium per hub | Concilium reads the raw vault, reconciles, and writes view values, decisions and aliases into the same DuckDB file; dbt declares them as sources |
+| point-in-time and bridge models | `[[business_vault]]` | datavault4dbt's PIT over the hub's satellites and its golden satellite; bridges where a metric crosses a many-to-many link |
+| semantic models and metrics (YAML) | hubs, links, `[[metrics]]` | an entity per hub, keyed by **stable entity id** (merges and splits follow the aliases: MQ08); measures from transaction links; dimensions from the golden satellite through the PIT (MQ07) |
+| `entity.toml` per hub | hubs | today's engine format |
+
+### Rules learned in the phase 0 spike
+
+The spike (datavault4dbt 2.0.0 on dbt-duckdb 1.12, MetricFlow 0.214) passed; the shim is 5 ported
+macros of about 40 lines, plus generated one-line delegates to the PostgreSQL versions for the other
+46. Phase 3 ran it again on datavault4dbt 2.4.0, which the generated project pins: one port
+(the control snapshot's series alias) changed, and the same counts came out. Generation must also:
+
+- put semantic models on small filtered views, never straight on vault tables: datavault4dbt's ghost
+  records reach hubs, links, satellites and PITs and would be counted by metrics;
+- resolve missing business keys **before** staging (Concilium's missing-key rules and references):
+  rows without a key all hash to the "unknown" key and produce duplicate satellite rows, and
+  references that cannot be resolved show up as one all-zero member in metrics;
+- end the control snapshot at the load time, since an incremental PIT never recomputes snapshot rows
+  it already has;
+- set the DuckDB session time zone (`TimeZone: UTC` in the profile), since load times carry a time
+  zone and snapshot times do not;
+- add MetricFlow's time spine model, and always pass `--order` to `mf query`.
+
+A build is `dbt build --select vault`, then `concilium reconcile` (each hub), then `dbt build
+--select business_vault semantic`. `concilium build` runs the three in order and stops at the first
+failure.
+
+### Validated through the ontology
+
+Generation alone is not enough: people will edit the dbt project, and dbt will change. So the dbt
+project is checked against the model **every time**, locally and in CI (`concilium model check`):
+
+1. **Only a valid model is generated.** The model's RDF graph must pass the model shapes (step 4)
+   before any dbt file is written.
+2. **The dbt project is read back as RDF.** `dbt parse` writes `target/manifest.json` and MetricFlow
+   writes `target/semantic_manifest.json`; Concilium maps their models, columns, tests, contracts,
+   `ref()` edges, semantic models, entities, measures and metrics onto RDF (a small `dbt:` vocabulary)
+   and joins them with the model graph through the `meta.concilium` IRIs. `mf validate-configs` runs
+   first, so MetricFlow's own checks pass before the ontology's.
+3. **SHACL shapes check that the two agree**, for example:
+   - every hub has exactly one hub model, with `unique` and `not_null` tests on its hash key;
+   - every link model depends on the hub models it joins, and has a `relationships` test to each;
+   - every satellite model depends on its parent hub or link model, and is incremental;
+   - every attribute's column exists with the contract datatype the model declares;
+   - every semantic model's primary entity is a hub, keyed by the stable entity id;
+   - every measure comes from a column the model declares as a measure, and every join a metric uses
+     follows a declared link or bridge;
+   - every metric answers a competency question (MQ04);
+   - every constraint has a dbt test, and no dbt model, test, semantic model or metric lacks a
+     `meta.concilium` element (MQ11): one with no model behind it is drift, refused by name.
+4. **A failure names what drifted** (the model element, the dbt file, the missing test, column or
+   metric), and changes nothing. The person either updates the model and regenerates, or accepts the
+   dbt edit into the model; both go through review like code.
+
+The same shapes run on every pull request, so a hand edit to the dbt project cannot leave the
+ontology behind.
+
+## 8. Stewardship suggestions
+
+Before any data is loaded for real, a dry run on the profiled files gives, per attribute:
+
+- how often the sources agree (the engine's `rank-sources`), and a suggested survivorship order with
+  that evidence;
+- which disagreements a rule would settle and which would reach a person, and roughly how many queue
+  items to expect (MQ09); after the load, the expected and the seen counts are kept side by side;
+- who may decide (MQ10), through the authorisation hook planned for after 0.1.0a1: the person, a
+  delegate with a scope and an expiry, an agent that may only suggest.
+
+The person can accept a suggested order, change it, or leave an attribute to be decided case by case.
+
+## 9. Worked example (made-up data)
+
+A made-up community library with three systems. The repository ships these files, invented, with an
+answer key for MQ01-MQ11.
+
+| File | Rows | What it holds |
+|---|---|---|
+| `members.csv` | about 60 | the membership system: member number, name, email, phone, joined date |
+| `events.csv` | about 40 | the events system: its own id, name, email (sometimes missing), phone |
+| `loans.csv` | about 300 | loans: loan id, member reference, item code, loan date, days, late fee |
+
+Questions (`questions.md`): who are our members (Q1), how many loans each month (Q2), how long loans
+last on average (Q3), how much is charged in late fees, by member (Q4).
+
+Expected suggestions: hub `member` keyed by email (with a missing-key rule on name and phone for
+events rows without email), hub `item` keyed by item code, transaction link `loan` with its measures,
+satellites per source, a point-in-time table for `member`, and metrics `loans_per_month`,
+`average_loan_days` and `late_fees` answering Q2-Q4. Planted hazards: two members with the same name
+and different emails (must not merge), an email typed in capitals in one system, a member who changed
+phone (the PIT shows the old phone before the change), and loans that point to a member who exists
+only in the events system (a link found for most, not all, rows). A merge decided by a person after
+the first build must move that member's loans in `late_fees` (MQ08).
+
+## 10. Changes to the engine
+
+| Change | Why |
+|---|---|
+| several entity types and links in one store | hubs and links |
+| typed values (dates, numbers) next to the text form | measures, tests, and tolerance matching |
+| reading hub input from the raw vault, and writing golden satellites | the business vault |
+| new versions of a record as new rows | insert-only satellites; no full reload for updates |
+| tolerance match kinds (time window, numeric tolerance) | data made of observations |
+| the authorisation hook | MQ10 |
+
+## 11. Phases
+
+| Phase | Delivers | Accepted when |
+|---|---|---|
+| 0 (spike, about half a day) | datavault4dbt 2.0.0 on `dbt-duckdb` with a first shim (table macros delegating to PostgreSQL, supporting macros ported with the fork as reference); MetricFlow on the same project | stage, hub, link, non-historized link, satellite and PIT build and pass their tests on the example; `mf validate-configs` and one `mf query` pass |
+| 1 | `concilium model suggest` on several files; the model file; the `mdl:` module; SHACL shapes for the model; the worked example | MQ01-MQ05 answer correctly on the example; a malformed model is refused by the shapes |
+| 2 | several types and links in one store; typed values; golden satellites | the example loads into one store; CQ01-CQ16 still pass |
+| 3 | the generated dbt project for staging, the raw vault and its tests; `concilium model check` | `dbt build` passes on the example; a hand edit that drops a test or a column is refused by name; tests report counts only; a changed row becomes a new satellite row; MQ06, MQ11 for the vault |
+| 4 | the business vault (golden satellites, PIT, bridges) and the semantic layer; `concilium build` | MQ04, MQ07, MQ08 on the example, including a merge and a split; MQ11 for semantic models and metrics |
+| 5 | stewardship dry run; tolerance match kinds | MQ09; the hook gives MQ10 |
+
+A review after phases 2 and 4. If phase 0 shows the shim is too large, the fallback is Concilium's own
+small vault macros, with the same shapes.
+
+## 12. Open questions for the maintainer
+
+Decided: dbt Core on `dbt-duckdb`; datavault4dbt for the vault, with a DuckDB shim; MetricFlow for the
+semantic layer; no star schema; every dbt output checked against the ontology (section 7).
+
+1. TOML as the edited form and RDF as the canonical export (proposed), or RDF (Turtle) as the edited
+   form?
+2. Should failed data tests block a build, or only report?
+3. Which mapping standard, if any, to emit for interoperability: R2RML (so tools such as Ontop can
+   read the vault as a graph), or none for now?
+4. Offer the DuckDB shim to datavault4dbt upstream, or keep it in Concilium?
+
+## 13. Interoperability: Apache Ossie
+
+Apache Ossie (incubating; formerly Open Semantic Interchange, Apache-2.0, draft 0.3.0.dev0, "schema
+is mutable") is a vendor-neutral format for exchanging semantic models between BI tools, catalogs
+and agents; MetricFlow is its reference implementation. Read on 2026-12-31 from its repository.
+
+| Ossie | Concilium's model |
+|---|---|
+| core semantic model: datasets, keys, fields, relationships with cardinality, metrics in portable SQL | the semantic layer (MetricFlow) of section 7 |
+| ontology layer: entity types and value types, relationships with roles and verbalisations, `identify_by` (the preferred identifier), `requires` and `derived_by` expressions, optional IRIs to RDF/OWL terms, annotations for OWL/RDF imports | hubs (entity types with a business key), links (relationships), satellite attributes (relationships to value types), checks (constraints) |
+| mapping documents: one semantic model onto one ontology | `[[sources]]` and the `from` of each element |
+| not covered: SHACL, provenance or lineage, entity resolution, master data, reconciliation of records, stewardship, Data Vault | the core of Concilium |
+
+The two fit together. Ossie gives **conceptual** interoperability: different models agree that a
+dataset holds `Customer`, identified by a given key. Concilium gives **instance-level**
+reconciliation: which rows are the same customer when sources disagree, which value wins, who
+decided, with lineage. Plan:
+
+1. **Export** (after phase 4): write an Ossie ontology, semantic model and mapping document from an
+   accepted Concilium model, next to the MetricFlow YAML, with `iri`s pointing at the `mdl:` and
+   user terms; checked by the same ontology shapes as every generated file (MQ11).
+2. **Import** (later): read an Ossie ontology as a starting model for `concilium model suggest`
+   (entity types with `identify_by` become hub candidates; `requires` expressions become checks).
+3. **Wait for 0.3.0** before depending on the format; keep TOML as the edited form until then
+   (open question 1).
+4. **Possible contribution** to Ossie's ontology work: a published RDF/SHACL rendering of Ossie
+   documents, and provenance for metrics and mapped values (PROV-O), which the specification does not
+   cover.
+
+## 14. Related work
+
+The pieces exist separately: Data Vault as dbt packages (datavault4dbt, AutomateDV), semantic layers
+(MetricFlow) and their exchange format (Apache Ossie), ontologies mapped onto SQL (R2RML, Ontop), matching at scale (Splink), and SHACL for
+validation. What this design adds is one loop: an agent proposes the model with its evidence, a person
+decides, the ontology checks the model and every generated dbt artifact, and Concilium reconciles the
+hubs between the raw vault and the metrics.

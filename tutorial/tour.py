@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import argparse
 import copy
+import csv
 import json
+import os
 import sys
 import tomllib
 from collections import defaultdict, deque
@@ -96,10 +98,10 @@ def toml_text(d: dict, prefix: tuple[str, ...] = ()) -> str:
 def shown_path(path: str | Path) -> str:
     """A path as a person would type it: relative to the current folder when inside it."""
     p = Path(path).resolve()
-    try:
-        return str(p.relative_to(Path.cwd()))
+    try:  # with forward slashes, as the lessons show it (Windows reads them too)
+        return p.relative_to(Path.cwd()).as_posix()
     except ValueError:
-        return str(path)
+        return Path(path).as_posix()
 
 
 def definition_file(args) -> str:
@@ -115,7 +117,7 @@ def definition_file(args) -> str:
         f"# Written by tutorial/tour.py: {shown_path(args.entity)} with "
         f"{', '.join(args.add)} laid over it. Do not edit: it is written again each time.\n"
     )
-    out.write_text(head + toml_text(d) + "\n")
+    out.write_text(head + toml_text(d) + "\n", encoding="utf-8")
     return shown_path(out)
 
 
@@ -127,8 +129,16 @@ def entity_type(args) -> EntityType:
 
 
 def load(args) -> Engine:
-    """The engine with the records loaded in batch mode (decisions in --db are kept)."""
+    """The engine with the records loaded in batch mode (decisions in --db are kept). With
+    --store, the store in --db as `concilium model load` left it, nothing loaded (lesson 14)."""
     et = entity_type(args)
+    if getattr(args, "store", False):
+        if not args.db or not Path(args.db).is_file():
+            raise SystemExit(
+                "--store opens a store that is there already: give --db, the file that "
+                "concilium model load wrote"
+            )
+        return Engine(et, DuckDBBackend(args.db))
     if args.db:
         Path(args.db).parent.mkdir(parents=True, exist_ok=True)
     # every command loads the records in batch, which rebuilds the store with the definition
@@ -662,9 +672,14 @@ def cmd_queue(args) -> int:
             rows = [{"field": f, "a": a.get(f), "b": b.get(f)} for f in dict.fromkeys(fields)]
             table(rows, ["field", "a", "b"], ["field", a["record_id"], b["record_id"]])
             answer = "--same | --different"
+        where = (
+            f"--entity {shown_path(args.entity)} --db {shown_path(args.db)} --store"
+            if args.store
+            else "--db <state file>"
+        )
         print(
             f"   To answer it: python tutorial/tour.py decide {item['selector']} {answer} "
-            "--db <state file>\n   (it records nothing: it prints the command you run yourself)\n"
+            f"{where}\n   (it records nothing: it prints the command you run yourself)\n"
         )
     return 0
 
@@ -797,6 +812,314 @@ def cmd_decisions(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------- lesson 14: the vault
+
+LIBRARY = HERE.parent / "examples" / "library"
+LIBRARY_FILES = ("members.csv", "events.csv", "loans.csv", "questions.md", "model.toml")
+
+
+def cmd_library(args) -> int:
+    """Copy the library example's sample data and its draft model into a folder of its own."""
+    to = Path(args.folder)
+    to.mkdir(parents=True, exist_ok=True)
+    replaced = [f for f in LIBRARY_FILES if (to / f).exists()]
+    for f in LIBRARY_FILES:
+        (to / f).write_bytes((LIBRARY / f).read_bytes())
+    rows = {}
+    for f in LIBRARY_FILES:
+        if f.endswith(".csv"):
+            with open(to / f, newline="", encoding="utf-8") as fh:
+                rows[f] = sum(1 for _ in csv.DictReader(fh))
+    print(f"Copied the library example (made-up data) to {shown_path(to)}:")
+    for f, n in rows.items():
+        print(f"  {f}: {n} rows")
+    print("  questions.md: the questions the model must answer")
+    print("  model.toml: the draft model of concilium model suggest (nothing accepted yet)")
+    if replaced:
+        print(f"Replaced {len(replaced)} file(s) that were there: {', '.join(replaced)}.")
+    return 0
+
+
+def _elements(data: dict):
+    """(section, element, a readable name) for each element of a model's TOML data."""
+    for section, items in data.items():
+        if section == "model":
+            continue
+        for item in items:
+            name = item.get("name") or item.get("target") or ",".join(item.get("pit", []))
+            yield section, item, name
+
+
+KINDS = {
+    "sources": "source",
+    "hubs": "hub",
+    "links": "link",
+    "satellites": "satellite",
+    "business_vault": "point-in-time",
+    "metrics": "metric",
+    "checks": "check",
+}
+
+
+def _open_elements(data: dict) -> list[tuple[str, dict, str]]:
+    """The elements a person has still to accept (metrics stay drafts: a later lesson)."""
+    return [
+        (s, item, name)
+        for s, item, name in _elements(data)
+        if s != "metrics" and not item.get("accepted_by")
+    ]
+
+
+def cmd_review(args) -> int:
+    """Show each element of a model not yet accepted, its evidence and its question. Records
+    nothing: it prints the command the person runs to accept them."""
+    data = read_toml(args.model)
+    todo = _open_elements(data)
+    if not todo:
+        print("Every element (but the metrics) is accepted already.")
+        return 0
+    print(f"{len(todo)} element(s) wait for a person. Read each why; answer each ask.\n")
+    for n, (section, item, name) in enumerate(todo, start=1):
+        print(f"{n}. {KINDS.get(section, section)} {name!r}")
+        print(f"   why: {item.get('why', '(none)')}")
+        if item.get("ask"):
+            print(f"   ASK: {item['ask']}")
+            print(
+                "   Accepting it as drafted answers yes; to answer no, edit the element first "
+                "(for the link loan: take events.attendee_id out of refers_to)."
+            )
+    drafts = [name for s, _, name in _elements(data) if s == "metrics"]
+    if drafts:
+        print(
+            f"\nThe {len(drafts)} metric(s) ({', '.join(drafts)}) stay drafts: the semantic "
+            "layer is a later phase, and generate leaves them out."
+        )
+    print(
+        "\nNothing is accepted yet: only you accept. When you have read them, run this yourself:\n"
+    )
+    print(f"    python tutorial/tour.py accept {shown_path(args.model)}\n")
+    print(
+        'It records you ($CONCILIUM_PERSON, or add --person "Your Name") as accepted_by on each\n'
+        "element above and takes out the asks you answered. In a terminal it asks you to confirm.\n"
+        "In Claude Code, type ! and then the command, so that you run it and not the agent; add\n"
+        "--yes there (typing --yes is your confirmation)."
+    )
+    return 0
+
+
+def cmd_accept(args) -> int:
+    """The person accepts every element `review` showed: accepted_by = the person."""
+    from concilium.model import dump_model, load_model
+
+    person = (args.person or os.environ.get("CONCILIUM_PERSON") or "").strip()
+    if not person:
+        print(
+            'Refused: who accepts? Give --person "Your Name" or set CONCILIUM_PERSON: the model '
+            "records the person who accepted each element. An agent never accepts for you."
+        )
+        return 2
+    path = Path(args.model)
+    text = path.read_text(encoding="utf-8")
+    data = tomllib.loads(text)
+    todo = _open_elements(data)
+    if not todo:
+        print("Every element (but the metrics) is accepted already.")
+        return 0
+    asks = [name for _, item, name in todo if item.get("ask")]
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print("error: confirm with --yes (no terminal to ask in)", file=sys.stderr)
+            return 2
+        what = f"Accept {len(todo)} element(s) as {person}"
+        if asks:
+            what += f", answering the ask of {', '.join(asks)} as drafted"
+        if input(f"{what}? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Nothing accepted.")
+            return 1
+    for _, item, _ in todo:
+        item.pop("ask", None)
+        item["accepted_by"] = person
+    first = text.splitlines()[0][2:] if text.startswith("# ") else "A model."
+    header = [
+        first,
+        f"Reviewed and accepted by {person} (tutorial/tour.py accept); the metrics stay drafts.",
+        "Check it with: concilium model check <this file>",
+    ]
+    tmp = path.with_suffix(".toml.tmp")  # the file must still be a model before it replaces
+    tmp.write_text(dump_model(data, header=header), encoding="utf-8")
+    try:
+        load_model(tmp)
+    except Exception as e:
+        tmp.unlink()
+        print(f"error: the model would not load after accepting: {e}", file=sys.stderr)
+        return 2
+    tmp.replace(path)
+    print(f"Accepted {len(todo)} element(s), accepted by {person}.", end="")
+    print(f" Answered the ask of {', '.join(asks)} as drafted." if asks else "")
+    return 0
+
+
+def cmd_sql(args) -> int:
+    """A read-only query on a DuckDB file (the warehouse dbt built), printed as a table."""
+    import duckdb
+
+    if not Path(args.database).is_file():
+        print(f"error: no database {args.database}: build it first", file=sys.stderr)
+        return 2
+    con = duckdb.connect(args.database, read_only=True)
+    try:
+        for extra in args.attach or []:  # as its file name: export.duckdb is export
+            con.execute(f"ATTACH {quote_literal(extra)} AS {Path(extra).stem} (READ_ONLY)")
+        cur = con.execute(args.query)
+        cols = [d[0] for d in cur.description]
+        rows = [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+    except duckdb.Error as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    finally:
+        con.close()
+    print(f"{len(rows)} row(s)")
+    if rows:
+        table(rows, cols)
+    return 0
+
+
+def cmd_change(args) -> int:
+    """Append a new version of one record to a source file: one column changed, observed now."""
+    from datetime import UTC, datetime
+
+    path = Path(args.file)
+    with open(path, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    if not rows:
+        print(f"error: {path} has no rows", file=sys.stderr)
+        return 2
+    cols = list(rows[0])
+    key, at = cols[0], args.observed_at
+    if args.column not in cols or at not in cols:
+        print(f"error: {path} has no column {args.column!r} or {at!r}", file=sys.stderr)
+        return 2
+    versions = [r for r in rows if r[key] == args.record]
+    if not versions:
+        print(f"error: no record {args.record!r} in {path}", file=sys.stderr)
+        return 2
+    row = dict(max(versions, key=lambda r: r[at]))
+    old = row[args.column]
+    row[args.column] = args.value
+    row[at] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
+    with open(path, "a", newline="", encoding="utf-8") as f:
+        csv.DictWriter(f, fieldnames=cols, lineterminator="\n").writerow(row)
+    print(
+        f"Added a new version of {args.record} to {shown_path(path)}: {args.column} "
+        f"{old!r} -> {args.value!r}, {at} {row[at]}. The old row stays: a source keeps history."
+    )
+    return 0
+
+
+def cmd_drop_test(args) -> int:
+    """A hand edit, as a colleague might make it: take the unique test off the first hub's hash
+    key in the generated project (lesson 14 shows that the ontology check catches it)."""
+    path = Path(args.project) / "models" / "raw_vault" / "_raw_vault.yml"
+    if not path.is_file():
+        print(f"error: {path} is not there: generate the project first", file=sys.stderr)
+        return 2
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    hub = next((i for i, x in enumerate(lines) if x.startswith('  - name: "hub_')), None)
+    start = None
+    if hub is not None:
+        for i in range(hub + 1, len(lines)):
+            if lines[i].startswith("  - name: "):
+                break
+            if lines[i].strip() == "- unique:":
+                start = i
+                break
+    if start is None:
+        print("Nothing to drop: the first hub has no unique test (edited already?)")
+        return 1
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    end = start + 1
+    while end < len(lines) and len(lines[end]) - len(lines[end].lstrip()) > indent:
+        end += 1
+    model = lines[hub].split('"')[1]
+    del lines[start:end]
+    path.write_text("".join(lines), encoding="utf-8")
+    print(
+        f"Hand edit: dropped the unique test on {model}'s hash key from "
+        f"{shown_path(path)} ({end - start} lines)."
+    )
+    return 0
+
+
+def cmd_reset(args) -> int:
+    """Remove everything the lessons wrote: the tutorial's own folder, .mdm-tutor/."""
+    import shutil
+    import subprocess
+
+    folder = Path(args.folder)
+    if not folder.name.endswith("mdm-tutor"):
+        print(f"Refused: reset removes only the tutorial's folder (.mdm-tutor/), not {folder}.")
+        return 2
+    if not folder.exists():
+        print(
+            f"Nothing to remove: {shown_path(folder)} is not there. The tutorial is at its default."
+        )
+        return 0
+    try:  # never a file git keeps
+        tracked = subprocess.run(
+            ["git", "ls-files", "--", str(folder)], capture_output=True, text=True, timeout=30
+        ).stdout.split()
+    except OSError:
+        tracked = []
+    if tracked:
+        print(f"Refused: git keeps {len(tracked)} file(s) in {shown_path(folder)}; remove none.")
+        return 2
+    import gc
+
+    gc.collect()  # close this process's stores in the folder (Windows cannot remove open files)
+    entries = sorted(folder.iterdir())
+    busy: list[str] = []
+
+    def in_use(func, path, exc):  # shutil.rmtree's onexc: a file another program has open
+        if isinstance(exc, PermissionError):
+            busy.append(shown_path(path))
+        elif not (busy and func is os.rmdir):  # a folder still holding a file in use: kept
+            raise exc
+
+    for e in entries:
+        n = sum(1 for _ in e.rglob("*")) + 1 if e.is_dir() else 1
+        before = len(busy)
+        if e.is_dir():
+            shutil.rmtree(e, **_onexc(in_use))
+        else:
+            try:
+                e.unlink()
+            except PermissionError:
+                busy.append(shown_path(e))
+        if len(busy) == before:
+            print(f"  removed {shown_path(e)}{'/' if e.is_dir() else ''} ({n} file(s) and folders)")
+    if busy:
+        print(
+            f"Not removed: {', '.join(busy)}, open in another program (on Windows a file in use "
+            "cannot be removed). Close that program (a database viewer, a Python session, "
+            "another concilium command) and run reset again; the rest is removed."
+        )
+        return 3
+    folder.rmdir()
+    print(
+        f"Removed {shown_path(folder)} ({len(entries)} entries): every lesson's state, the "
+        "library copy, its store, export, dbt project and warehouse. The tutorial is at its "
+        "default; git status shows nothing new."
+    )
+    return 0
+
+
+def _onexc(handler) -> dict:
+    """shutil.rmtree's error handler: ``onexc`` from Python 3.12, ``onerror`` before."""
+    if sys.version_info >= (3, 12):
+        return {"onexc": handler}
+    return {"onerror": lambda func, path, info: handler(func, path, info[1])}
+
+
 NO_PARAM_CQS = ("CQ06", "CQ10", "CQ11", "CQ13")
 
 
@@ -899,7 +1222,7 @@ def score_data(engine: Engine, answers: dict, overlays=()) -> dict:
 
 def cmd_score(args) -> int:
     engine = load(args)
-    answers = json.loads(Path(args.answers).read_text())
+    answers = json.loads(Path(args.answers).read_text(encoding="utf-8"))
     s = score_data(engine, answers, args.add or [])
     print("Matching: pairs of records that belong to the same entity")
     print(f"  pairs in the answer key:         {s['true_pairs']}")
@@ -951,6 +1274,12 @@ def parser() -> argparse.ArgumentParser:
         action="append",
         metavar="TOML",
         help="lay this file over the definition (repeatable), e.g. tutorial/data/fuzzy.toml",
+    )
+    common.add_argument(
+        "--store",
+        action="store_true",
+        help="open the store in --db as concilium model load wrote it, without loading --records "
+        "(lesson 14)",
     )
 
     p = argparse.ArgumentParser(prog="tour", description=__doc__.split("\n\n")[0])
@@ -1015,6 +1344,34 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--cq", action="append", help=f"a question to ask; default {NO_PARAM_CQS}")
     s = add("score", cmd_score, "compare the result with an answer key")
     s.add_argument("--answers", default=str(DEFAULT_ANSWERS))
+
+    def plain(name, func, help_):  # lesson 14's commands take no definition or records
+        s = sub.add_parser(name, help=help_)
+        s.set_defaults(func=func)
+        return s
+
+    s = plain("library", cmd_library, "copy the library example's files and draft model")
+    s.add_argument("folder")
+    s = plain("review", cmd_review, "a model's elements that wait for a person (records nothing)")
+    s.add_argument("model")
+    s = plain("accept", cmd_accept, "the person accepts the elements review showed")
+    s.add_argument("model")
+    s.add_argument("--person", help="who accepts: you (default: $CONCILIUM_PERSON)")
+    s.add_argument("--yes", action="store_true", help="accept without asking to confirm")
+    s = plain("sql", cmd_sql, "a read-only query on a DuckDB file, as a table")
+    s.add_argument("database")
+    s.add_argument("query")
+    s.add_argument("--attach", action="append", help="also attach this DuckDB file (read-only)")
+    s = plain("change", cmd_change, "add a new version of a record to a source file")
+    s.add_argument("file")
+    s.add_argument("record", help="the record id (the file's first column)")
+    s.add_argument("column")
+    s.add_argument("value")
+    s.add_argument("--observed-at", default="updated_at", help="the version column")
+    s = plain("drop-test", cmd_drop_test, "a hand edit: drop a test from a generated project")
+    s.add_argument("project")
+    s = plain("reset", cmd_reset, "remove everything the lessons wrote (.mdm-tutor/)")
+    s.add_argument("folder", nargs="?", default=".mdm-tutor")
     return p
 
 

@@ -1,0 +1,159 @@
+"""A store that another program holds (issue #19). DuckDB lets one program at a time open a store
+for writing, and on Windows it locks the file for every other program, with the system's own
+message in the system's language. Every command then says in plain words which file is busy and
+what to do, with exit 3 and no traceback; the Python API raises ``WriterBusy`` with that text.
+Runs on every system: a second process holds the file."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import duckdb
+import pytest
+
+from concilium import cli
+from concilium.backend import DuckDBBackend, WriterBusy, _locked_by_another_program
+
+ORGS = Path(__file__).resolve().parents[1] / "examples" / "organisations"
+HOLD = (
+    "import duckdb, sys; c = duckdb.connect(sys.argv[1]); print('ready', flush=True); "
+    "sys.stdin.read()"
+)
+
+
+@pytest.fixture
+def held(tmp_path):
+    """A store, and another process that keeps it open until the test ends."""
+    path = tmp_path / "store.duckdb"
+    duckdb.connect(str(path)).close()
+    p = subprocess.Popen(
+        [sys.executable, "-c", HOLD, str(path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert p.stdout.readline().strip() == "ready"
+        yield path
+    finally:
+        p.stdin.close()  # the holder reads to the end, then exits and closes the store
+        p.wait(timeout=30)
+
+
+def _plain(text, path):
+    assert "Traceback" not in text
+    assert str(path) in text  # which file
+    assert "is open in another program" in text
+    assert "Close the other program" in text and "read-only" in text  # what to do
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_the_api_names_the_file_and_what_to_do(held, read_only):
+    with pytest.raises(WriterBusy) as e:
+        DuckDBBackend(held, read_only=read_only)
+    _plain(str(e.value), held)
+
+
+def test_the_command_says_it_plainly(held, capsys):
+    code = cli.main(
+        ["run", str(ORGS / "entity.toml"), str(ORGS / "records.csv"), "--db", str(held)]
+    )
+    assert code == 3
+    err = capsys.readouterr().err
+    assert err.startswith("error: ")
+    _plain(err, held)
+
+
+def test_the_installed_command_prints_no_traceback(held):
+    """In its own process, as a person runs it (the exit code and stderr of the program)."""
+    r = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "concilium.cli",
+            "reload",
+            str(ORGS / "entity.toml"),
+            "--db",
+            str(held),
+        ],  # fmt: skip
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+    assert r.returncode == 3, r.stderr
+    _plain(r.stderr, held)
+
+
+def test_the_windows_message_in_any_language_is_recognised(monkeypatch, tmp_path):
+    """On Windows DuckDB passes on the system's message, which may be in Spanish or any other
+    language; the file is then tried directly, and a sharing violation means it is held."""
+    import builtins
+
+    import concilium.backend as backend
+
+    store = tmp_path / "s.duckdb"
+    store.write_bytes(b"")
+    spanish = (
+        f'IO Error: Cannot open file "{store}": El proceso no tiene acceso al archivo porque '
+        "está siendo utilizado por otro proceso."
+    )
+    english = (
+        f'IO Error: Cannot open file "{store}": The process cannot access the file because it '
+        "is being used by another process."
+    )
+    assert _locked_by_another_program(str(store), english)
+    monkeypatch.setattr(backend.os, "name", "posix")
+    assert not _locked_by_another_program(str(store), spanish)
+    real_open = builtins.open
+
+    def sharing_violation(f, *a, **k):
+        if str(f).startswith(str(store)):
+            e = PermissionError(13, "Permission denied")
+            e.winerror = 32
+            raise e
+        return real_open(f, *a, **k)
+
+    monkeypatch.setattr(backend.os, "name", "nt")
+    monkeypatch.setattr(builtins, "open", sharing_violation)
+    assert _locked_by_another_program(str(store), spanish)
+    monkeypatch.setattr(builtins, "open", real_open)
+    assert not _locked_by_another_program(str(store), "IO Error: something else")
+
+
+def test_a_free_store_opens(tmp_path):
+    db = DuckDBBackend(tmp_path / "free.duckdb")
+    db.con.close()
+
+
+@pytest.mark.parametrize("fmt", ["duckdb", "parquet"])
+def test_an_export_another_program_has_open_is_left_as_it_was(tmp_path, monkeypatch, fmt):
+    """On Windows the earlier export cannot be replaced while a program has it open; the
+    export then stops in plain words, leaves no part behind and the earlier export intact.
+    (Simulated with the error Windows gives, so that it runs on every system.)"""
+    import os
+
+    import concilium.export as export_mod
+    from concilium import Engine, EntityType
+
+    db = DuckDBBackend(tmp_path / "store.duckdb")
+    e = Engine(EntityType.from_toml(ORGS / "entity.toml"), db)
+    e.load_batch(ORGS / "records.csv")
+    out = tmp_path / ("w.duckdb" if fmt == "duckdb" else "w")
+    export_mod.export(db, out, format=fmt)
+    before = sorted(p.name for p in tmp_path.iterdir())
+
+    def in_use(*a, **k):
+        err = PermissionError(13, "The process cannot access the file")
+        err.winerror = 32
+        raise err
+
+    monkeypatch.setattr(export_mod.os, "replace", in_use)
+    monkeypatch.setattr(export_mod.os, "rename", in_use)
+    with pytest.raises(OSError, match="is open in another program") as got:
+        export_mod.export(db, out, format=fmt)
+    monkeypatch.undo()
+    assert str(out) in str(got.value) and "Close that program" in str(got.value)
+    assert sorted(p.name for p in tmp_path.iterdir()) == before  # no .part left
+    assert os.path.exists(out)
+    db.con.close()

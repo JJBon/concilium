@@ -38,7 +38,7 @@ from concilium.normalise import vocab_dir
 
 def test_the_model_file_records_each_fields_normaliser(tmp_path):
     path, digest = write_model(tmp_path)
-    meta = json.loads(path.read_text())[P.META]
+    meta = json.loads(path.read_text(encoding="utf-8"))[P.META]
     assert set(meta["normalisers"]) == {"name", "postcode", "city"}
     assert meta["normalisers"]["name"]["steps"] == ["builtin:text"]
     et = EntityType.from_dict(definition(path, digest), base_dir=tmp_path)
@@ -80,7 +80,9 @@ def test_a_changed_vocabulary_file_changes_the_identity(tmp_path):
     d = definition(path, digest)
     d["normalise"] = base["normalise"]
     EntityType.from_dict(d, base_dir=tmp_path)  # as trained: loads
-    vocab.write_text(vocab.read_text().replace('"ltd"', '"ltd", "ltd co"'))
+    vocab.write_text(
+        vocab.read_text(encoding="utf-8").replace('"ltd"', '"ltd", "ltd co"'), encoding="utf-8"
+    )
     with pytest.raises(ConfigError, match="field 'name' was normalised"):
         EntityType.from_dict(d, base_dir=tmp_path)
 
@@ -102,9 +104,9 @@ def test_a_model_that_does_not_record_its_normalisers_is_refused(tmp_path):
 
 def test_the_identity_is_part_of_the_pinned_hash(tmp_path):
     path, digest = write_model(tmp_path)
-    d = json.loads(path.read_text())
+    d = json.loads(path.read_text(encoding="utf-8"))
     d[P.META]["normalisers"]["city"]["sha256"] = "0" * 64
-    path.write_text(json.dumps(d))
+    path.write_text(json.dumps(d), encoding="utf-8")
     with pytest.raises(ConfigError, match="SHA-256"):
         EntityType.from_dict(definition(path, digest), base_dir=tmp_path)
 
@@ -360,7 +362,7 @@ def labelled_data(tmp_path, hard_negatives=0.3, seed=11, name="train.csv"):
     data = generate(150, seed=seed, hard_negatives=hard_negatives)
     path = tmp_path / name
     rows = [{**r, "true_org": data.truth[r["record_id"]]} for r in data.records]
-    with open(path, "w", newline="") as f:
+    with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)
@@ -420,7 +422,7 @@ def test_training_from_labels_records_hard_negatives_and_merges_at_099(tmp_path)
     d = training_spec(hard_negatives=True, labels="true_org")
     done = train(d, data, tmp_path / "m.json")
     assert done["hard_negatives"] is True
-    meta = json.loads((tmp_path / "m.json").read_text())[P.META]
+    meta = json.loads((tmp_path / "m.json").read_text(encoding="utf-8"))[P.META]
     assert meta["hard_negatives"] is True and meta["m_estimated_from"] == "labels"
     d["probabilistic"].update(model="m.json", model_sha256=done["sha256"])
     et = EntityType.from_dict(d, base_dir=tmp_path)
@@ -430,7 +432,7 @@ def test_training_from_labels_records_hard_negatives_and_merges_at_099(tmp_path)
     assert em["hard_negatives"] is False
 
     def name_else(path):
-        m = json.loads(path.read_text())
+        m = json.loads(path.read_text(encoding="utf-8"))
         levels = m["comparisons"][0]["comparison_levels"]
         (lv,) = [x for x in levels if x["sql_condition"] == "ELSE"]
         return lv["m_probability"]
@@ -451,7 +453,7 @@ def test_training_with_validation_records_it_inside_the_pinned_hash(tmp_path):
     assert v["merge_at"] == 0.95 and v["labels"] == "true_org"
     assert 0 < v["precision"] <= 1 and 0 < v["recall"] <= 1
     assert v["merged_pairs"] > 0 and v["true_pairs"] >= v["merged_pairs"] * v["precision"]
-    assert json.loads((tmp_path / "m.json").read_text())[P.META]["validation"] == v
+    assert json.loads((tmp_path / "m.json").read_text(encoding="utf-8"))[P.META]["validation"] == v
     assert done["sha256"] == P.sha256(tmp_path / "m.json")
     d["probabilistic"].update(model="m.json", model_sha256=done["sha256"])
     et = EntityType.from_dict(d, base_dir=tmp_path)
@@ -473,7 +475,7 @@ def test_training_with_validation_records_it_inside_the_pinned_hash(tmp_path):
 def _rows(path):
     import csv
 
-    with open(path, newline="") as f:
+    with open(path, newline="", encoding="utf-8") as f:
         return list(csv.DictReader(f))
 
 
@@ -493,7 +495,7 @@ def test_validating_on_records_mostly_from_training_is_refused(tmp_path):
     data = labelled_data(tmp_path)
     rows = _rows(data)
     mostly = tmp_path / "mostly.csv"
-    with open(mostly, "w", newline="") as f:
+    with open(mostly, "w", newline="", encoding="utf-8") as f:
         import csv
 
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
@@ -546,8 +548,10 @@ def test_splink_train_validate_on_the_command_line(tmp_path, capsys):
     ) + "]")  # fmt: skip
     lines += ["[probabilistic.training.validation]", "merge_at = 0.95"]
     toml = tmp_path / "org.toml"
-    toml.write_text("\n".join(lines) + "\n")
-    assert tomllib.loads(toml.read_text())["probabilistic"]["training"]["validation"]
+    toml.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert tomllib.loads(toml.read_text(encoding="utf-8"))["probabilistic"]["training"][
+        "validation"
+    ]
     out = tmp_path / "m.json"
     code = cli.main(
         ["splink-train", str(toml), str(data), "--out", str(out), "--validate", str(held_out)]

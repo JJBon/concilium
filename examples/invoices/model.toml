@@ -1,0 +1,209 @@
+# Draft model by `concilium model suggest` from customers.csv, invoices.csv, invoice_lines.csv, credit_notes.csv, accruals.csv and questions.md.
+# Every element has a why: the measured fact behind it (counts and shares, no values).
+# An ask is a question the evidence could not settle; metrics are drafts (draft = true),
+# since a question's meaning cannot be measured. Nothing is accepted yet: check each
+# element, edit it, and set accepted_by = "<your name>" on the ones you accept.
+# Check it with: concilium model check <this file>
+
+[model]
+name = "invoices"
+questions = "questions.md"
+
+[[sources]]
+name = "customers"
+file = "customers.csv"
+record_id = "customer_no"
+observed_at = "updated_at"
+why = "60 rows; customer_no is unique on every row; updated_at casts strictly as ISO 8601 timestamps on 100% of its values"
+
+[[sources]]
+name = "invoices"
+file = "invoices.csv"
+record_id = "invoice_no"
+observed_at = "due_on"
+why = "400 rows; invoice_no is unique on every row; due_on casts strictly as ISO 8601 dates on 100% of its values (the time of each event)"
+
+[[sources]]
+name = "invoice_lines"
+file = "invoice_lines.csv"
+record_id = "line_id"
+why = "1500 rows; line_id is unique on every row"
+
+[[sources]]
+name = "credit_notes"
+file = "credit_notes.csv"
+record_id = "credit_note_no"
+observed_at = "issued_on"
+why = "40 rows; credit_note_no is unique on every row; issued_on casts strictly as ISO 8601 dates on 100% of its values (the time of each event)"
+
+[[sources]]
+name = "accruals"
+file = "accruals.csv"
+record_id = "accrual_id"
+observed_at = "period_end"
+why = "120 rows; accrual_id is unique on every row; period_end casts strictly as ISO 8601 dates on 100% of its values (the time of each event)"
+
+[[hubs]]
+name = "customer"
+business_key = ["tax_id"]
+sources = ["customers"]
+normalise = { tax_id = "id" }
+answers = ["Q1", "Q3"]
+why = "customers.tax_id is a code, filled on 100% of 60 rows, held by one record per value; no other file shares a key with customers, but 100% of the rows of invoices.customer_tax_id, 100% of the rows of credit_notes.customer_tax_id, 100% of the rows of accruals.customer_tax_id point to it; the 105 values of invoices.customer_tax_id are 60 once separators are removed, and 60 of those are found in customers.tax_id (45 before): codes written with and without separators, so the key is compared in the identifier normal form (normalise = id: letters and digits only, upper case)"
+
+[[hubs]]
+name = "invoice"
+business_key = ["invoice"]
+sources = ["invoices"]
+key_columns = { invoices = ["invoice_no"] }
+answers = ["Q2", "Q4"]
+why = "invoices.invoice_no is unique on every row (400 of 400) and other files point to it: 63 of 63 rows of accruals.invoice_no (100%), 1500 of 1500 rows of invoice_lines.invoice_no (100%), 39 of 40 rows of credit_notes.invoice_no (98%) are found in it: the invoice they name, a hub keyed by invoices.invoice_no (named invoice in the hub); no file describes invoices apart, so it has no satellite"
+
+[[hubs]]
+name = "item"
+business_key = ["item_code"]
+sources = ["invoice_lines"]
+answers = ["Q4"]
+why = "invoice_lines.item_code is a code (150 values on 1500 rows of invoice_lines, 10.0 rows per value) found in no other file: the thing invoice_lines point to; no file describes items yet, so the hub has no satellite"
+
+[[links]]
+name = "invoice_customer"
+hubs = ["invoice", "customer"]
+kind = "transaction"
+from = { source = "invoices", columns = ["invoice_no", "customer_tax_id"] }
+payload = { invoice_no = "text", issued_on = "date", due_on = "date", total = "decimal(8,2)" }
+why = "invoices: invoice_no is unique on every row (400 of 400), with a date (issued_on, due_on), numbers (total) and columns that repeat: events that are never updated; invoice_no is the key of the hub invoice (other files point to it); customer_tax_id points to customer: 400 of 400 rows of invoices (100%) found in customers.tax_id"
+
+[[links]]
+name = "invoice_line"
+hubs = ["invoice", "item"]
+kind = "transaction"
+from = { source = "invoice_lines", columns = ["invoice_no", "item_code"] }
+payload = { line_id = "text", quantity = "integer", unit_price = "decimal(8,2)", amount = "decimal(8,2)" }
+answers = ["Q4"]
+why = "invoice_lines: line_id is unique on every row (1500 of 1500), with no date, numbers (quantity, unit_price, amount) and columns that repeat: lines of something, never updated (no date, two columns that point to things); invoice_no points to invoice: 1500 of 1500 rows of invoice_lines (100%) found in invoices.invoice_no; item_code points to item (a code that repeats)"
+
+[[links]]
+name = "credit_note"
+hubs = ["invoice", "customer"]
+kind = "transaction"
+from = { source = "credit_notes", columns = ["invoice_no", "customer_tax_id"] }
+payload = { credit_note_no = "text", issued_on = "date", amount = "decimal(8,2)" }
+why = "credit_notes: credit_note_no is unique on every row (40 of 40), with a date (issued_on), numbers (amount) and columns that repeat: events that are never updated; invoice_no points to invoice: 39 of 40 rows of credit_notes (98%) found in invoices.invoice_no; customer_tax_id points to customer: 40 of 40 rows of credit_notes (100%) found in customers.tax_id"
+ask = "credit_notes.invoice_no names rows of invoices, another transaction file, by invoice_no: the draft links them by that number alone, through the hub invoice. Matching credit_notes to invoices by amount and date as well (a link between two transactions, issue #22) is not modelled yet: is the number enough for now?"
+
+[[links]]
+name = "accrual"
+hubs = ["customer", "invoice"]
+kind = "transaction"
+from = { source = "accruals", columns = ["customer_tax_id", "invoice_no"] }
+payload = { accrual_id = "text", period_end = "date", amount = "decimal(8,2)" }
+why = "accruals: accrual_id is unique on every row (120 of 120), with a date (period_end), numbers (amount) and columns that repeat: events that are never updated; customer_tax_id points to customer: 120 of 120 rows of accruals (100%) found in customers.tax_id; invoice_no points to invoice: 63 of 63 rows of accruals (100%) found in invoices.invoice_no"
+ask = "accruals.invoice_no names rows of invoices, another transaction file, by invoice_no: the draft links them by that number alone, through the hub invoice. Matching accruals to invoices by amount and date as well (a link between two transactions, issue #22) is not modelled yet: is the number enough for now?"
+
+[[satellites]]
+name = "customer_customers"
+parent = "customer"
+source = "customers"
+attributes = { name = "text", city = "text" }
+why = "descriptive columns of customer in customers (name, city), 60 records"
+
+[[checks]]
+target = "customer_customers.name"
+datatype = "text"
+required = true
+why = "filled on 100% of 60 rows; text"
+
+[[checks]]
+target = "customer_customers.city"
+datatype = "text"
+required = true
+why = "filled on 100% of 60 rows; text"
+
+[[checks]]
+target = "invoice_customer.invoice_no"
+datatype = "text"
+required = true
+unique = true
+why = "filled on 100% of 400 rows; text; unique on every row"
+
+[[checks]]
+target = "invoice_customer.issued_on"
+datatype = "date"
+required = true
+why = "filled on 100% of 400 rows; 100% cast strictly as ISO 8601 dates (YYYY-MM-DD)"
+
+[[checks]]
+target = "invoice_customer.due_on"
+datatype = "date"
+required = true
+why = "filled on 100% of 400 rows; 100% cast strictly as ISO 8601 dates (YYYY-MM-DD)"
+
+[[checks]]
+target = "invoice_customer.total"
+datatype = "decimal(8,2)"
+required = true
+why = "filled on 100% of 400 rows; 100% cast strictly as decimal(8,2): at most 4 digits before the point and 2 after it"
+
+[[checks]]
+target = "invoice_line.line_id"
+datatype = "text"
+required = true
+unique = true
+why = "filled on 100% of 1500 rows; text; unique on every row"
+
+[[checks]]
+target = "invoice_line.quantity"
+datatype = "integer"
+required = true
+why = "filled on 100% of 1500 rows; 100% cast strictly as whole numbers"
+
+[[checks]]
+target = "invoice_line.unit_price"
+datatype = "decimal(8,2)"
+required = true
+why = "filled on 100% of 1500 rows; 100% cast strictly as decimal(8,2): at most 3 digits before the point and 2 after it"
+
+[[checks]]
+target = "invoice_line.amount"
+datatype = "decimal(8,2)"
+required = true
+why = "filled on 100% of 1500 rows; 100% cast strictly as decimal(8,2): at most 4 digits before the point and 2 after it"
+
+[[checks]]
+target = "credit_note.credit_note_no"
+datatype = "text"
+required = true
+unique = true
+why = "filled on 100% of 40 rows; text; unique on every row"
+
+[[checks]]
+target = "credit_note.issued_on"
+datatype = "date"
+required = true
+why = "filled on 100% of 40 rows; 100% cast strictly as ISO 8601 dates (YYYY-MM-DD)"
+
+[[checks]]
+target = "credit_note.amount"
+datatype = "decimal(8,2)"
+required = true
+why = "filled on 100% of 40 rows; 100% cast strictly as decimal(8,2): at most 4 digits before the point and 2 after it"
+
+[[checks]]
+target = "accrual.accrual_id"
+datatype = "text"
+required = true
+unique = true
+why = "filled on 100% of 120 rows; text; unique on every row"
+
+[[checks]]
+target = "accrual.period_end"
+datatype = "date"
+required = true
+why = "filled on 100% of 120 rows; 100% cast strictly as ISO 8601 dates (YYYY-MM-DD)"
+
+[[checks]]
+target = "accrual.amount"
+datatype = "decimal(8,2)"
+required = true
+why = "filled on 100% of 120 rows; 100% cast strictly as decimal(8,2): at most 4 digits before the point and 2 after it"

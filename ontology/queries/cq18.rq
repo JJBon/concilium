@@ -1,0 +1,11 @@
+# CQ18 Which entity (of which type) does source record R refer to through which field, and how was the reference resolved, or why not?
+# Parameters: none (bind ?record for one record)
+PREFIX mdm: <https://w3id.org/concilium/core#>
+
+SELECT ?record ?field ?type ?entity ?how WHERE {
+  ?ref a mdm:Reference ; mdm:fromRecord ?record ; mdm:referenceField ?field ;
+       mdm:referencedType ?type ; mdm:resolution ?resolution .
+  BIND (STRAFTER(STR(?resolution), "#") AS ?how)
+  OPTIONAL { ?ref mdm:refersTo ?entity }
+}
+ORDER BY ?record ?field

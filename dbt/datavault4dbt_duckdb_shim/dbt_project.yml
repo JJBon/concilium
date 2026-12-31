@@ -1,0 +1,4 @@
+name: datavault4dbt_duckdb_shim
+version: "0.0.1"
+config-version: 2
+macro-paths: ["macros"]

@@ -51,7 +51,11 @@ Given source records about the same kind of thing from several systems, the engi
    with `concilium rank-sources`, pinned by its hash); a tie is never broken silently: it stays a
    conflict for a person;
 5. builds **several views** over one lineage (for example `current` and `confirmed_only`), instead
-   of one "golden record";
+   of one "golden record"; each view has a **golden satellite** (`<type>__golden_<view>`): one
+   row per stable entity id per change, valid from and to, with each value in its declared
+   datatype (text, integer, decimal, date, timestamp, boolean) next to its text, and pointers to
+   its records and decision; `concilium export` writes them to a separate DuckDB or Parquet file
+   for a warehouse (dbt) to read;
 6. records **lineage** for every value: which source records and which rule or decision produced it;
 7. puts what no rule settles (**conflicts**, possible duplicates) in a **steward queue**,
    grouped and paged; a person's decision holds for the claims they decided on: a new or
@@ -62,7 +66,9 @@ It runs in **batch** (a whole table) and **incrementally** (one new record: only
 entity is recomputed), and both give the same result on the same data, up to the naming of
 entity ids (which depends on arrival order; see [docs/state.md](https://github.com/JJBon/concilium/blob/main/docs/state.md)); a randomised
 differential test checks it. Every public operation is one transaction, under one writer at a
-time.
+time. Several entity types share one store (each its own tables, ids, queue and definition), and
+a field may **refer to another type**, by record id, business key or entity id: the reference is
+resolved to the stable entity id and follows merges and splits (`<type>__references`).
 
 The vocabulary for all of this is a small OWL/RDFS ontology in [`ontology/`](https://github.com/JJBon/concilium/tree/main/ontology/), reusing
 W3C PROV-O for lineage, with SHACL shapes that check every export. Lineage can be exported as RDF.
@@ -93,6 +99,88 @@ W3C PROV-O for lineage, with SHACL shapes that check every export. Lineage can b
   configuration: entity definitions and SKOS vocabularies. The examples here use small generated
   "organisation" and "product" records.
 
+## Architecture
+
+Concilium has two halves that share one ontology. **Modelling** turns raw files into a checked
+Data Vault model and a generated dbt project. The **MDM engine** reconciles the records into
+entities with stable ids, golden values, lineage and a queue for people. Every definition is
+code (TOML in git), and every definition and generated artefact is checked as an RDF graph
+against SHACL shapes. Rows are checked by dbt's contracts and tests, never by SHACL. The full
+picture, with every interaction, is in [docs/architecture.md](docs/architecture.md).
+
+```mermaid
+flowchart LR
+    classDef planned stroke-dasharray: 5 5,color:#777
+    classDef person fill:#fff4d6,stroke:#b38600
+    classDef gate fill:#e8f1ff,stroke:#2f6fd6
+
+    files["Source files<br/>and streams"]
+
+    subgraph ONT["Ontology: RDF vocabularies + SHACL shapes"]
+        core["lineage<br/>core.ttl, PROV-O"]
+        mdl["Data Vault model<br/>model.ttl"]
+        dbtv["dbt project<br/>dbt.ttl"]
+    end
+
+    subgraph MOD["Modelling"]
+        sugg["profile + suggest"] --> model["model.toml"]
+        model --> mcheck{"model check"}:::gate
+    end
+
+    subgraph MDM["MDM engine"]
+        eng["match, cluster,<br/>survivorship, views"] --> queue["steward queue"]
+        eng --> lin["lineage"]
+        eng --> exp["export"]
+    end
+
+    subgraph DBT["Generated dbt project"]
+        stg["staging"] --> rv["raw vault<br/>datavault4dbt"] --> bv["business vault"]
+        rv --> rec["reconciled<br/>stable entity ids"]
+        rv --> sem["semantic layer<br/>MetricFlow"]:::planned
+    end
+
+    person(["Person"]):::person
+    agent(["Agent, MCP"])
+
+    files --> sugg
+    files --> eng
+    person -- accepts --> model
+    model -- generate --> stg
+    model -- "entity types" --> eng
+    exp --> rec
+    DBT -- manifest --> dcheck{"model check --dbt"}:::gate
+    model --> dcheck
+    mdl -.-> mcheck
+    dbtv -.-> dcheck
+    core -.-> lin
+    agent -- "read, propose" --> queue
+    person -- decides --> queue
+```
+
+```mermaid
+flowchart LR
+    classDef planned stroke-dasharray: 5 5,color:#777
+    classDef gate fill:#e8f1ff,stroke:#2f6fd6
+    classDef person fill:#fff4d6,stroke:#b38600
+
+    A["profile"] --> B["model suggest"] --> C{"model check<br/>SHACL"}:::gate
+    C --> D(["person accepts"]):::person --> E["model generate"]
+    D --> F["model load<br/>reconcile"] --> G(["person decides<br/>open items"]):::person --> H["export"]
+    E --> I["dbt build"]
+    H --> I
+    I --> J{"model check --dbt<br/>SHACL"}:::gate --> K["metrics<br/>phase 4"]:::planned
+```
+
+| Component | Role | Code |
+|---|---|---|
+| Ontology and RDF | vocabularies for lineage, the model and the dbt project; definitions and metadata become RDF graphs | `ontology/`, `rdf.py`, `model.py`, `dbt_check.py` |
+| Schema validation | SHACL shapes over those graphs; SPARQL competency questions; dbt contracts and tests on the data | `ontology/*-shapes.ttl`, `ontology/queries/` |
+| Modelling | profile, suggest, check, generate, check the project | `crossprofile.py`, `model_suggest.py`, `model_dbt.py` |
+| MDM engine | matching, stable ids, survivorship, golden views, lineage, steward queue | `engine.py`, `cluster.py`, `sql.py`, `backend.py`, `steward.py` |
+| Data Vault | raw vault and business vault, by datavault4dbt on DuckDB through a shipped shim | generated project, `dbt/datavault4dbt_duckdb_shim` |
+| Semantic layer | semantic views and time spine now; MetricFlow metrics in phase 4 (#6) | `models/semantic` |
+| Interfaces | CLI, Python API, MCP server (agents propose, people decide) | `cli.py`, `mcp_server.py` |
+
 ## Quick start
 
 From PyPI (Python 3.11 or later):
@@ -101,7 +189,14 @@ From PyPI (Python 3.11 or later):
 pip install concilium              # the engine and the concilium command
 pip install 'concilium[mcp]'       # optional: the MCP server for agents (concilium mcp)
 pip install 'concilium[splink]'    # optional: the Splink adapter (the probabilistic tier)
+pip install 'concilium[dbt]'       # optional: dbt, dbt-duckdb, MetricFlow (concilium model generate)
 ```
+
+Concilium is for Linux, macOS and Windows (a CI job runs the whole suite on Windows). In PowerShell
+or cmd, drop the single quotes (`pip install concilium[dbt]`). The dbt extra
+downloads one wheel from dbt's GitHub releases while it installs (`dbt-core-experimental-parser`);
+where github.com cannot be reached, see "Installing the dbt extra" in
+[docs/modelling.md](https://github.com/JJBon/concilium/blob/main/docs/modelling.md).
 
 ```python
 from concilium import Engine, EntityType, Model, Person
@@ -170,8 +265,8 @@ engine.to_rdf().serialize("lineage.ttl")  # PROV-O lineage, valid against the SH
 ```
 
 The command line: `concilium run entity.toml records.csv --db state.duckdb --queue` loads a
-file in batch and prints the queue; `concilium profile FILE`, `concilium ingest`,
-`concilium decide` and `concilium mcp` are described below and in
+file in batch and prints the queue; `concilium profile FILE`, `concilium model`,
+`concilium ingest`, `concilium decide` and `concilium mcp` are described below and in
 [docs/](https://github.com/JJBon/concilium/tree/main/docs).
 
 The tutorial, the example data and the benchmark are in the repository, not in the package:
@@ -205,6 +300,36 @@ use it to write a definition with a person. `concilium ingest --jsonl -` adds JS
 stream in micro-batches, one transaction each; the engine connects to no broker, so pipe a
 consumer into it. See [docs/ingest.md](https://github.com/JJBon/concilium/blob/main/docs/ingest.md).
 
+## Several files: a Data Vault model
+
+`concilium model suggest members.csv events.csv loans.csv --questions questions.md` profiles the
+files together (shapes and datatypes, unique row ids and versions, which values of one file are
+found in another, in the engine's normal form) and drafts a `model.toml`: hubs and their business
+keys, transaction links for files of events, satellites, a point-in-time table, data checks, and
+draft metrics for the questions that ask for a count, sum or average. Every element has a `why`
+from the measured evidence; weak evidence becomes an `ask` for the person instead of a choice.
+`concilium model check model.toml` maps the model onto RDF (the `mdl:` vocabulary) and checks it
+with SHACL shapes (every hub has a key, every link joins hubs that exist, every metric measures a
+declared column and answers a question, every element has evidence), then the columns it names
+against the source files' headers, in plain words. The person
+accepts each element; the `mdm-model` skill goes through them one at a time. The worked example
+is a made-up library in `examples/library/`. `concilium model load model.toml --db store.duckdb`
+then loads every file into one store, an entity type per hub and link, with definitions derived
+from the model (`concilium model entities` writes them). See
+[docs/modelling.md](https://github.com/JJBon/concilium/blob/main/docs/modelling.md).
+
+`concilium model generate model.toml --out dbt` (with `pip install 'concilium[dbt]'`) writes a
+dbt project of the accepted elements only: staging with missing keys and references resolved
+first, then hubs, links, satellites and the point-in-time table with datavault4dbt 2.4.0 and a
+small DuckDB shim shipped with Concilium, contracts typed by the same strict cast rule as the
+engine, data tests that report counts, `meta.concilium` on every node, and, with an export, each
+link row's stable entity ids. It refuses while an element is an `ask` or a `draft`.
+`concilium model check model.toml --dbt dbt` reads dbt's manifest as RDF and checks it with SHACL
+against the model, so a hand edit that drops a test or a column is refused by name. The semantic
+layer (MetricFlow metrics from the model's) is designed in
+[docs/design/modelling.md](https://github.com/JJBon/concilium/blob/main/docs/design/modelling.md)
+and not built yet.
+
 ## What the numbers mean
 
 - **Generated benchmark** (`bench/run.py`): data from this repository's own generator; the
@@ -225,14 +350,23 @@ An alpha: these are known, and tracked for the next releases.
   incremental batches of 100 about 3 to 4 ms per record. The queue and explain calls read the
   open candidates, conflicts and decisions into Python on each call. Millions of records, or a
   busy live stream, are not tested.
-- **Records are immutable.** A source that updates a record in place is taken with a full
-  `load_batch` (decisions are kept, and reopened where a value they decided on changed); there is
-  no upsert or delete path yet.
+- **Records are immutable by default.** A source that updates a record in place is taken with a
+  full `load_batch` (decisions are kept, and reopened where a value they decided on changed), or,
+  with `[intake] versions = true`, as a new version of the record with a later `observed_at`
+  (every version is kept in `<type>__record_versions`; the latest is the record). Versions do not
+  work with a probabilistic matcher yet, and there is no delete path.
+- **The golden satellites keep transaction time**: a row is valid from the operation that made
+  it, not from the sources' `observed_at`; batch and incremental runs agree on the current rows,
+  not on their history.
 - **`Engine.resolve` (the Python API) accepts any text with the normal form of a claimed value**,
   and the view then shows that text. The CLI and the MCP server offer only the claimed values.
 - **Intake is lenient in the Python API.** `Engine.add_records` ignores fields the definition does
-  not read (so a misspelt column name is not reported; `concilium ingest` names them), and a
-  timestamp that does not parse becomes empty, so that record never wins `most_recent`.
+  not read (so a misspelt column name is not reported; `concilium ingest` names them). A
+  timestamp that does not parse is still kept empty, so that record never wins `most_recent`, but
+  it is no longer silent: it is counted (`stats()["unparsed_observed_at"]`), listed by record id
+  (`Engine.intake_issues()`) and warned about (`IntakeWarning`), never with its text. A value
+  that does not cast to its attribute's declared datatype keeps its text and is counted per
+  attribute in the same way (`Engine.cast_failures()`).
 - **Model, ranking and term-frequency files are read twice**, once to check their SHA-256 and once
   to parse them.
 - **The person guard is a convention, not a security boundary**: a process that can write the
@@ -240,13 +374,16 @@ An alpha: these are known, and tracked for the next releases.
 
 ## Learn MDM with an agent
 
-New to master data management? [`tutorial/`](https://github.com/JJBon/concilium/tree/main/tutorial/) is a 13-lesson course on a small,
+New to master data management? [`tutorial/`](https://github.com/JJBon/concilium/tree/main/tutorial/) is a 14-lesson course on a small,
 made-up story dataset (40 records about the businesses of a fictional town, from three sources,
 with an answer key). Open [Claude Code](https://claude.com/claude-code) in this repository and
 say **"teach me MDM"**: the `mdm-tutor` skill teaches one step at a time, you run each command
 yourself, and it asks a question after each idea. Other skills in [`.claude/skills/`](https://github.com/JJBon/concilium/tree/main/.claude/skills/)
 explore your own (synthetic) data, walk the steward queue with you (the agent suggests, you
-decide), and change a rule and measure it. Without Claude, read
+decide), and change a rule and measure it. The last lesson goes from a model of three made-up
+library files to a data vault: you accept the model, Concilium generates the dbt project, dbt
+seeds the sample data and builds it, and one command resets the tutorial to its default.
+Without Claude, read
 [`tutorial/README.md`](https://github.com/JJBon/concilium/blob/main/tutorial/README.md) and follow the lessons in order.
 
 ## A library, not a service

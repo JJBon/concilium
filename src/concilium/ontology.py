@@ -8,6 +8,7 @@ from pathlib import Path
 from rdflib import Graph, Namespace
 
 MDM = Namespace("https://w3id.org/concilium/core#")
+MDL = Namespace("https://w3id.org/concilium/model#")
 PROV = Namespace("http://www.w3.org/ns/prov#")
 
 
@@ -34,9 +35,20 @@ def shapes_graph() -> Graph:
     return _copy(_parse("shapes.ttl"))
 
 
+def model_vocabulary_graph() -> Graph:
+    """The model module (``mdl:``, model.ttl): hubs, links, satellites, metrics (a copy)."""
+    return _copy(_parse("model.ttl"))
+
+
+def model_shapes_graph() -> Graph:
+    """The SHACL shapes for a model's RDF form (model-shapes.ttl; a copy)."""
+    return _copy(_parse("model-shapes.ttl"))
+
+
 def query_text(cq_id: str) -> str:
-    """The SPARQL text of a competency question, for example ``query_text("CQ06")``."""
-    return (ontology_dir() / "queries" / f"{cq_id.lower()}.rq").read_text()
+    """The SPARQL text of a competency question, for example ``query_text("CQ06")`` or
+    ``query_text("MQ01")``."""
+    return (ontology_dir() / "queries" / f"{cq_id.lower()}.rq").read_text(encoding="utf-8")
 
 
 def validate(data: Graph) -> tuple[bool, str]:

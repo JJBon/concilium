@@ -16,6 +16,7 @@ pytest.importorskip("mcp", reason="needs concilium[mcp]")
 
 import anyio  # noqa: E402
 import mcp.types as types  # noqa: E402
+from conftest import symlink  # noqa: E402
 from mcp import Client  # noqa: E402
 
 from concilium.mcp_server import Settings, build_server  # noqa: E402
@@ -27,7 +28,8 @@ DATA = ROOT / "tutorial" / "data"
 MODES = ["auto", "legacy"]
 WRITE_TOOLS = {"load", "add_records", "propose", "resolve", "revise"}
 READ_TOOLS = {"stats", "queue", "explain_item", "entity", "why_value", "decisions"}
-FILE_TOOLS = {"profile"}  # reads a file an agent names: like load, not with --read-only
+# read files an agent names: like load, not with --read-only
+FILE_TOOLS = {"profile", "model_suggest"}
 
 
 class Person:
@@ -130,6 +132,12 @@ def test_the_tools_and_their_arguments(tmp_path):
     assert set(tools["revise"].input_schema["properties"]) == {"decision_id"}
     assert set(tools["profile"].input_schema["properties"]) == {"path", "sample", "examples"}
     assert tools["profile"].annotations.read_only_hint is True
+    assert set(tools["model_suggest"].input_schema["properties"]) == {
+        "paths",
+        "questions",
+        "sample",
+    }
+    assert tools["model_suggest"].annotations.read_only_hint is True
     assert tools["queue"].annotations.read_only_hint is True
 
 
@@ -271,7 +279,8 @@ def test_without_elicitation_resolve_refuses_and_gives_the_cli_command(tmp_path,
     msg = text(out)
     assert "does not support MCP elicitation" in msg and "Nothing was recorded" in msg
     db = settings(tmp_path).db
-    assert f"concilium decide {tmp_path}/data/entity.toml --db {db} --item {item['item_id']}" in msg
+    toml = (tmp_path / "data" / "entity.toml").as_posix()
+    assert f"concilium decide {toml} --db {Path(db).as_posix()} --item {item['item_id']}" in msg
     assert "--choice <choice> --person 'Sam Steward'" in msg
     assert engine(server).decisions() == []
 
@@ -394,7 +403,8 @@ def test_strict_resolve_records_nothing_even_with_elicitation(tmp_path, mode, ki
     assert out["question"] == q.text and out["options"] == list(q.options)
     db = settings(tmp_path).db
     assert out["command"] == (
-        f"concilium decide {tmp_path}/data/entity.toml --db {db} --item {item['item_id']} "
+        f"concilium decide {(tmp_path / 'data' / 'entity.toml').as_posix()} --db "
+        f"{Path(db).as_posix()} --item {item['item_id']} "
         "--choice <choice> --person 'Sam Steward'"
     )
     assert stats["strict"] is True
@@ -509,7 +519,7 @@ def test_the_sdk_contracts_the_server_relies_on(tmp_path):
     from concilium import mcp_server as ms
 
     # no private SDK attribute anywhere in the server
-    source = Path(ms.__file__).read_text()
+    source = Path(ms.__file__).read_text(encoding="utf-8")
     assert "_tool_manager" not in source and "_lowlevel_server" not in source
     # 1. public: MCPServer.list_tools() gives each tool's input schema
     assert inspect.iscoroutinefunction(MCPServer.list_tools)
@@ -612,7 +622,8 @@ def test_load_reads_only_files_in_the_allowed_directories(tmp_path, path, messag
     outside = tmp_path / "outside"
     outside.mkdir()
     shutil.copy(DATA / "records.csv", outside / "records.csv")
-    os.symlink(outside / "records.csv", tmp_path / "data" / "link.csv")
+    if "link" in path:  # the one case that needs a symbolic link
+        symlink(outside / "records.csv", tmp_path / "data" / "link.csv")
     server = build_server(s)
 
     async def steps(c):
@@ -638,7 +649,8 @@ def test_profile_reads_only_files_in_the_allowed_directories(tmp_path, path, mes
     outside = tmp_path / "outside"
     outside.mkdir()
     shutil.copy(DATA / "records.csv", outside / "records.csv")
-    os.symlink(outside / "records.csv", tmp_path / "data" / "link.csv")
+    if "link" in path:  # the one case that needs a symbolic link
+        symlink(outside / "records.csv", tmp_path / "data" / "link.csv")
     server = build_server(s)
 
     async def steps(c):
@@ -930,3 +942,88 @@ def test_load_and_profile_refuse_a_file_with_too_many_rows(tmp_path):
     for out in call(server, steps):
         assert out.is_error and "has 101 rows, more than the 100" in text(out)
     assert engine(server).stats()["records"] == 0
+
+
+# ------------------------------------------------------------------------ model_suggest
+
+LIBRARY = ROOT / "examples" / "library"
+
+
+def _library(tmp_path):
+    lib = tmp_path / "data" / "library"
+    lib.mkdir(parents=True, exist_ok=True)
+    for name in ("members.csv", "events.csv", "loans.csv", "questions.md"):
+        shutil.copy(LIBRARY / name, lib / name)
+    return lib
+
+
+def test_model_suggest_drafts_a_model_and_writes_nothing(tmp_path):
+    s = settings(tmp_path)
+    lib = _library(tmp_path)
+    before = sorted(p.name for p in lib.iterdir())
+    server = build_server(s)
+    paths = [f"data/library/{n}" for n in ("members.csv", "events.csv", "loans.csv")]
+
+    async def steps(c):
+        return data(
+            await c.call_tool(
+                "model_suggest", {"paths": paths, "questions": "data/library/questions.md"}
+            )
+        )
+
+    out = call(server, steps)
+    assert out["written"] is False
+    assert out["toml"] == (LIBRARY / "model.toml").read_text(encoding="utf-8").replace(
+        'file = "', 'file = "data/library/'
+    ).replace('questions = "', 'questions = "data/library/')
+    assert "hub member: key email" in out["summary"]
+    assert [a["element"] for a in out["asks"]] == ["link loan"]
+    assert "rosa.lind" not in json.dumps(out)
+    assert sorted(p.name for p in lib.iterdir()) == before
+
+
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        ({"paths": ["data/library/members.csv", "{outside}/x.csv"]}, "not in a directory"),
+        ({"paths": ["data/library/members.csv"], "questions": "data/entity.toml"}, "only .md"),
+        ({"paths": ["data/library/members.csv"] * 2}, "named twice"),
+        # review 3, m6: the same file by two spellings
+        ({"paths": ["data/library/members.csv", "data/./library/members.csv"]}, "named twice"),
+        # review 3, m7: the size is checked on the file as read
+        ({"paths": ["data/library/members.csv"], "questions": "data/library/big.md"}, "64 kB"),
+        ({"paths": ["data/library/members.csv"], "person": "Mallory"}, "Refused"),
+    ],
+)
+def test_model_suggest_reads_only_allowed_files(tmp_path, args, message):
+    s = settings(tmp_path)
+    _library(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    shutil.copy(LIBRARY / "members.csv", outside / "x.csv")
+    (tmp_path / "data" / "library" / "big.md").write_text(
+        "Q1: x\n" + "y" * 70_000, encoding="utf-8"
+    )
+    args = {
+        k: ([p.format(outside=outside) for p in v] if isinstance(v, list) else v)
+        for k, v in args.items()
+    }
+    server = build_server(s)
+
+    async def steps(c):
+        return await c.call_tool("model_suggest", args)
+
+    out = call(server, steps)
+    assert out.is_error and message in text(out)
+
+
+def test_model_suggest_is_off_without_allowed_directories(tmp_path):
+    s = settings(tmp_path, allow_dirs=())
+    _library(tmp_path)
+    server = build_server(s)
+
+    async def steps(c):
+        return await c.call_tool("model_suggest", {"paths": ["data/library/members.csv"]})
+
+    out = call(server, steps)
+    assert out.is_error and "reads no file an agent names" in text(out)

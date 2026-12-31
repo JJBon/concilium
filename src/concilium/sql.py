@@ -7,6 +7,8 @@ hands these to a backend. Identifiers come from a validated EntityType; values a
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from .backend import quote_ident as qi
 from .backend import quote_literal as q
 from .config import (
@@ -14,6 +16,8 @@ from .config import (
     CANNOT_LINK,
     CORRECTION,
     CORRECTS,
+    GOLDEN_COLUMNS,
+    GOLDEN_SUFFIXES,
     KEY_GUARD,
     KEYLESS_BRIDGE,
     LOOKALIKE,
@@ -21,7 +25,13 @@ from .config import (
     EntityType,
     MatchRule,
     View,
+    datatype_kind,
 )
+
+# the one strict cast (concilium.datatypes), under the engine's names for it
+from .datatypes import instant_sql as instant
+from .datatypes import sql_type
+from .datatypes import strict_sql as typed
 
 # The built-in text normal form keeps the letters, marks and digits of every script (Unicode
 # classes, as DuckDB's regular expressions read them): "Ωμέγα" stays "ωμέγα", and "Bäcker" and
@@ -36,6 +46,63 @@ def text_normal_form(expr: str) -> str:
     return (
         f"REGEXP_REPLACE(LOWER(NFC_NORMALIZE(CAST({expr} AS VARCHAR))), '[^{WORD_CHARS}]+', ' ', "
         "'g')"
+    )
+
+
+@lru_cache(maxsize=1)
+def _ident_table() -> tuple[tuple[str, str], ...]:
+    """Every character outside ASCII whose identifier normal form is not empty (about 1,900),
+    from the Python normaliser itself, grouped by what it becomes: ("A", "ÀÁÂ..."), ("SS",
+    "ß..."), about 220 groups."""
+    from .normalise import ident
+
+    groups: dict[str, list[str]] = {}
+    for c in range(0x80, 0x110000):
+        if 0xD800 <= c <= 0xDFFF:
+            continue
+        v = ident(chr(c))
+        if v:
+            groups.setdefault(v, []).append(chr(c))
+    return tuple((v, "".join(cs)) for v, cs in sorted(groups.items()))
+
+
+# text that is all ASCII (where the identifier normal form is a plain regular expression)
+ASCII_RE = "[\\x00-\\x7F]*"
+
+
+def ident_ascii_sql(expr: str) -> str:
+    """The identifier normal form of ASCII text (``ident_sql`` without its other-text part,
+    which costs some 60 ms to plan in each query that holds it): for text known to be ASCII."""
+    return f"NULLIF(regexp_replace(upper(CAST({expr} AS VARCHAR)), '[^0-9A-Z]', '', 'g'), '')"
+
+
+def ident_sql(expr: str) -> str:
+    """The identifier normal form (normaliser step ``id``: letters and digits only, upper
+    case, accents folded, compatibility forms such as fullwidth or circled digits to their
+    plain letter or digit) in SQL, empty as NULL. ASCII text takes a plain regular expression;
+    other text is put in NFC and mapped character by character through the Python normaliser's
+    own table (``_ident_table``: one ``regexp_replace`` per text the characters become), so the
+    two agree (tests/fixtures/ident-cases.csv). It uses no lambda, MAP or long ``translate``:
+    their syntax, results or speed differ between DuckDB versions (1.1 to 2.0). They differ only
+    where NFKC composes a compatibility character with a combining mark that follows it, which
+    no identifier written by a system holds."""
+    x = f"CAST({expr} AS VARCHAR)"
+    ascii_ = f"regexp_replace(upper({x}), '[^0-9A-Z]', '', 'g')"
+    groups = _ident_table()
+    nfc = f"nfc_normalize({x})"
+    mapped = nfc
+    for v, chars in groups:
+        mapped = f"regexp_replace({mapped}, {q('[' + chars + ']')}, {q(v)}, 'g')"
+    # text with none of those characters skips the replacements; then only ASCII letters and
+    # digits stay
+    every = q("[" + "".join(chars for _, chars in groups) + "]")
+    rest = (
+        f"upper(regexp_replace(CASE WHEN regexp_matches({nfc}, {every}) THEN {mapped} ELSE "
+        f"{nfc} END, '[^0-9A-Za-z]', '', 'g'))"
+    )
+    return (
+        f"NULLIF(CASE WHEN {x} IS NULL THEN NULL WHEN regexp_full_match({x}, {q(ASCII_RE)}) "
+        f"THEN {ascii_} ELSE {rest} END, '')"
     )
 
 
@@ -61,8 +128,9 @@ def _clean(col: str) -> str:
 clean = _clean
 
 
-def staged_raw(et: EntityType, relation: str) -> str:
-    """Source rows in the engine's record layout, before normal forms are added."""
+def staged_raw(et: EntityType, relation: str, extra: tuple[str, ...] = ()) -> str:
+    """Source rows in the engine's record layout, before normal forms are added (and the
+    ``extra`` columns of the relation, as they are)."""
     src = "s"
     key_parts = [_clean(f"{src}.{qi(k)}") for k in et.key_fields]
     all_present = " AND ".join(f"{p} IS NOT NULL" for p in key_parts)
@@ -76,13 +144,29 @@ def staged_raw(et: EntityType, relation: str) -> str:
     cols = [
         f"{_clean(src + '.' + qi(et.record_id))} AS record_id",
         f"{_clean(src + '.' + qi(et.source))} AS source",
-        f"TRY_CAST({_clean(src + '.' + qi(et.observed_at))} AS TIMESTAMP) AS observed_at",
+        f"{instant(_clean(src + '.' + qi(et.observed_at)))} AS observed_at",
         f"{confirmed} AS confirmed",
         f"{corrects} AS corrects",
         f"CASE WHEN {all_present} THEN {key_raw} END AS key_raw",
     ]
     cols += [f"{_clean(src + '.' + qi(c))} AS {qi(c)}" for c in et.compared_fields()]
+    cols += [f"{src}.{qi(c)}" for c in extra]
     return f"SELECT {', '.join(cols)} FROM {relation} AS {src}"
+
+
+UNPARSED_TIME = "does not parse as a timestamp"
+
+
+def unparsed_times(et: EntityType, relation: str, now) -> str:
+    """The source rows whose observed_at is given but does not parse as a timestamp (staging
+    keeps it empty): their record ids, for ``<type>__intake_issues``."""
+    t = _clean(f"s.{qi(et.observed_at)}")
+    stamp = f"CAST({q(now.isoformat(sep=' '))} AS TIMESTAMP)"
+    return (
+        f"SELECT {_clean('s.' + qi(et.record_id))} AS record_id, {q(et.observed_at)} AS field, "
+        f"{q(UNPARSED_TIME)} AS issue, {stamp} AS first_seen FROM {relation} s WHERE {t} IS NOT "
+        f"NULL AND {instant(t)} IS NULL"
+    )
 
 
 def staged_records(et: EntityType, raw: str, norm_map: str, keys: dict[str, str]) -> str:
@@ -145,7 +229,10 @@ def _cmp(alias: str, field: str, rule: MatchRule, et: EntityType) -> str:
 # A block is the set of records with equal, non-null values on the columns a rule (or one of
 # the model's blocking rules) compares; a rule compares only pairs inside a block, so a block of
 # n records costs n(n-1)/2 comparisons. A block bigger than ``max_block_size`` is recorded in
-# <entity>__oversized_blocks and no rule compares pairs inside it (other rules still can).
+# <entity>__oversized_blocks and no rule compares pairs inside it (other rules still can),
+# except a rule on the business key alone (``key_rule``): an exact key match is never dropped
+# for block size, so it links each record of the block to the block's first record (n - 1
+# pairs, the same entity).
 # Records are never removed, so a block that was too big stays too big: batch and incremental
 # runs skip the same blocks.
 
@@ -186,14 +273,23 @@ def oversized_blocks(et: EntityType, records: str, new: str, known: str, now: st
     """Blocks of the records in ``new`` that, counted over all ``records``, have more than
     ``max_block_size`` records and are not in ``known`` yet."""
     parts = []
+    by_name = {r.name: r for r in et.match_rules}
     for bid, (cols, rules) in blocks(et).items():
         blk = _block("x", cols)
-        parts.append(
-            f"SELECT {q(bid)} AS block_id, blk AS block, COUNT(*) AS size, "
-            f"{q(', '.join(rules))} AS rules, {now} AS first_seen FROM (SELECT {blk} AS blk "
-            f"FROM {records} x) b WHERE blk IS NOT NULL AND blk IN (SELECT {_block('n', cols)} "
-            f"FROM {new} n) AND blk NOT IN (SELECT block FROM {known} WHERE block_id = "
-            f"{q(bid)}) GROUP BY blk HAVING COUNT(*) > {int(et.max_block_size)}"
+        # a key rule still links the block's records, each to its first: said so by its name
+        named = [
+            f"{n} (on the key: each record linked to the block's first)"
+            if n in by_name and key_rule(by_name[n], et)
+            else n
+            for n in rules
+        ]
+        parts.append(  # distinct records: the versions of one record count once
+            f"SELECT {q(bid)} AS block_id, blk AS block, COUNT(DISTINCT record_id) AS size, "
+            f"{q(', '.join(named))} AS rules, {now} AS first_seen FROM (SELECT x.record_id, "
+            f"{blk} AS blk FROM {records} x) b WHERE blk IS NOT NULL AND blk IN (SELECT "
+            f"{_block('n', cols)} FROM {new} n) AND blk NOT IN (SELECT block FROM {known} WHERE "
+            f"block_id = {q(bid)}) GROUP BY blk HAVING COUNT(DISTINCT record_id) > "
+            f"{int(et.max_block_size)}"
         )
     if not parts:
         v = "CAST(NULL AS VARCHAR)"
@@ -204,11 +300,41 @@ def oversized_blocks(et: EntityType, records: str, new: str, known: str, now: st
     return " UNION ALL ".join(parts)
 
 
+def in_blocks(et: EntityType, records: str, oversized: str) -> str:
+    """The records whose values put them in one of the blocks listed in ``oversized``."""
+    parts = [
+        f"SELECT x.record_id FROM {records} x WHERE {_block('x', cols)} IN (SELECT block FROM "
+        f"{oversized} WHERE block_id = {q(bid)})"
+        for bid, (cols, _) in blocks(et).items()
+    ]
+    return " UNION ".join(parts) or "SELECT CAST(NULL AS VARCHAR) AS record_id WHERE FALSE"
+
+
+def key_rule(rule: MatchRule, et: EntityType) -> bool:
+    """A rule on the business key alone (no rule for a missing key, no guard): an exact key
+    match it makes is never dropped for block size; in an oversized block it links each record
+    to one record of the block (``match_pairs``)."""
+    return (
+        rule in et.match_rules
+        and not rule.when_key_missing
+        and set(rule.fields) == set(et.key_fields)
+        and not (et.key_guard and rule.name in et.key_guard.rules)
+        and not (et.lookalike_guard and rule.name in et.lookalike_guard.rules)
+    )
+
+
 def _rule_join(
-    rule: MatchRule, et: EntityType, a: str = "a", b: str = "b", *, guard: bool = True
+    rule: MatchRule,
+    et: EntityType,
+    a: str = "a",
+    b: str = "b",
+    *,
+    guard: bool = True,
+    capped: bool = True,
 ) -> str:
     conds = [f"{_cmp(a, f, rule, et)} = {_cmp(b, f, rule, et)}" for f in rule.fields]
-    conds.append(not_oversized(et, tuple(_col(f, rule, et) for f in rule.fields), a))
+    if capped:
+        conds.append(not_oversized(et, tuple(_col(f, rule, et) for f in rule.fields), a))
     if rule.when_key_missing:
         conds.append(f"({a}.key_raw IS NULL OR {b}.key_raw IS NULL)")
     if guard and et.key_guard and rule.name in et.key_guard.rules:
@@ -490,6 +616,19 @@ def match_pairs(
             "CAST(NULL AS DOUBLE) AS merge_at "
             f"FROM {scope} a JOIN {scope} b ON a.record_id < b.record_id AND {join}"
         )
+        if key_rule(r, et):  # an oversized block of one key: each record to its first one
+            cols = tuple(_col(f, r, et) for f in r.fields)
+            blk = _block("x", cols)
+            held = f" AND NOT {_held_correction('m', 'x', ambiguous)}" if ambiguous else ""
+            parts.append(
+                f"SELECT m.record_id AS a, x.record_id AS b, {q(r.name)} AS rule, {i} AS prio, "
+                "CAST(NULL AS DOUBLE) AS probability, CAST(NULL AS VARCHAR) AS model_sha256, "
+                "CAST(NULL AS DOUBLE) AS merge_at FROM (SELECT blk, MIN(record_id) AS record_id "
+                f"FROM (SELECT x.record_id, {blk} AS blk FROM {scope} x WHERE NOT "
+                f"{not_oversized(et, cols, 'x')}) GROUP BY blk) f JOIN {scope} m ON "
+                f"m.record_id = f.record_id JOIN {scope} x ON {blk} = f.blk AND x.record_id > "
+                f"f.record_id{held}"
+            )
     pr = et.probabilistic
     if pr:  # after every deterministic rule: a rule that already merges keeps the pair
         guard = ""
@@ -573,7 +712,8 @@ def touching_records(et: EntityType, new: str, records: str) -> str:
     for r in et.match_rules + et.candidate_rules:
         # ignore when_key_missing: a superset is safe
         loose = MatchRule(r.name, r.kind, r.fields, False, r.normalise)
-        join = _rule_join(loose, et, guard=False)
+        # a key rule links in an oversized block too: its records are touched
+        join = _rule_join(loose, et, guard=False, capped=not key_rule(r, et))
         parts.append(f"SELECT b.record_id FROM {new} a JOIN {records} b ON {join}")
     if et.probabilistic:  # the matcher's pairs with a new record (given before this runs)
         ev, n = et.table("evidence"), f"(SELECT record_id FROM {new})"
@@ -968,11 +1108,126 @@ def view_values(et: EntityType, surv: str, grp: str, applied: str, previous: str
     )
     return (
         "SELECT n.view, n.entity_id, n.attribute, n.value, n.rule, n.decision_id, n.status, "
-        f"n.conflict_id, COALESCE(p.changed_at, {now}) AS changed_at, n.nvalue FROM ({new}) n "
+        f"n.conflict_id, COALESCE(p.changed_at, {now}) AS changed_at, n.nvalue, "
+        f"{', '.join(typed_columns(et, 'n.value', 'n.attribute'))} FROM ({new}) n "
         f"LEFT JOIN {previous} p ON p.view = n.view AND p.entity_id = n.entity_id "
         "AND p.attribute = n.attribute AND p.status = n.status "
         "AND COALESCE(p.value, '') = COALESCE(n.value, '')"
     )
+
+
+# ------------------------------------------------------------------ references
+#
+# A reference field names a thing of another entity type (or of this one) in the same store.
+# <type>__references resolves each reference to the referenced type's stable entity id when it
+# is read, so a merge or a split of the referenced type moves the reference with no recompute:
+# a record id or a key is looked up in the referenced type's current entities, an entity id
+# through its aliases.
+
+REFERENCE_STATUSES = ("resolved", "not_found", "ambiguous", "type_missing", "incomparable")
+
+
+def references(type_name: str, refs: list[dict]) -> str:
+    """Every reference of the type's records: record_id, field, referenced_type, entity_id,
+    resolved_by (record_id, key, entity_id or alias; NULL unless resolved) and status (see
+    ``REFERENCE_STATUSES``). ``refs``: per reference field its ``field``, ``type``, ``by`` and
+    ``state`` (``ok``, ``type_missing`` or ``incomparable``: keys the two types do not normalise
+    the same way, or a key of several fields)."""
+    records = f"{type_name}__records"
+    parts = []
+    for r in refs:
+        f, t, by, state = r["field"], r["type"], r["by"], r["state"]
+        col = f"r.{qi(NORM_PREFIX + f) if by == 'key' else qi(f)}"
+        head = f"SELECT r.record_id, {q(f)} AS field, {q(t)} AS referenced_type, "
+        where = f" WHERE r.{qi(f)} IS NOT NULL"
+        if state != "ok":
+            parts.append(
+                f"{head}CAST(NULL AS VARCHAR) AS entity_id, CAST(NULL AS VARCHAR) AS resolved_by, "
+                f"{q(state)} AS status FROM {records} r{where}"
+            )
+            continue
+        ents = f"{t}__entities"
+        if by == "record_id" and r.get("normalise") == "id":  # both in the identifier form
+            m = (
+                f"(SELECT rid, MIN(entity_id) AS entity_id, COUNT(DISTINCT entity_id) AS n FROM "
+                f"(SELECT {ident_sql('record_id')} AS rid, entity_id FROM {ents}) x WHERE rid IS "
+                "NOT NULL GROUP BY rid)"
+            )
+            on = f"m.rid = {ident_sql(col)}"
+            eid = "CASE WHEN m.n = 1 THEN m.entity_id END"
+            how = "CASE WHEN m.n = 1 THEN 'record_id' END"
+            status = (
+                "CASE WHEN m.n IS NULL THEN 'not_found' WHEN m.n > 1 THEN 'ambiguous' "
+                "ELSE 'resolved' END"
+            )
+        elif by == "record_id":
+            m = f"{ents}"
+            on = f"m.record_id = {col}"
+            eid, how = "m.entity_id", "CASE WHEN m.entity_id IS NOT NULL THEN 'record_id' END"
+            status = "CASE WHEN m.entity_id IS NULL THEN 'not_found' ELSE 'resolved' END"
+        elif by == "key":  # a key held apart in several entities (the key guard) is ambiguous
+            m = (
+                f"(SELECT x.key_norm, MIN(e.entity_id) AS entity_id, COUNT(DISTINCT e.entity_id) "
+                f"AS n FROM {t}__records x JOIN {ents} e ON e.record_id = x.record_id WHERE "
+                "x.key_norm IS NOT NULL GROUP BY x.key_norm)"
+            )
+            on = f"m.key_norm = {col}"
+            eid, how = "CASE WHEN m.n = 1 THEN m.entity_id END", "CASE WHEN m.n = 1 THEN 'key' END"
+            status = (
+                "CASE WHEN m.n IS NULL THEN 'not_found' WHEN m.n > 1 THEN 'ambiguous' "
+                "ELSE 'resolved' END"
+            )
+        else:  # an entity id it issued: in use, or absorbed by a merge (an alias)
+            m = (
+                f"(SELECT DISTINCT entity_id AS id, entity_id FROM {ents} UNION ALL SELECT "
+                f"a.alias_id, a.entity_id FROM {t}__aliases a WHERE a.entity_id IN (SELECT "
+                f"entity_id FROM {ents}))"
+            )
+            on = f"m.id = {col}"
+            eid = "m.entity_id"
+            how = "CASE WHEN m.id = m.entity_id THEN 'entity_id' WHEN m.id IS NOT NULL THEN 'alias' END"
+            status = "CASE WHEN m.id IS NULL THEN 'not_found' ELSE 'resolved' END"
+        parts.append(
+            f"{head}{eid} AS entity_id, {how} AS resolved_by, {status} AS status FROM {records} r "
+            f"LEFT JOIN {m} m ON {on}{where}"
+        )
+    return " UNION ALL ".join(parts)
+
+
+# ------------------------------------------------------------------ typed values
+#
+# An attribute may declare a datatype. Its text form stays what is matched, chosen, shown and
+# traced; the typed form sits next to it. A text casts only when it is written plainly in that
+# type, under the one strict cast of ``concilium.datatypes`` (``typed`` is its ``strict_sql``):
+# integer ``-12``; decimal(p,s) ``12.5`` with at most s digits after the point and p - s
+# before it; date ``2026-01-31``; timestamp in ISO 8601 (``2026-01-31T10:00+05:00``, in UTC; a
+# date alone at midnight); boolean true/false, t/f, yes/no, y/n, 1/0 in any case. Any other
+# text has no typed form, and is counted (``Engine.cast_failures``).
+
+# one typed column per kind of datatype in <type>__values, so one table holds them all
+TYPED_COLUMNS = {
+    "integer": ("value_integer", "BIGINT"),
+    "decimal": ("value_decimal", "DECIMAL(38, 18)"),
+    "date": ("value_date", "DATE"),
+    "timestamp": ("value_timestamp", "TIMESTAMP"),
+    "boolean": ("value_boolean", "BOOLEAN"),
+}
+
+
+def typed_columns(et: EntityType, value: str, attribute: str) -> list[str]:
+    """The typed columns of a view value (``TYPED_COLUMNS``): each attribute's typed form in
+    the column of its kind, NULL in the others."""
+    out = []
+    for kind, (col, typ) in TYPED_COLUMNS.items():
+        whens = " ".join(
+            f"WHEN {q(a.name)} THEN CAST({typed(value, a.datatype)} AS {typ})"
+            for a in et.typed_attributes
+            if datatype_kind(a.datatype) == kind
+        )
+        out.append(
+            f"CASE {attribute} {whens} END AS {col}" if whens else f"CAST(NULL AS {typ}) AS {col}"
+        )
+    return out
 
 
 def lineage(et: EntityType, surv: str, values: str) -> str:
@@ -997,4 +1252,59 @@ def conflict_claims(surv: str, grp: str) -> str:
         "SELECT g.conflict_id, s.record_id, s.source, s.value, s.nvalue FROM "
         f"{surv} s JOIN {grp} g ON g.view = s.view AND g.entity_id = s.entity_id "
         "AND g.attribute = s.attribute WHERE g.conflict_id IS NOT NULL"
+    )
+
+
+# ------------------------------------------------------------------ golden satellites
+#
+# <type>__golden_<view>: one row per stable entity id per change of the view, the documented
+# output that a warehouse (dbt) reads. A row holds every attribute's value in its datatype, its
+# text (for a typed attribute), its status, the rule or the person's decision behind it, and
+# the records behind it (lineage). A row is valid from the operation that made it until the one
+# that changed any of these (valid_to NULL while current); a merged-away or retired entity's
+# last row ends. The times are the engine's (when the view changed), not the sources'.
+
+GOLDEN_TIMES = ("valid_from", "valid_to")
+
+
+def golden_layout(et: EntityType) -> list[tuple[str, str]]:
+    """The columns of a golden satellite and their SQL types, in order."""
+    # the names are config.GOLDEN_COLUMNS and GOLDEN_SUFFIXES, which no attribute may take
+    cols = [("entity_id", "VARCHAR"), ("valid_from", "TIMESTAMP"), ("valid_to", "TIMESTAMP")]
+    types = {"__text": "VARCHAR", "__status": "VARCHAR", "__rule": "VARCHAR",
+             "__decision_id": "VARCHAR", "__records": "VARCHAR[]"}  # fmt: skip
+    for a in et.attributes:
+        cols.append((a.name, sql_type(a.datatype)))
+        cols += [
+            (f"{a.name}{x}", types[x])
+            for x in GOLDEN_SUFFIXES
+            if x != "__text" or a.datatype != "text"
+        ]
+    assert [c for c, _ in cols[:3]] == list(GOLDEN_COLUMNS)
+    return cols
+
+
+def golden_rows(et: EntityType, view: str, values: str, lineage: str, ents: str) -> str:
+    """One row per entity in ``ents``: the view's values, typed, with what is behind each (no
+    valid_from and valid_to)."""
+    lin = (
+        "(SELECT entity_id, attribute, LIST(record_id ORDER BY record_id) AS recs FROM "
+        f"{lineage} WHERE view = {q(view)} GROUP BY entity_id, attribute)"
+    )
+    cols = ["e.entity_id"]
+    for a in et.attributes:
+        w = f"v.attribute = {q(a.name)}"
+        cols.append(
+            f"MAX(CASE WHEN {w} THEN CAST({typed('v.value', a.datatype)} AS "
+            f"{sql_type(a.datatype)}) END) AS {qi(a.name)}"
+        )
+        if a.datatype != "text":
+            cols.append(f"MAX(CASE WHEN {w} THEN v.value END) AS {qi(a.name + '__text')}")
+        for what, expr in (("status", "v.status"), ("rule", "v.rule"),
+                           ("decision_id", "v.decision_id"), ("records", "l.recs")):  # fmt: skip
+            cols.append(f"MAX(CASE WHEN {w} THEN {expr} END) AS {qi(a.name + '__' + what)}")
+    return (
+        f"SELECT {', '.join(cols)} FROM (SELECT DISTINCT entity_id FROM {ents}) e LEFT JOIN "
+        f"{values} v ON v.entity_id = e.entity_id AND v.view = {q(view)} LEFT JOIN {lin} l ON "
+        "l.entity_id = v.entity_id AND l.attribute = v.attribute GROUP BY e.entity_id"
     )

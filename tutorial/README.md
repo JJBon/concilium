@@ -54,12 +54,17 @@ the answer. Look terms up in the [glossary](glossary.md).
 | 11 | [Measuring quality](lessons/11-measuring-quality.md) | precision, recall, the answer key, the trap set; the key guard asks instead of merging | ready |
 | 12 | [MDM as code](lessons/12-mdm-as-code.md) | change a rule, measure, review | ready |
 | 13 | [Model a new dataset](lessons/13-model-a-new-dataset.md) | questions first, then the profile, then a definition with a reason on every line; new records from a stream | ready |
+| 14 | [From the model to a data vault, with dbt](lessons/14-from-model-to-vault-with-dbt.md) | you accept the model; Concilium generates the dbt project; dbt seeds the sample data and builds the vault; the store says who is who; the ontology check catches a hand edit; one command resets everything | ready (needs `concilium[dbt]`) |
 
 Lessons 5 and 11 switch on one feature at a time by laying a small file over the definition
 (`--add tutorial/data/fuzzy.toml`, `--add tutorial/data/key-guard.toml`); `entity.toml` itself
 stays as it is, so the other lessons see the same results. Lesson 8 keeps decisions in
 `.mdm-tutor/town.duckdb`; lessons 9 to 11 reuse it. Delete the file to start over. Lesson 13
-uses the second dataset and keeps its state in `.mdm-tutor/products.duckdb`.
+uses the second dataset and keeps its state in `.mdm-tutor/products.duckdb`. Lesson 14 uses the
+library example (`examples/library/`, three made-up files) and needs dbt
+(`uv pip install -e '.[dev,dbt]'`; `dbt deps` fetches datavault4dbt once, over the network); it
+works in `.mdm-tutor/library/` and ends with `python tutorial/tour.py reset .mdm-tutor/`, which
+removes every lesson's state.
 
 ## The story data
 
@@ -106,7 +111,9 @@ Files:
 - `tour.py`: a small teaching aid that prints the engine's results as plain tables. It uses the
   engine's public API (plus read-only queries on its tables) and calls no model or network.
   Run `python tutorial/tour.py --help` for its commands. It works on any data: pass `--entity`
-  and `--records`.
+  and `--records`. Lesson 14's commands (`library`, `review`, `accept`, `sql`, `change`,
+  `drop-test`, `reset`) work on the library example; `accept` is the person's step, like
+  `concilium decide`: the learner types it, never an agent.
 
 ## The second dataset
 
@@ -135,6 +142,8 @@ on which two systems disagree one against one, and a watering can no rule joins 
   the file to the command on standard input). An `<!-- expect: text -->` comment
   after a block says what the output must contain, and `<!-- exit: 1 -->` marks a block that must
   fail. ` ```text ` blocks are not run: use them for the slower project benchmark commands.
+  Lesson 14's blocks run only with dbt installed (`cd DIR` and `cd -` move between the root and
+  the dbt project; its `dbt deps` uses the copy of datavault4dbt in pytest's cache, once fetched).
 - When the engine changes, run `pytest tests/test_tutorial.py`. A failing expectation means a
   lesson now promises something the engine no longer does: fix the lesson or the data, and the
   answer key, in the same change.
