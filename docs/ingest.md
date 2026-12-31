@@ -39,6 +39,13 @@ immutable: a record id that is stored already, or that appeared earlier in the i
 line; a change is a new record (with a newer `observed_at`), or a correction naming the record
 it corrects.
 
+With `[intake] versions = true` a repeated or stored record id is a version of that record
+instead (see [state.md](state.md)). Each line is judged as the engine would judge it, after the
+lines before it: a line that cannot be ordered among the record's versions (the same
+`observed_at` with other values, or a missing one among several versions) is a bad line, on its
+own; a line equal to a stored version is a replay, not added, and counted apart; the summary
+says how many of the records added were later and earlier versions.
+
 ## Bad lines
 
 A bad line is reported on standard error with its line number and the reason, never its

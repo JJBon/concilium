@@ -51,7 +51,11 @@ Given source records about the same kind of thing from several systems, the engi
    with `concilium rank-sources`, pinned by its hash); a tie is never broken silently: it stays a
    conflict for a person;
 5. builds **several views** over one lineage (for example `current` and `confirmed_only`), instead
-   of one "golden record";
+   of one "golden record"; each view has a **golden satellite** (`<type>__golden_<view>`): one
+   row per stable entity id per change, valid from and to, with each value in its declared
+   datatype (text, integer, decimal, date, timestamp, boolean) next to its text, and pointers to
+   its records and decision; `concilium export` writes them to a separate DuckDB or Parquet file
+   for a warehouse (dbt) to read;
 6. records **lineage** for every value: which source records and which rule or decision produced it;
 7. puts what no rule settles (**conflicts**, possible duplicates) in a **steward queue**,
    grouped and paged; a person's decision holds for the claims they decided on: a new or
@@ -62,7 +66,9 @@ It runs in **batch** (a whole table) and **incrementally** (one new record: only
 entity is recomputed), and both give the same result on the same data, up to the naming of
 entity ids (which depends on arrival order; see [docs/state.md](https://github.com/JJBon/concilium/blob/main/docs/state.md)); a randomised
 differential test checks it. Every public operation is one transaction, under one writer at a
-time.
+time. Several entity types share one store (each its own tables, ids, queue and definition), and
+a field may **refer to another type**, by record id, business key or entity id: the reference is
+resolved to the stable entity id and follows merges and splits (`<type>__references`).
 
 The vocabulary for all of this is a small OWL/RDFS ontology in [`ontology/`](https://github.com/JJBon/concilium/tree/main/ontology/), reusing
 W3C PROV-O for lineage, with SHACL shapes that check every export. Lineage can be exported as RDF.
@@ -244,14 +250,23 @@ An alpha: these are known, and tracked for the next releases.
   incremental batches of 100 about 3 to 4 ms per record. The queue and explain calls read the
   open candidates, conflicts and decisions into Python on each call. Millions of records, or a
   busy live stream, are not tested.
-- **Records are immutable.** A source that updates a record in place is taken with a full
-  `load_batch` (decisions are kept, and reopened where a value they decided on changed); there is
-  no upsert or delete path yet.
+- **Records are immutable by default.** A source that updates a record in place is taken with a
+  full `load_batch` (decisions are kept, and reopened where a value they decided on changed), or,
+  with `[intake] versions = true`, as a new version of the record with a later `observed_at`
+  (every version is kept in `<type>__record_versions`; the latest is the record). Versions do not
+  work with a probabilistic matcher yet, and there is no delete path.
+- **The golden satellites keep transaction time**: a row is valid from the operation that made
+  it, not from the sources' `observed_at`; batch and incremental runs agree on the current rows,
+  not on their history.
 - **`Engine.resolve` (the Python API) accepts any text with the normal form of a claimed value**,
   and the view then shows that text. The CLI and the MCP server offer only the claimed values.
 - **Intake is lenient in the Python API.** `Engine.add_records` ignores fields the definition does
-  not read (so a misspelt column name is not reported; `concilium ingest` names them), and a
-  timestamp that does not parse becomes empty, so that record never wins `most_recent`.
+  not read (so a misspelt column name is not reported; `concilium ingest` names them). A
+  timestamp that does not parse is still kept empty, so that record never wins `most_recent`, but
+  it is no longer silent: it is counted (`stats()["unparsed_observed_at"]`), listed by record id
+  (`Engine.intake_issues()`) and warned about (`IntakeWarning`), never with its text. A value
+  that does not cast to its attribute's declared datatype keeps its text and is counted per
+  attribute in the same way (`Engine.cast_failures()`).
 - **Model, ranking and term-frequency files are read twice**, once to check their SHA-256 and once
   to parse them.
 - **The person guard is a convention, not a security boundary**: a process that can write the

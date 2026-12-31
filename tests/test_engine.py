@@ -23,6 +23,7 @@ def test_stats(engine):
         "open_conflicts": 4,
         "open_candidates": 1,
         "oversized_blocks": 0,
+        "unparsed_observed_at": 0,
     }
 
 

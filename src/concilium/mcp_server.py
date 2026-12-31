@@ -684,7 +684,8 @@ def build_server(settings: Settings) -> MCPServer:
         pairs: Annotated[list[dict[str, RecordValue]] | None, Field(max_length=MAX_PAIRS)] = None,
     ) -> dict[str, Any]:
         """Add new source records incrementally (records are immutable: a change is a new
-        record, or a correction naming the record it corrects). Each record is an object of
+        record, or a correction naming the record it corrects; with [intake] versions = true,
+        a record with a stored record id and a later observed_at is its new version). Each record is an object of
         the entity type's fields (see the definition); only the entities they touch are
         recomputed. Returns each record's entity. pairs: for a matcher whose pairs are passed
         in, the new records' pairs."""

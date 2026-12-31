@@ -153,6 +153,211 @@ asked: the record says what it corrects.
   arrives (batch and incremental runs agree in any order). It is listed by
   `Engine.dangling_corrections()` and announced with a `DanglingCorrectionWarning`.
 
+## New versions of a record
+
+Records are immutable by default: a record id that is stored already is refused, and a source
+that changes a record is taken with a full `load_batch`. With
+
+```toml
+[intake]
+versions = true
+```
+
+a record with a stored record id is a **version** of that record. Every version is kept in
+`<type>__record_versions` (the staged record, and when it was received); the record, the one
+that is matched, clustered and claims values, is its latest version by `observed_at`.
+
+- A version **later** than the record's latest replaces it: the record's entity and every entity
+  its old or new values touch are recomputed, as for a new record. A version that changes the
+  key may move the record to another entity (a split, with the rules of stable ids above).
+- A version **earlier** than the latest (it arrived late) is kept and changes nothing else.
+- A version **equal** to a stored one (every field) is a replay: taken once, changing nothing.
+- Two versions of one record with the **same `observed_at`** that differ, or a record with
+  several versions one of which has **no `observed_at`** (or one that does not parse), cannot be
+  ordered: the operation is refused and rolled back, naming the record id.
+- `load_batch` takes a table with several rows per record id in the same way (the latest is the
+  record), and replaces every stored version.
+- **Decisions** behave as when a reload changes a value: a decision holds while the claims it
+  was made on stand (record and value); a new version that changes a value the person decided
+  on reopens the question, with the earlier decision beside it; a decision whose value no record
+  still claims lapses.
+- A block's size counts every record that ever had the block's value in any version, so that a
+  block never shrinks and batch and incremental runs agree on which blocks are too big.
+- `reload` rebuilds from every version; `Engine.record_versions(record_id)` lists them.
+- `concilium ingest` passes a repeated or stored record id to the engine as a version. It asks
+  the engine first, line by line (`Engine.check_versions`, which changes nothing), so a line
+  that cannot be ordered is one bad line (skipped with `--on-error skip`), and a replay is
+  counted apart, not as added.
+- The setting is part of the definition's fingerprint (only when true). It is refused with a
+  probabilistic matcher for now: a new version would need its pairs scored again.
+- The randomised differential test runs with versions arriving in any order, with the guards,
+  corrections and references on.
+
+## Several entity types, and references between them
+
+A store holds any number of entity types, each with its own `Engine` over the same database
+(one backend, or one per thread on the same file) and the same writer lock. Each type has its
+own tables, so its stable ids, decisions, queue and definition fingerprint are its own: a
+reload or a changed definition of one leaves the others as they were, and two types may use the
+same record ids. Entity ids are unique within a type; a reader that mixes types names the type
+with the id (the RDF export does: `<base><type>/entity/<id>`).
+
+DuckDB's names ignore case, so names are compared in any case: a type whose name differs only in
+case from one the store holds (`Member` next to `member`) is refused when it is opened, as it
+would share the other's tables; so are two views, or two attributes, of one type whose names
+differ only in case.
+
+A definition may declare **reference fields**: a field whose value names a thing of another
+entity type (or of its own) in the same store.
+
+```toml
+[references.member_ref]
+type = "member"
+by = "record_id"       # the member's record id (the default)
+
+[references.member_email]
+type = "member"
+by = "key"             # the member's business key, compared in normal form
+
+[references.member_entity]
+type = "member"
+by = "entity_id"       # a stable id the member type issued (an old one through its aliases)
+```
+
+`<type>__references` is a **view** over the referencing records and the referenced type's
+current entities: record_id, field, referenced_type, entity_id, resolved_by (`record_id`, `key`,
+`entity_id`, or `alias` for an id a merge absorbed) and status. It is resolved when it is read,
+so a merge or a split of the referenced type moves every reference with nothing recomputed: a
+record id or key follows its record to the entity that holds it now, and an old entity id
+follows its alias to the id that kept its records. `Engine.references()` gives the same rows.
+
+- **Unresolved** references are counted (`stats()["unresolved_references"]`) and listed by
+  record id and field with the reason (`Engine.unresolved_references()`), never by value:
+  `not_found`; `ambiguous` (a key carried by records of two or more entities, kept apart by a
+  guard or a person); `type_missing` (the referenced type has no tables in this store yet: the
+  view is made again when they appear); `incomparable`.
+- **By key** compares the field's normal form with the referenced records' key normal form, so
+  both must be made the same way: the field's normaliser (or the built-in text normal form with
+  the same word replacements) must be the one the referenced type's stored definition names for
+  its key, and the key must be one field. Otherwise every reference of that field is
+  `incomparable`, and a `ReferenceWarning` says so when the store is opened; refer by record id
+  instead, or give the field the key's normaliser.
+- A record with no value in a reference field has no reference there.
+- The referenced type's definition is read from the store (`<type>__definition`), not from its
+  file; when it is stored again (a new store, a rebuild), every view that refers to it is made
+  again.
+
+## Typed values
+
+An attribute may declare a datatype (`datatype = "integer"`, `"decimal(8,2)"`, `"date"`,
+`"timestamp"`, `"boolean"`; `"text"` by default). The text claim is unchanged: it is what is
+matched, chosen, shown, traced and decided on. The view values (`<type>__values`) carry the
+typed form next to it, in one column per kind (`value_integer`, `value_decimal` as
+DECIMAL(38, 18), `value_date`, `value_timestamp`, `value_boolean`), so that one table holds every
+attribute; the golden satellites below have one column per attribute, in its own type.
+
+A text casts only when it is written plainly in that type, with no rounding and no guessing:
+`-12` for an integer (not `12.0`); for `decimal(p,s)` at most s digits after the point and p - s
+before it (`1.234` is no `decimal(8,2)`); `2026-01-31` for a date (no other order, no 30
+February); a timestamp as below; true/false, t/f, yes/no, y/n, 1/0 for a boolean. A
+text that does not cast keeps its text and has no typed form. Such texts are counted per
+attribute and view (`Engine.cast_failures()`, `stats()["uncast_values"]`) and their records
+listed by id (`Engine.uncast_records(attribute)`), never shown. A decimal is declared with
+`s <= 18` and `p - s <= 20`, so that it fits the values table's column exactly. Datatypes are
+part of the definition's fingerprint (only when one is declared: older stores open unchanged).
+
+**Timestamps**, typed values and `observed_at` alike, are ISO 8601 and kept in UTC: a date
+(`2026-01-31`, its midnight) or a date-time (`2026-01-31T10:00`, a space for the `T`, with
+optional seconds and up to 6 fractional digits), with an optional offset (`Z`, `+05:00`, `+0500`,
+`-08`). A value with an offset is converted to UTC (`2026-01-31T10:00+05:00` is 05:00); **a value
+without an offset is taken as UTC**. Anything else does not parse: `infinity`, `epoch`, `24:00`,
+a leap second, a 7th fractional digit (it would be cut off), a zone name (`10:00 UTC`), a month
+or day of one digit, other orders. Versions are ordered on the UTC instant.
+
+The intake keeps an `observed_at` that does not parse as a timestamp empty, as before (that
+record never wins `most_recent`), but records it: `<type>__intake_issues` (record id, field,
+issue), `Engine.intake_issues()`, `stats()["unparsed_observed_at"]` and an `IntakeWarning`, by
+record id only.
+
+## Golden satellites
+
+`<type>__golden_<view>` is the documented output of each view, and the table a warehouse reads
+(dbt declares it as a source in phase 3). It has **one row per stable entity id per change**:
+
+| Column | |
+|---|---|
+| `entity_id` | the stable id |
+| `valid_from`, `valid_to` | the engine's time of the operation that made the row, and of the one that ended it (NULL while current) |
+| `<attribute>` | the view's value, in the attribute's datatype (text for text; NULL when it is in conflict, or its text does not cast) |
+| `<attribute>__text` | the text, for an attribute with a datatype |
+| `<attribute>__status` | `settled`, `decided` or `conflict` (NULL: no record gives a value) |
+| `<attribute>__rule` | the survivorship rule that chose it (`agreement` when the sources agree) |
+| `<attribute>__decision_id` | the person's decision that chose it, a pointer into `<type>__decisions` |
+| `<attribute>__records` | the records behind it (its lineage then), sorted |
+
+These names are reserved: no attribute may be named `entity_id`, `valid_from` or `valid_to`, in
+any case (DuckDB compares column names in any case), and no attribute name has a double
+underscore, so none ends in `__text`, `__status`, `__rule`, `__decision_id` or `__records`. A
+definition that does is refused in those words. **Upgrading**: a store whose definition has an
+attribute named `valid_from` or `valid_to` must rename it (and rebuild) before it opens.
+
+A row ends, and the entity's next row starts, at the operation that changed anything in it: a
+value, its status, the rule or decision behind it, or the records behind it (MQ07 asks which
+value held on a date and from which records). An operation that changes nothing for an entity
+(a reload of the same records, a record of another entity) adds no row for it. When entities
+merge, the absorbed id's last row ends and the surviving id's next row starts at that operation
+(`<type>__aliases` maps the old id); after a split the id that keeps the larger part starts a
+new row (its records changed) and each new id its first; an entity a batch load no longer holds
+ends.
+
+- The times are **transaction time** (when the engine's view changed), not the sources'
+  `observed_at`.
+- **The times never go backwards.** An operation whose time (`now`, given by the caller or read
+  from the clock) is not later than the satellite's latest change is recorded 1 microsecond
+  after that change, so no row ends before it starts and none is empty; the operation itself
+  is not refused (a clock stepped back must not stop the engine). A `now` with a time zone is
+  taken in UTC.
+- `Engine.golden(view)` gives the current rows; `as_of=` the rows valid at a time;
+  `history=True` every row. The current row of an old id finds the entity that absorbed it.
+- A store made before the satellites gets one row per entity, valid from when it is opened. A
+  definition rebuilt with other attributes, datatypes or views keeps the history in the columns
+  both layouts have. An attribute keeps its text (from its `__text` column, or its value when it
+  was text), and a new datatype is cast from that text with the same strict casts as the live
+  rows: a text that does not cast stays in `__text` with no typed value, and no rounding makes a
+  value no source gave. A view that is no longer declared keeps its table, unchanged.
+- Batch and incremental runs agree on the current rows (the canonical snapshot compares them);
+  their histories differ, as their operations do.
+
+**The export.** `concilium export --db DB --out warehouse.duckdb` (or a directory for Parquet;
+`concilium.export.export`) writes every type's golden satellites (all rows), its references (as
+resolved at the export, as a table), entities, aliases and id registry, and a `concilium_export`
+manifest, to a separate file. dbt reads that file, not the store, because DuckDB lets one
+process open a file for writing and then no other process may open it at all, not even to read:
+dbt would fail while an engine process (`concilium mcp`, `concilium ingest`) holds the store,
+and a dbt run would stop the engine. The export is taken under the writer lock in one
+transaction (one consistent state), replaces its file atomically, and holds only these outputs.
+No table that holds source records or claims is exported: not the records, not
+`<type>__record_versions` (every version, losing values included), not the claims, values,
+lineage, questions or decisions (`concilium.export.EXPORTED`; a test checks every exported table
+and column against a list). The engine's own connection cannot write files; a separate
+connection writes the export.
+
+- **While the engine runs.** `concilium export` opens the store read-only. While another process
+  has it open for writing, DuckDB lets no other process open it, so the command waits and
+  retries for up to `--busy-timeout` seconds (30 by default), then stops with a plain error
+  (exit 3). `concilium mcp` and `concilium ingest` close the store after each tool call and each
+  batch, so an export runs in the next gap. An application that keeps its engine open exports
+  through it: `Engine.export(out)` uses the engine's own connection. There is no MCP tool for it:
+  the server writes no file an agent names.
+- **A Parquet export is one directory, whole.** It is written into a new directory next to the
+  one named, which then takes its place (two renames: a reader sees the old export or the new
+  one, or for that instant none), so no file of an earlier export is left (another type, a view
+  no longer declared). A directory that holds anything but Parquet files is not replaced.
+- **dbt reads the export, read-only.** Attach it (`ATTACH 'concilium.duckdb' AS concilium
+  (READ_ONLY)`, or a dbt-duckdb `attach` entry with `read_only: true`) and build the warehouse
+  in another file: the next export replaces the whole file, and any model built into it would
+  be lost.
+
 ## Transactions and one writer
 
 Every public operation that writes (`load_batch`, `add_record`, `add_records`, `resolve`,

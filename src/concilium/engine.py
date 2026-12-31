@@ -13,15 +13,24 @@ import hashlib
 import json
 import uuid
 import warnings
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from . import cluster, sql
 from .backend import Backend, DuckDBBackend, quote_ident, quote_literal
-from .config import CANNOT_LINK, CORRECTION, KEY_GUARD, KEYLESS_BRIDGE, LOOKALIKE, EntityType
+from .config import (
+    CANNOT_LINK,
+    CORRECTION,
+    KEY_GUARD,
+    KEYLESS_BRIDGE,
+    LOOKALIKE,
+    ConfigError,
+    EntityType,
+    datatype_kind,
+)
 from .shown import ident as _id
 from .shown import value as _val
 
@@ -48,6 +57,9 @@ class Tables:
     evidence: str  # the matcher's pairs at or above ask_at (see concilium.matching)
     oversized_blocks: str  # blocks too big to compare pairwise (sql.blocks)
     definition: str  # the fingerprint of the definition the store was built with
+    intake_issues: str  # records whose observed_at did not parse, by record id
+    references: str  # a view: each reference field resolved to the referenced entity id
+    record_versions: str  # every version of every record ([intake] versions = true only)
 
     @classmethod
     def of(cls, et: EntityType) -> Tables:
@@ -57,6 +69,16 @@ class Tables:
 class OversizedBlockWarning(UserWarning):
     """Some records share values with more than ``max_block_size`` others: a rule does not
     compare them pairwise (see ``Engine.oversized_blocks``)."""
+
+
+class IntakeWarning(UserWarning):
+    """Some records' ``observed_at`` does not parse as a timestamp: it is kept empty, so they
+    never win ``most_recent`` (see ``Engine.intake_issues``)."""
+
+
+class ReferenceWarning(UserWarning):
+    """References by business key that cannot be compared: the referenced type normalises its
+    key another way, or its key has several fields. They stay unresolved (``incomparable``)."""
 
 
 class DanglingCorrectionWarning(UserWarning):
@@ -107,6 +129,9 @@ def _writes(fn):
 
     @functools.wraps(fn)
     def run(self, *args, **kwargs):
+        now = kwargs.get("now")
+        if isinstance(now, datetime) and now.tzinfo is not None:  # the engine keeps UTC
+            kwargs["now"] = now.astimezone(UTC).replace(tzinfo=None)
         with self.db.writer(), self.db.transaction():
             outer = not self._in_op
             self._in_op = True
@@ -148,6 +173,10 @@ class Engine:
             raise ValueError('definition_changed is "refuse" or "rebuild"')
         self.et = entity_type
         self.t = Tables.of(entity_type)
+        # the golden satellites, one per view (see sql.golden_layout)
+        self.golden_tables = {
+            v.name: entity_type.table(f"golden_{v.name}") for v in entity_type.views
+        }
         self.db = backend or DuckDBBackend()
         self._work: set[str] = set()  # the working (TEMP) tables of the current operation
         self._in_op = False
@@ -176,7 +205,29 @@ class Engine:
 
     # ------------------------------------------------------------------ setup
 
+    def _refuse_case_twin(self) -> None:
+        """Refuse a type whose name differs only in case from one the store holds: DuckDB's
+        names ignore case, so its tables would be the other type's (and be replaced)."""
+        name = self.et.name
+        rows = self.db.query("SELECT DISTINCT table_name FROM information_schema.tables")
+        prefix = f"{name.lower()}__"
+        twins = sorted(
+            {
+                r["table_name"].split("__")[0]
+                for r in rows
+                if r["table_name"].lower().startswith(prefix)
+            }
+            - {name}
+        )
+        if twins:
+            raise ConfigError(
+                f"entity name {name!r}: the store holds the entity type {twins[0]!r}, whose name "
+                "differs only in case (DuckDB's names ignore case, so the two would share their "
+                "tables): use the same name, or another one"
+            )
+
     def _ensure_tables(self, definition_changed: str = "refuse") -> None:
+        self._refuse_case_twin()
         empty = "WHERE FALSE"
         v = "CAST(NULL AS VARCHAR)"
         ts = "CAST(NULL AS TIMESTAMP)"
@@ -205,7 +256,9 @@ class Engine:
             self.t.values: (
                 f"SELECT {v} AS view, {v} AS entity_id, {v} AS attribute, {v} AS value, "
                 f"{v} AS rule, {v} AS decision_id, {v} AS status, {v} AS conflict_id, "
-                f"{ts} AS changed_at, {v} AS nvalue {empty}"
+                f"{ts} AS changed_at, {v} AS nvalue, "
+                + ", ".join(f"CAST(NULL AS {t}) AS {c}" for c, t in sql.TYPED_COLUMNS.values())
+                + f" {empty}"
             ),
             self.t.lineage: f"SELECT {v} AS view, {v} AS entity_id, {v} AS attribute, {v} AS record_id {empty}",
             self.t.conflicts: (
@@ -226,6 +279,9 @@ class Engine:
                 f"SELECT {v} AS block_id, {v} AS block, CAST(NULL AS BIGINT) AS size, "
                 f"{v} AS rules, {ts} AS first_seen {empty}"
             ),
+            self.t.intake_issues: (
+                f"SELECT {v} AS record_id, {v} AS field, {v} AS issue, {ts} AS first_seen {empty}"
+            ),
             self.t.decisions: (
                 f"SELECT {v} AS decision_id, {v} AS kind, {v} AS item_type, {v} AS item_id, "
                 f"{v} AS value, {v} AS decided_by, {v} AS question, {v} AS reason, "
@@ -234,10 +290,88 @@ class Engine:
                 f"{v} AS supersedes {empty}"
             ),
         }
+        read_only = getattr(self.db, "read_only", False)
         for name, select in specs.items():
             if not self.db.has_table(name):
-                self._table(name, select)
+                if read_only:  # a store made before this table: an empty one to read from
+                    self.db.create_table(name, select, temp=True)
+                else:
+                    self._table(name, select)
+        if self.et.versions and not self.db.has_table(self.t.record_versions):
+            cols = ", ".join(quote_ident(c) for c in self.db.columns(self.t.records))
+            select = f"SELECT {cols}, {ts} AS received_at FROM {self.t.records} {empty}"
+            if read_only:
+                self.db.create_table(self.t.record_versions, select, temp=True)
+            else:
+                self._table(self.t.record_versions, select)
+        self._ensure_golden(read_only)
+        if not read_only:  # a store made before the typed columns
+            have = set(self.db.columns(self.t.values))
+            for c, t in sql.TYPED_COLUMNS.values():
+                if c not in have:
+                    self.db.add_column(self.t.values, c, t)
         self._check_definition(existed, definition_changed)
+
+    def _ensure_golden(self, read_only: bool) -> None:
+        """Each view's golden satellite. A store that has entities but no satellite yet (made
+        before them) gets one row per entity, valid from now; one whose columns differ (a
+        changed definition, being rebuilt) keeps its history in the columns both have."""
+        layout = sql.golden_layout(self.et)
+        empty = "SELECT " + ", ".join(f"CAST(NULL AS {t}) AS {quote_ident(c)}" for c, t in layout)
+        for view, table in self.golden_tables.items():
+            if not self.db.has_table(table):
+                # a store made before the satellites: its current rows, valid from now (for a
+                # store opened read-only, in a working table that is not kept)
+                if read_only:
+                    self.db.create_table(table, empty + " WHERE FALSE", temp=True)
+                else:
+                    self._table(table, empty + " WHERE FALSE")
+                if self.db.query(f"SELECT 1 AS x FROM {self.t.entities} LIMIT 1"):
+                    self._open_golden(view, sql.golden_rows(
+                        self.et, view, self.t.values, self.t.lineage, self.t.entities
+                    ), _now())  # fmt: skip
+                continue
+            have = self.db.columns(table)
+            if read_only or have == [c for c, _ in layout]:
+                continue
+            self._table(table, f"SELECT {self._golden_kept(have)} FROM {table}")
+
+    def _golden_kept(self, have: list[str]) -> str:
+        """The stored golden rows in this definition's layout (a rebuilt definition): each
+        attribute's text is kept (its ``__text`` column, or its value when it was text), and
+        its typed value is cast from that text with the same strict casts as the live rows
+        (``sql.typed``), so that history gains no value no source gave and loses no text."""
+        old = {c.lower(): c for c in have}
+        cols = []
+        texts = {}
+        for a in self.et.attributes:
+            src = old.get(f"{a.name}__text".lower()) or old.get(a.name.lower())
+            texts[a.name] = (
+                f"CAST({quote_ident(src)} AS VARCHAR)" if src else "CAST(NULL AS VARCHAR)"
+            )
+        typed_of = {a.name: a.datatype for a in self.et.attributes}
+        for c, t in sql.golden_layout(self.et):
+            if c in typed_of:
+                expr = f"CAST({sql.typed(texts[c], typed_of[c])} AS {t})"
+            elif c.endswith("__text") and c[: -len("__text")] in typed_of:
+                expr = texts[c[: -len("__text")]]
+            elif c.lower() in old:
+                expr = f"TRY_CAST({quote_ident(old[c.lower()])} AS {t})"
+            else:
+                expr = f"CAST(NULL AS {t})"
+            cols.append(f"{expr} AS {quote_ident(c)}")
+        return ", ".join(cols)
+
+    def _open_golden(self, view: str, rows_sql: str, now: datetime) -> None:
+        cols = [c for c, _ in sql.golden_layout(self.et)]
+        stamp = f"CAST({quote_literal(now.isoformat(sep=' '))} AS TIMESTAMP)"
+        pick = ", ".join(
+            stamp if c == "valid_from" else "CAST(NULL AS TIMESTAMP)" if c == "valid_to"
+            else f"n.{quote_ident(c)}"
+            for c in cols
+        )  # fmt: skip
+        self.db.insert_select(self.golden_tables[view], f"SELECT {pick} FROM ({rows_sql}) n",
+                              columns=cols)  # fmt: skip
 
     # ------------------------------------------------------------------ the definition
 
@@ -248,8 +382,8 @@ class Engine:
         return [
             r["column_name"]
             for r in self.db.query(
-                "SELECT column_name FROM information_schema.columns WHERE table_name = "
-                f"{quote_literal(self.t.records)} ORDER BY ordinal_position"
+                "SELECT column_name FROM information_schema.columns WHERE lower(table_name) = "
+                f"lower({quote_literal(self.t.records)}) ORDER BY ordinal_position"
             )
         ]
 
@@ -282,6 +416,32 @@ class Engine:
             [[k, _canon(x)] for k, x in sorted(self._sections().items())],
         )
         self._stale = None
+        self._bind_references()
+
+    def _bind_references(self) -> None:
+        """(Re)make this type's references view, and that of every type in the store whose
+        references name this one: this type's tables may have just been made, or its key's
+        normal form changed. A view is resolved when read, so merges and splits need nothing."""
+        own = self.et.name
+        for name in _definition_types(self.db):
+            refs = (_stored_sections(self.db, name) or {}).get("references") or {}
+            if name != own and not any(r["type"] == own for r in refs.values()):
+                continue
+            states = _reference_states(self.db, refs)
+            if not refs:
+                self.db.drop_view(f"{name}__references")
+                continue
+            self.db.create_view(f"{name}__references", sql.references(name, states))
+            odd = [r["field"] for r in states if r["state"] == "incomparable"]
+            if name == own and odd:
+                warnings.warn(
+                    f"references {', '.join(odd)} of {own!r}: the referenced business key is "
+                    "normalised another way than the field (or has several fields), so these "
+                    "references stay unresolved ('incomparable'); give the field the key's "
+                    "normaliser, or refer by record_id",
+                    ReferenceWarning,
+                    stacklevel=5,
+                )
 
     def _changed_message(self, changes: list[str]) -> str:
         if getattr(self.db, "path", None):
@@ -364,8 +524,8 @@ class Engine:
         have = {
             r["column_name"].lower()
             for r in self.db.query(
-                "SELECT column_name FROM information_schema.columns WHERE table_name = "
-                f"{quote_literal(relation)}"
+                "SELECT column_name FROM information_schema.columns WHERE lower(table_name) = "
+                f"lower({quote_literal(relation)})"
             )
         }
         missing = [c for c in self.et.input_columns() if c.lower() not in have]
@@ -375,11 +535,19 @@ class Engine:
                 "definition reads"
             )
         self._stage(relation)
-        self._check_new("tmp_new", check_existing=False)
+        if self.et.versions:
+            self._take_versions(now, batch=True)  # tmp_new: the latest version of each record
+        else:
+            self._check_new("tmp_new", check_existing=False)
         self._table(self.t.records, "SELECT * FROM tmp_new")
+        self.db.delete_where(self.t.intake_issues, "TRUE")
+        self._note_intake(relation, now)
         self._evidence(pairs, new=None)
         self.db.delete_where(self.t.oversized_blocks, "TRUE")
-        self._note_oversized(self.t.records, now)
+        if self.et.versions:  # a block counts every record that ever had its value
+            self._note_oversized(self.t.record_versions, now, self.t.record_versions)
+        else:
+            self._note_oversized(self.t.records, now)
         self._note_dangling("tmp_new")
         self._table("tmp_scope_ids", f"SELECT record_id FROM {self.t.records}")
         self._recompute(now, full=True)
@@ -387,12 +555,15 @@ class Engine:
             self._store_definition()  # every entity is rebuilt with this definition now
         return self.stats()
 
-    def _note_oversized(self, new: str, now: datetime) -> None:
-        """Record the blocks the new records made too big to compare, and warn about them."""
+    def _note_oversized(self, new: str, now: datetime, records: str | None = None) -> None:
+        """Record the blocks the new records made too big to compare, and warn about them.
+        ``records``: what a block's records are counted over (the records; every version)."""
         now_sql = f"CAST({quote_literal(now.isoformat(sep=' '))} AS TIMESTAMP)"
         self._table(
             "tmp_oversized",
-            sql.oversized_blocks(self.et, self.t.records, new, self.t.oversized_blocks, now_sql),
+            sql.oversized_blocks(
+                self.et, records or self.t.records, new, self.t.oversized_blocks, now_sql
+            ),
         )
         found = self.db.query("SELECT block_id, block, size, rules FROM tmp_oversized")
         if not found:
@@ -408,6 +579,37 @@ class Engine:
             "for the blocks' values",
             OversizedBlockWarning,
             stacklevel=4,
+        )
+
+    def _note_intake(self, relation: str, now: datetime) -> None:
+        """Record the new records whose observed_at is given but does not parse as a timestamp
+        (it is kept empty), and warn about them, by record id only."""
+        self.db.insert_select(
+            self.t.intake_issues,
+            f"SELECT DISTINCT * FROM ({sql.unparsed_times(self.et, relation, now)}) u WHERE NOT "
+            f"EXISTS (SELECT 1 FROM {self.t.intake_issues} i WHERE i.record_id = u.record_id "
+            "AND i.field = u.field)",
+            columns=["record_id", "field", "issue", "first_seen"],
+        )
+        n = self.db.query(
+            f"SELECT COUNT(*) AS n, MIN(record_id) AS first FROM ({sql.unparsed_times(self.et, relation, now)})"
+        )[0]
+        if n["n"]:
+            warnings.warn(
+                f"{n['n']} record(s) have a {self.et.observed_at} that does not parse as a "
+                f"timestamp (the first: {n['first']}); it is kept empty, so they never win "
+                "most_recent: see Engine.intake_issues()",
+                IntakeWarning,
+                stacklevel=4,
+            )
+
+    def intake_issues(self) -> list[dict[str, Any]]:
+        """Records whose observed_at was given but did not parse as a timestamp (kept empty,
+        so they never win ``most_recent``): record id, field, issue and when it was seen. No
+        values: the text is in the source."""
+        return self.db.query(
+            f"SELECT record_id, field, issue, first_seen FROM {self.t.intake_issues} "
+            "ORDER BY record_id"
         )
 
     def _dangling_sql(self, new: str | None = None) -> str:
@@ -472,12 +674,18 @@ class Engine:
         self._table("tmp_input", f"SELECT * FROM {self._empty_input()} t WHERE FALSE")
         self.db.insert_rows("tmp_input", cols, rows)
         self._stage("tmp_input")
-        self._check_new("tmp_new", check_existing=True)
+        if self.et.versions:  # tmp_new: the new versions that are now their record's latest
+            self._take_versions(now, batch=False)
+        else:
+            self._check_new("tmp_new", check_existing=True)
+        self._note_intake("tmp_input", now)
         self._evidence(pairs, new="tmp_new")
         self._table(
             "tmp_touch", sql.touching_records(self.et, "tmp_new", self.t.records)
         )  # before inserting, so the new records only touch existing ones and themselves
         layout = sql.record_columns(self.et)
+        if self.et.versions:  # a record's earlier version gives way to its latest
+            self.db.delete_where(self.t.records, "record_id IN (SELECT record_id FROM tmp_new)")
         self.db.insert_select(
             self.t.records,
             f"SELECT {', '.join(quote_ident(c) for c in layout)} FROM tmp_new",
@@ -485,7 +693,18 @@ class Engine:
         )  # by name: a store whose columns are in another order still gets each value right
         # a block that grows too big now: its old records (at most max_block_size, all touched
         # above) are recomputed without its pairs, as a batch run would have it
-        self._note_oversized("tmp_new", now)
+        if self.et.versions:
+            self._note_oversized("tmp_versions_new", now, self.t.record_versions)
+        else:
+            self._note_oversized("tmp_new", now)
+        if self.et.versions and self.db.query("SELECT 1 AS x FROM tmp_oversized LIMIT 1"):
+            # an earlier version arriving late may make a block too big: its records now
+            # come into scope, as the new records' would
+            self.db.insert_select(
+                "tmp_touch",
+                f"SELECT record_id FROM ({sql.in_blocks(self.et, self.t.records, 'tmp_oversized')}) "
+                "x WHERE record_id NOT IN (SELECT record_id FROM tmp_touch)",
+            )
         if self.db.query("SELECT 1 AS x FROM tmp_oversized LIMIT 1"):
             # the records that lost a block's pairs are linked anew, as new records are: the
             # records their other rules link them to come into scope (a keyless record kept
@@ -630,7 +849,10 @@ class Engine:
         if et.corrects:
             cols.append(f"corrects AS {qi(et.corrects)}")
         cols += [qi(c) for c in et.compared_fields()]
-        self._table("tmp_reload", f"SELECT {', '.join(cols)} FROM {self.t.records}")
+        src = self.t.records
+        if et.versions and self.db.query(f"SELECT 1 AS x FROM {self.t.record_versions} LIMIT 1"):
+            src = self.t.record_versions  # every version, so that none is lost
+        self._table("tmp_reload", f"SELECT {', '.join(cols)} FROM {src}")
         return self.load_batch("tmp_reload", pairs=pairs, now=now)
 
     def _read_pairs(self, pairs: Any, new: str | None) -> list[tuple[str, str, float, str | None]]:
@@ -644,8 +866,8 @@ class Engine:
             if rel.startswith("tmp_"):
                 self._work.add(rel)
             cols = [r["column_name"] for r in self.db.query(
-                "SELECT column_name FROM information_schema.columns WHERE table_name = "
-                f"{quote_literal(rel)} ORDER BY ordinal_position"
+                "SELECT column_name FROM information_schema.columns WHERE lower(table_name) = "
+                f"lower({quote_literal(rel)}) ORDER BY ordinal_position"
             )]  # fmt: skip
         else:
             rows = [dict(r) for r in pairs]
@@ -726,6 +948,144 @@ class Engine:
                 e = "; ".join(bf_text(c[3:], r[c]) for c in bfs)
             out.append((r["a"], r["b"], float(r["p"]), e))
         return out
+
+    def _take_versions(self, now: datetime, *, batch: bool) -> None:
+        """``[intake] versions``: keep the staged rows in tmp_new as versions of their records,
+        and leave in tmp_new the versions that are now their record's latest (by observed_at).
+
+        A row equal to a stored version (or to another row) is a replay, taken once. Two
+        versions of one record with the same observed_at, or a record with several versions one
+        of which has no observed_at, cannot be ordered: refused. A version older than the
+        record's latest is kept as a version and changes nothing else (batch and incremental
+        runs agree whatever the order of arrival)."""
+        db, v = self.db, self.t.record_versions
+        cols = sql.record_columns(self.et)
+        qcols = ", ".join(quote_ident(c) for c in cols)
+        same = " AND ".join(
+            f"a.{quote_ident(c)} IS NOT DISTINCT FROM b.{quote_ident(c)}" for c in cols
+        )
+        bad = db.query(
+            "SELECT COUNT(*) AS n FROM tmp_new WHERE record_id IS NULL OR source IS NULL"
+        )
+        if bad[0]["n"]:
+            raise ValueError(f"{bad[0]['n']} record(s) have no record id or no source")
+        self._table("tmp_vin", f"SELECT DISTINCT {qcols} FROM tmp_new")
+        if not batch:  # replays of stored versions are taken once
+            self._table(
+                "tmp_vin",
+                f"SELECT * FROM tmp_vin a WHERE NOT EXISTS (SELECT 1 FROM {v} b WHERE {same})",
+            )
+        others = (
+            ""
+            if batch
+            else f" UNION ALL SELECT record_id, observed_at FROM {v} WHERE record_id IN (SELECT record_id FROM tmp_vin)"
+        )
+        every = f"(SELECT record_id, observed_at FROM tmp_vin{others}) x"
+        dup = db.query(
+            f"SELECT record_id FROM {every} GROUP BY record_id, observed_at HAVING COUNT(*) > 1 "
+            "ORDER BY record_id LIMIT 1"
+        )
+        if dup:
+            raise ValueError(
+                f"record {dup[0]['record_id']!r}: two versions with the same observed_at differ; "
+                "a version needs a later observed_at"
+            )
+        untimed = db.query(
+            f"SELECT record_id FROM {every} GROUP BY record_id HAVING COUNT(*) > 1 AND "
+            "COUNT(observed_at) < COUNT(*) ORDER BY record_id LIMIT 1"
+        )
+        if untimed:
+            raise ValueError(
+                f"record {untimed[0]['record_id']!r} has several versions and one has no "
+                "observed_at (or one that does not parse): its versions cannot be ordered"
+            )
+        if batch:
+            db.delete_where(v, "TRUE")
+        stamp = f"CAST({quote_literal(now.isoformat(sep=' '))} AS TIMESTAMP)"
+        db.insert_select(v, f"SELECT {qcols}, {stamp} FROM tmp_vin", columns=[*cols, "received_at"])
+        self._table("tmp_versions_new", "SELECT * FROM tmp_vin")
+        latest = (
+            f"SELECT {qcols} FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY record_id ORDER BY "
+            f"observed_at DESC NULLS LAST) AS rn FROM {v} WHERE record_id IN (SELECT record_id "
+            "FROM tmp_vin)) x WHERE rn = 1"
+        )
+        self._table(
+            "tmp_new",
+            f"SELECT * FROM ({latest}) a WHERE EXISTS (SELECT 1 FROM tmp_vin b WHERE "
+            "b.record_id = a.record_id AND b.observed_at IS NOT DISTINCT FROM a.observed_at)",
+        )
+
+    UNORDERED_SAME_TIME = "two versions with the same observed_at differ"
+    UNORDERED_NO_TIME = "several versions, and one has no observed_at (or one that does not parse)"
+
+    @_writes
+    def check_versions(self, records: Iterable[Mapping[str, Any]]) -> list[tuple[str, str | None]]:
+        """``[intake] versions``: what each record would be if they were added in this order,
+        each after the ones before it that are not refused, changing nothing: ``("new", None)``
+        (a record id not stored), ``("version", None)`` (later than the record's latest: it
+        replaces it), ``("late", None)`` (earlier: kept, changing nothing else), ``("replay",
+        None)`` (equal to a stored or earlier version: taken once) or ``("refused", reason)``
+        (it cannot be ordered). Records are compared as the engine stages them (trimmed, times
+        in UTC), so this says what ``add_records`` would do with each (``concilium ingest``
+        uses it to refuse one line, not the batch)."""
+        if not self.et.versions:
+            raise ValueError("check_versions is for an entity type with [intake] versions = true")
+        cols = self.et.input_columns()
+        rows = [[_text(r.get(c)) for c in cols] + [i] for i, r in enumerate(records)]
+        if not rows:
+            return []
+        self._table(
+            "tmp_vc_in",
+            f"SELECT *, CAST(NULL AS BIGINT) AS _ord FROM {self._empty_input()} t WHERE FALSE",
+        )
+        self.db.insert_rows("tmp_vc_in", [*cols, "_ord"], rows)
+        raw = sql.record_columns(self.et)[: 6 + len(self.et.compared_fields())]
+        staged = self.db.query(
+            f"SELECT * FROM ({sql.staged_raw(self.et, 'tmp_vc_in', ('_ord',))}) x ORDER BY _ord"
+        )
+        ids = sorted({r["record_id"] for r in staged if r["record_id"] is not None})
+        known: dict[str, list[tuple[Any, tuple]]] = {}
+        if ids:
+            lits = ", ".join(quote_literal(i) for i in ids)
+            for r in self.db.query(
+                f"SELECT {', '.join(quote_ident(c) for c in raw)} FROM {self.t.record_versions} "
+                f"WHERE record_id IN ({lits})"
+            ):
+                known.setdefault(r["record_id"], []).append(
+                    (r["observed_at"], tuple(r[c] for c in raw))
+                )
+        out: list[tuple[str, str | None]] = []
+        for r in staged:
+            rid, t, row = r["record_id"], r["observed_at"], tuple(r[c] for c in raw)
+            if rid is None or r["source"] is None:
+                out.append(("refused", "no record id or no source"))
+                continue
+            seen = known.setdefault(rid, [])
+            if any(row == v for _, v in seen):
+                out.append(("replay", None))
+            elif not seen:
+                seen.append((t, row))
+                out.append(("new", None))
+            elif t is None or any(w is None for w, _ in seen):
+                out.append(("refused", self.UNORDERED_NO_TIME))
+            elif any(w == t for w, _ in seen):
+                out.append(("refused", self.UNORDERED_SAME_TIME))
+            else:
+                late = t < max(w for w, _ in seen)
+                seen.append((t, row))
+                out.append(("late" if late else "version", None))
+        return out
+
+    def record_versions(self, record_id: str | None = None) -> list[dict[str, Any]]:
+        """``[intake] versions``: every version kept (of one record), oldest first, with when
+        it was received; the latest by observed_at is the record."""
+        if not self.et.versions:
+            return []
+        where = f"WHERE record_id = {quote_literal(record_id)}" if record_id is not None else ""
+        return self.db.query(
+            f"SELECT * FROM {self.t.record_versions} {where} ORDER BY record_id, observed_at "
+            "NULLS FIRST"
+        )
 
     def _check_new(self, table: str, *, check_existing: bool) -> None:
         bad = self.db.query(
@@ -838,7 +1198,8 @@ class Engine:
             "p.probability IS NOT NULL AND e.a = p.a AND e.b = p.b WHERE NOT "
             "EXISTS (SELECT 1 FROM tmp_refused x WHERE x.a = p.a AND x.b = p.b)",
         )
-        db.insert_select(self.t.values, "SELECT * FROM tmp_values")  # same columns, same order
+        db.insert_select(self.t.values, f"SELECT {', '.join(VALUE_COLUMNS)} FROM tmp_values",
+                         columns=VALUE_COLUMNS)  # fmt: skip
         db.insert_select(self.t.lineage, "SELECT * FROM tmp_lineage")
         db.insert_select(self.t.conflicts, "SELECT * FROM tmp_conflicts")
         db.insert_select(self.t.claims, "SELECT * FROM tmp_claims")
@@ -846,6 +1207,64 @@ class Engine:
             self.t.candidates,
             sql.candidates(et, self.t.records, self.t.entities, ids, bridge, "tmp_held", amb),
         )
+        self._golden(now, full=full)
+
+    def _golden(self, now: datetime, *, full: bool) -> None:
+        """Move each view's golden satellite on: the current row of an entity in scope ends
+        now if the entity is gone (merged away, or not reloaded) or anything in it changed,
+        and the entity's new row starts now.
+
+        The satellites' time never goes backwards: a ``now`` that is not later than their
+        latest change (a caller's ``now`` in the past, a clock stepped back, or two operations
+        at one instant) is taken as 1 microsecond after it, so that no row ends before it
+        starts and none is empty."""
+        db = self.db
+        latest = max(
+            (
+                r["t"]
+                for t in self.golden_tables.values()
+                for r in db.query(f"SELECT GREATEST(MAX(valid_from), MAX(valid_to)) AS t FROM {t}")
+                if r["t"] is not None
+            ),
+            default=None,
+        )
+        if latest is not None and now <= latest:
+            now = latest + timedelta(microseconds=1)
+        cols = [c for c, _ in sql.golden_layout(self.et)]
+        data = [c for c in cols if c not in sql.GOLDEN_TIMES]
+        same = " AND ".join(
+            f"c.{quote_ident(x)} IS NOT DISTINCT FROM n.{quote_ident(x)}" for x in data
+        )
+        stamp = f"CAST({quote_literal(now.isoformat(sep=' '))} AS TIMESTAMP)"
+        scope = (
+            "TRUE"
+            if full
+            else "entity_id IN (SELECT entity_id FROM tmp_old_entities UNION SELECT entity_id "
+            "FROM tmp_entities)"
+        )
+        for view, table in self.golden_tables.items():
+            self._table(
+                "tmp_gold_new",
+                sql.golden_rows(self.et, view, "tmp_values", "tmp_lineage", "tmp_entities"),
+            )
+            self._table("tmp_gold_cur", f"SELECT * FROM {table} WHERE valid_to IS NULL AND {scope}")
+            self._table(
+                "tmp_gold_end",
+                f"SELECT * FROM tmp_gold_cur c WHERE NOT EXISTS (SELECT 1 FROM tmp_gold_new n "
+                f"WHERE {same})",
+            )
+            db.delete_where(
+                table,
+                "valid_to IS NULL AND entity_id IN (SELECT entity_id FROM tmp_gold_end)",
+            )
+            ended = ", ".join(stamp if c == "valid_to" else quote_ident(c) for c in cols)
+            db.insert_select(table, f"SELECT {ended} FROM tmp_gold_end", columns=cols)
+            self._open_golden(
+                view,
+                f"SELECT * FROM tmp_gold_new n WHERE NOT EXISTS (SELECT 1 FROM tmp_gold_cur c "
+                f"WHERE {same})",
+                now,
+            )
 
     def _cluster(self, now: datetime, *, full: bool) -> None:
         """Cluster the scope (union-find over the edges) and give each cluster its stable id
@@ -1000,13 +1419,47 @@ class Engine:
         def n(sql_text: str) -> int:
             return int(self.db.query(sql_text)[0]["n"])
 
-        return {
+        out = {
             "records": n(f"SELECT COUNT(*) AS n FROM {self.t.records}"),
             "entities": n(f"SELECT COUNT(DISTINCT entity_id) AS n FROM {self.t.entities}"),
             "open_conflicts": n(f"SELECT COUNT(*) AS n FROM ({self._open_conflicts_sql()})"),
             "open_candidates": n(f"SELECT COUNT(*) AS n FROM ({self._open_candidates_sql()})"),
             "oversized_blocks": n(f"SELECT COUNT(*) AS n FROM {self.t.oversized_blocks}"),
+            "unparsed_observed_at": n(f"SELECT COUNT(*) AS n FROM {self.t.intake_issues}"),
         }
+        if self.et.references:
+            out["unresolved_references"] = n(
+                f"SELECT COUNT(*) AS n FROM ({self._references_sql()}) x WHERE status <> 'resolved'"
+            )
+        if self.et.typed_attributes:  # view values whose text does not cast to the datatype
+            out["uncast_values"] = sum(sum(f["values"].values()) for f in self.cast_failures())
+        return out
+
+    def _references_sql(self) -> str:
+        section = definition_sections(self.et, self._norm_keys).get("references") or {}
+        return sql.references(self.et.name, _reference_states(self.db, section))
+
+    def references(self) -> list[dict[str, Any]]:
+        """Each reference of this type's records, resolved to the referenced type's stable
+        entity id as of now (``<type>__references``): record_id, field, referenced_type,
+        entity_id, resolved_by (``record_id``, ``key``, ``entity_id`` or ``alias``) and status
+        (``resolved``, or why not: ``not_found``, ``ambiguous`` (a key in several entities),
+        ``type_missing``, ``incomparable``). A record with no value in a field has no
+        reference there."""
+        if not self.et.references:
+            return []
+        return self.db.query(
+            f"SELECT * FROM ({self._references_sql()}) x ORDER BY record_id, field"
+        )
+
+    def unresolved_references(self) -> list[dict[str, Any]]:
+        """The references that do not resolve, by record id and field (never by value), with
+        the reason."""
+        return [
+            {k: r[k] for k in ("record_id", "field", "referenced_type", "status")}
+            for r in self.references()
+            if r["status"] != "resolved"
+        ]
 
     def oversized_blocks(self) -> list[dict[str, Any]]:
         """Blocks with more than ``max_block_size`` records, which no rule compares pairwise:
@@ -1017,6 +1470,45 @@ class Engine:
             f"SELECT block_id, block, size, rules, first_seen FROM {self.t.oversized_blocks} "
             "ORDER BY size DESC, block_id, block"
         )
+
+    def cast_failures(self) -> list[dict[str, Any]]:
+        """For each attribute with a datatype: how many records give a text that does not cast
+        to it (``records``), and how many view values do not, per view (``values``). Counts
+        only: the values are in the records, for the caller to read under its own rules
+        (``uncast_records`` gives the record ids)."""
+        out = []
+        for a in self.et.typed_attributes:
+            col = sql.TYPED_COLUMNS[datatype_kind(a.datatype)][0]
+            per_view = {
+                r["view"]: int(r["n"])
+                for r in self.db.query(
+                    f"SELECT view, COUNT(*) AS n FROM {self.t.values} WHERE attribute = "
+                    f"{quote_literal(a.name)} AND value IS NOT NULL AND {col} IS NULL GROUP BY view"
+                )
+            }
+            out.append(
+                {
+                    "attribute": a.name,
+                    "datatype": a.datatype,
+                    "records": len(self.uncast_records(a.name)),
+                    "values": {v.name: per_view.get(v.name, 0) for v in self.et.views},
+                }
+            )
+        return out
+
+    def uncast_records(self, attribute: str) -> list[str]:
+        """The records whose text for ``attribute`` does not cast to its datatype."""
+        dt = self.et.datatype_of(attribute)
+        if dt == "text":
+            return []
+        c = f"r.{quote_ident(attribute)}"
+        return [
+            r["record_id"]
+            for r in self.db.query(
+                f"SELECT r.record_id FROM {self.t.records} r WHERE {c} IS NOT NULL AND "
+                f"{sql.typed(c, dt)} IS NULL ORDER BY r.record_id"
+            )
+        ]
 
     def match_evidence(self, a: str, b: str) -> dict[str, Any] | None:
         """What the matcher said about two records, if it said anything: the probability, its
@@ -1092,6 +1584,53 @@ class Engine:
         return self.db.query(
             "SELECT entity_id, attribute, value, rule, decision_id, status, conflict_id, "
             f"changed_at FROM {self.t.values} WHERE {where} ORDER BY entity_id, attribute"
+        )
+
+    def export(
+        self,
+        out: str | Path,
+        *,
+        types: Sequence[str] | None = None,
+        format: str | None = None,
+    ) -> dict[str, int]:
+        """Write the store's outputs (every type's golden satellites, references and id
+        registry) to a separate DuckDB file or Parquet directory for a warehouse to read
+        (see ``concilium.export``), through this engine's connection: the way to export while
+        this process keeps the store open, which no other process can open then."""
+        from .export import export
+
+        return export(self.db, out, types=types, format=format)
+
+    def golden(
+        self,
+        view: str,
+        entity_id: str | None = None,
+        *,
+        as_of: datetime | None = None,
+        history: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Rows of the view's golden satellite (``<type>__golden_<view>``): by default each
+        entity's current row; ``as_of``: the rows valid at that time (the engine's time);
+        ``history``: every row. With ``entity_id``, that entity only: for the current row an
+        old id (an alias) finds the entity that absorbed it; for history, its own rows."""
+        if view not in self.golden_tables:
+            raise ValueError(
+                f"{self.et.name} has no view {view!r}; its views are {', '.join(self.golden_tables)}"
+            )
+        table = self.golden_tables[view]
+        where = []
+        if as_of is not None:
+            t = f"CAST({quote_literal(as_of.isoformat(sep=' '))} AS TIMESTAMP)"
+            where.append(f"valid_from <= {t} AND (valid_to IS NULL OR valid_to > {t})")
+        elif not history:
+            where.append("valid_to IS NULL")
+        if entity_id is not None:
+            if as_of is None and not history:
+                entity_id = self.current_id(entity_id) or entity_id
+            where.append(f"entity_id = {quote_literal(entity_id)}")
+        return self.db.query(
+            f"SELECT * FROM {table} WHERE {' AND '.join(where) or 'TRUE'} "
+            "ORDER BY entity_id, valid_from"
         )
 
     def lineage(self, view: str, entity_id: str, attribute: str) -> list[str]:
@@ -1775,6 +2314,22 @@ class Engine:
         }.items():
             rows = self.db.query(f"SELECT {cols} FROM {table}")
             out[table] = [tuple(r.values()) for r in rows]
+        if self.et.references:
+            out[self.t.references] = [tuple(r.values()) for r in self.references()]
+        if self.et.versions:
+            out[self.t.record_versions] = [
+                tuple(r.values())
+                for r in self.db.query(
+                    f"SELECT record_id, observed_at FROM {self.t.record_versions}"
+                )
+            ]
+        for table in self.golden_tables.values():  # the current rows, without their times
+            out[table] = [
+                tuple(tuple(x) if isinstance(x, list) else x for x in r.values())
+                for r in self.db.query(
+                    f"SELECT * EXCLUDE (valid_from, valid_to) FROM {table} WHERE valid_to IS NULL"
+                )
+            ]
         if canonical:
             out = self._canonical(out)
         return {t: sorted(rows, key=_sort_key) for t, rows in out.items()}
@@ -1801,6 +2356,13 @@ class Engine:
             (conf[c], v, m(e, ent), a, d) for c, v, e, a, d in snap[self.t.conflicts]
         ]
         out[self.t.claims] = [(m(c, conf), *rest) for c, *rest in snap[self.t.claims]]
+        for table in self.golden_tables.values():
+            out[table] = [(m(e, ent), *rest) for e, *rest in snap[table]]
+        if self.t.references in snap:  # a reference to this type's own entities is renamed too
+            out[self.t.references] = [
+                (r, f, t, m(e, ent) if t == self.et.name else e, *rest)
+                for r, f, t, e, *rest in snap[self.t.references]
+            ]
         return out
 
     def to_rdf(self, base: str = "urn:concilium:"):
@@ -1810,6 +2372,12 @@ class Engine:
 
 
 LAYOUT = "record layout"
+# the columns of <type>__values, inserted by name (a store made before the typed columns has
+# them at the end)
+VALUE_COLUMNS = [
+    "view", "entity_id", "attribute", "value", "rule", "decision_id", "status", "conflict_id",
+    "changed_at", "nvalue", *(c for c, _ in sql.TYPED_COLUMNS.values()),
+]  # fmt: skip
 
 
 def definition_sections(et: EntityType, norm_keys: Mapping[str, str]) -> dict[str, Any]:
@@ -1824,7 +2392,7 @@ def definition_sections(et: EntityType, norm_keys: Mapping[str, str]) -> dict[st
         return "builtin:text" if name is None else norm_keys[name]
 
     pr = et.probabilistic
-    return {
+    out = {
         "fields": {
             "record_id": et.record_id,
             "source": et.source,
@@ -1868,6 +2436,72 @@ def definition_sections(et: EntityType, norm_keys: Mapping[str, str]) -> dict[st
         "views": {v.name: {"only_confirmed": v.only_confirmed} for v in et.views},
         LAYOUT: sql.record_columns(et),
     }
+    # sections that only a definition using them has, so that a store made before them opens
+    if et.typed_attributes:
+        out["datatypes"] = {a.name: a.datatype for a in et.typed_attributes}
+    if et.versions:
+        out["intake"] = {"versions": True}
+    if et.references:  # what <type>__references is made from (also by the referenced type)
+        out["references"] = {
+            r.field: {
+                "type": r.type,
+                "by": r.by,
+                **(
+                    {
+                        "normal form": {
+                            "normaliser": norm_id(r.field, et.normaliser_of(r.field)),
+                            "word replacements": [list(x) for x in et.replacements],
+                        }
+                    }
+                    if r.by == "key"
+                    else {}
+                ),
+            }
+            for r in et.references
+        }
+    return out
+
+
+def _definition_types(db: Backend) -> list[str]:
+    """The entity types whose definition the store keeps."""
+    rows = db.query(
+        "SELECT DISTINCT table_name FROM information_schema.tables WHERE table_name LIKE "
+        "'%\\_\\_definition' ESCAPE '\\' ORDER BY table_name"
+    )
+    return [r["table_name"][: -len("__definition")] for r in rows]
+
+
+def _stored_sections(db: Backend, type_name: str) -> dict[str, Any] | None:
+    table = f"{type_name}__definition"
+    if not db.has_table(table):
+        return None
+    rows = db.query(f"SELECT section, content FROM {table}")
+    return {r["section"]: json.loads(r["content"]) for r in rows}
+
+
+def _reference_states(db: Backend, section: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Each reference of a stored ``references`` section, with whether it can be resolved:
+    ``ok``, ``type_missing`` (the referenced type has no tables in this store yet) or
+    ``incomparable`` (by key: the referenced type normalises its key another way, as its stored
+    definition says, or its key has several fields)."""
+    out = []
+    for field, r in sorted(section.items()):
+        t, by, state = r["type"], r["by"], "ok"
+        if not (db.has_table(f"{t}__records") and db.has_table(f"{t}__entities")):
+            state = "type_missing"
+        elif by == "entity_id" and not db.has_table(f"{t}__aliases"):
+            state = "type_missing"
+        elif by == "key":
+            theirs = _stored_sections(db, t) or {}
+            keys = (theirs.get("key") or {}).get("fields") or []
+            norms = theirs.get("normalisers") or {}
+            form = r["normal form"]
+            same = len(keys) == 1 and norms.get(keys[0]) == form["normaliser"]
+            if same and form["normaliser"] == "builtin:text":
+                same = (norms.get("word replacements") or []) == form["word replacements"]
+            state = "ok" if same else "incomparable"
+        out.append({"field": field, "type": t, "by": by, "state": state})
+    return out
 
 
 def _canon(x: Any) -> str:

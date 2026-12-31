@@ -1,0 +1,12 @@
+# CQ17 For entity E in view W, which attributes have a typed value (a number, a date, a timestamp, a boolean), and what is it next to its text?
+# Parameters: ?entity ?viewLabel
+PREFIX mdm: <https://w3id.org/concilium/core#>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+
+SELECT ?attribute ?text ?typed ?datatype WHERE {
+  ?v a mdm:ViewValue ; mdm:aboutEntity ?entity ; mdm:inView/skos:prefLabel ?viewLabel ;
+     mdm:attribute ?attribute ; rdf:value ?text ; mdm:typedValue ?typed .
+  BIND (DATATYPE(?typed) AS ?datatype)
+}
+ORDER BY ?attribute

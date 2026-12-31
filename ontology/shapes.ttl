@@ -161,6 +161,11 @@ mdmsh:ViewValueShape
     sh:property [ sh:path rdf:value ; sh:minCount 1 ; sh:maxCount 1 ] ;
     sh:property [ sh:path prov:wasDerivedFrom ; sh:minCount 1 ; sh:class mdm:SourceRecord ;
                   sh:message "A view value has lineage to at least one source record." ] ;
+    sh:property [ sh:path mdm:typedValue ; sh:maxCount 1 ;
+                  sh:or ( [ sh:datatype xsd:integer ] [ sh:datatype xsd:decimal ]
+                          [ sh:datatype xsd:date ] [ sh:datatype xsd:dateTime ]
+                          [ sh:datatype xsd:boolean ] ) ;
+                  sh:message "A view value has at most one typed value: an integer, a decimal, a date, a timestamp or a boolean." ] ;
     sh:property [ sh:path prov:generatedAtTime ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:dateTime ] ;
     sh:property [
         sh:path mdm:selectedBy ; sh:minCount 1 ; sh:maxCount 1 ;
@@ -206,3 +211,24 @@ mdmsh:RevisionShape
               $this mdm:supersedes ?old .
               FILTER NOT EXISTS { $this mdm:resolves ?item . ?old mdm:resolves ?item . }
             }""" ] .
+
+# A reference comes from one record and field, names one entity type, and says how it was
+# resolved: a resolved one refers to exactly one entity, an unresolved one to none.
+mdmsh:ReferenceShape
+    a sh:NodeShape ;
+    sh:targetClass mdm:Reference ;
+    sh:property [ sh:path mdm:fromRecord ; sh:minCount 1 ; sh:maxCount 1 ; sh:class mdm:SourceRecord ] ;
+    sh:property [ sh:path mdm:referenceField ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path mdm:referencedType ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path mdm:resolution ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:in ( mdm:byRecordId mdm:byBusinessKey mdm:byEntityId mdm:byAlias
+                          mdm:notFound mdm:ambiguousKey mdm:typeMissing mdm:incomparableKey ) ] ;
+    sh:or (
+        [ sh:property [ sh:path mdm:resolution ;
+                        sh:in ( mdm:byRecordId mdm:byBusinessKey mdm:byEntityId mdm:byAlias ) ] ;
+          sh:property [ sh:path mdm:refersTo ; sh:minCount 1 ; sh:maxCount 1 ; sh:class mdm:Entity ] ]
+        [ sh:property [ sh:path mdm:resolution ;
+                        sh:in ( mdm:notFound mdm:ambiguousKey mdm:typeMissing mdm:incomparableKey ) ] ;
+          sh:property [ sh:path mdm:refersTo ; sh:maxCount 0 ] ]
+    ) ;
+    sh:message "A resolved reference refers to exactly one entity; an unresolved one to none." .
