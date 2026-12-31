@@ -1,0 +1,242 @@
+@prefix dbt:  <https://w3id.org/concilium/dbt#> .
+@prefix dbtsh: <https://w3id.org/concilium/dbt-shapes#> .
+@prefix mdl:  <https://w3id.org/concilium/model#> .
+@prefix rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh:   <http://www.w3.org/ns/shacl#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+
+# SHACL shapes for a dbt PROJECT against its MODEL (design, section 7, "Validated through the
+# ontology"). They run on the model's RDF form (the elements a generation takes) joined with the
+# project's (concilium.dbt_check.manifest_graph): `concilium model check model.toml --dbt DIR`.
+#
+# - every hub has exactly one hub model, with unique and not_null tests on its hash key;
+# - every link has exactly one link model, which depends on the hub model of each hub it joins,
+#   and has a relationships test to each;
+# - every satellite has exactly one satellite model, incremental (insert-only), with a
+#   relationships test to its parent's model;
+# - every point-in-time table has exactly one model;
+# - every attribute has its column in its owner's vault model, in the contract type the model
+#   declares (the one cast rule), and every vault model enforces its contract;
+# - every check has its tests: required -> not_null, unique -> unique, values ->
+#   accepted_values, a datatype other than text -> a cast count (concilium_casts);
+# - every model, column, source and test of the project implements an element of the model
+#   (meta.concilium): one that implements nothing, or something the model does not have, is
+#   drift (MQ11).
+#
+# Messages are plain words; the check prefixes the element or dbt node they are about.
+
+dbtsh:prefixes
+    sh:declare [ sh:prefix "dbt" ; sh:namespace "https://w3id.org/concilium/dbt#"^^xsd:anyURI ] ,
+               [ sh:prefix "mdl" ; sh:namespace "https://w3id.org/concilium/model#"^^xsd:anyURI ] ,
+               [ sh:prefix "rdfs" ; sh:namespace "http://www.w3.org/2000/01/rdf-schema#"^^xsd:anyURI ] .
+
+#################################################################
+# One dbt model per element
+
+dbtsh:HubShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Hub ;
+    sh:property [
+        sh:path [ sh:inversePath dbt:implements ] ;
+        sh:qualifiedValueShape [ sh:class dbt:Model ; sh:property [ sh:path dbt:role ; sh:hasValue "hub" ] ] ;
+        sh:qualifiedMinCount 1 ;
+        sh:message "has no hub model in the dbt project" ] ;
+    sh:property [
+        sh:path [ sh:inversePath dbt:implements ] ;
+        sh:qualifiedValueShape [ sh:class dbt:Model ; sh:property [ sh:path dbt:role ; sh:hasValue "hub" ] ] ;
+        sh:qualifiedMaxCount 1 ;
+        sh:message "has more than one hub model in the dbt project" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "its hub model {?mname} has no {?kind} test on its hash key {?cname}" ;
+        sh:select """
+            SELECT $this ?mname ?cname ?kind WHERE {
+                ?m a dbt:Model ; dbt:implements $this ; dbt:role "hub" ; dbt:name ?mname ;
+                   dbt:hasColumn ?c .
+                ?c dbt:role "hash_key" ; dbt:name ?cname .
+                { BIND ("unique" AS ?kind) } UNION { BIND ("not_null" AS ?kind) }
+                FILTER NOT EXISTS { ?t a dbt:Test ; dbt:onColumn ?c ; dbt:testKind ?kind }
+            }""" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "its hub model {?mname} has no hash key column" ;
+        sh:select """
+            SELECT $this ?mname WHERE {
+                ?m a dbt:Model ; dbt:implements $this ; dbt:role "hub" ; dbt:name ?mname .
+                FILTER NOT EXISTS { ?m dbt:hasColumn/dbt:role "hash_key" }
+            }""" ] .
+
+dbtsh:LinkShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Link, mdl:TransactionLink ;
+    sh:property [
+        sh:path [ sh:inversePath dbt:implements ] ;
+        sh:qualifiedValueShape [ sh:class dbt:Model ; sh:property [ sh:path dbt:role ; sh:hasValue "link" ] ] ;
+        sh:qualifiedMinCount 1 ;
+        sh:message "has no link model in the dbt project" ] ;
+    sh:property [
+        sh:path [ sh:inversePath dbt:implements ] ;
+        sh:qualifiedValueShape [ sh:class dbt:Model ; sh:property [ sh:path dbt:role ; sh:hasValue "link" ] ] ;
+        sh:qualifiedMaxCount 1 ;
+        sh:message "has more than one link model in the dbt project" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "its link model {?mname} does not depend on the hub model of {?hname}" ;
+        sh:select """
+            SELECT $this ?mname ?hname WHERE {
+                ?m a dbt:Model ; dbt:implements $this ; dbt:role "link" ; dbt:name ?mname .
+                $this mdl:hasReference/mdl:hub ?h . ?h rdfs:label ?hname .
+                ?hm a dbt:Model ; dbt:implements ?h ; dbt:role "hub" .
+                FILTER NOT EXISTS { ?m dbt:dependsOn ?hm }
+            }""" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "its link model {?mname} has no {?kind} test on its hash key {?cname}" ;
+        sh:select """
+            SELECT $this ?mname ?cname ?kind WHERE {
+                ?m a dbt:Model ; dbt:implements $this ; dbt:role "link" ; dbt:name ?mname ;
+                   dbt:hasColumn ?c .
+                ?c dbt:role "hash_key" ; dbt:name ?cname .
+                { BIND ("unique" AS ?kind) } UNION { BIND ("not_null" AS ?kind) }
+                FILTER NOT EXISTS { ?t a dbt:Test ; dbt:onColumn ?c ; dbt:testKind ?kind }
+            }""" ] .
+
+dbtsh:ReferenceShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Reference ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "its link model {?mname} has no relationships test from its column to the hub model {?hmname}" ;
+        sh:select """
+            SELECT $this ?mname ?hmname WHERE {
+                ?l mdl:hasReference $this . $this mdl:hub ?h .
+                ?m a dbt:Model ; dbt:implements ?l ; dbt:role "link" ; dbt:name ?mname .
+                ?hm a dbt:Model ; dbt:implements ?h ; dbt:role "hub" ; dbt:name ?hmname .
+                FILTER NOT EXISTS {
+                    ?m dbt:hasColumn ?c . ?c dbt:implements $this .
+                    ?t dbt:onColumn ?c ; dbt:testKind "relationships" ; dbt:refTo ?hm
+                }
+            }""" ] .
+
+dbtsh:SatelliteShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Satellite ;
+    sh:property [
+        sh:path [ sh:inversePath dbt:implements ] ;
+        sh:qualifiedValueShape [ sh:class dbt:Model ; sh:property [ sh:path dbt:role ; sh:hasValue "satellite" ] ] ;
+        sh:qualifiedMinCount 1 ;
+        sh:message "has no satellite model in the dbt project" ] ;
+    sh:property [
+        sh:path [ sh:inversePath dbt:implements ] ;
+        sh:qualifiedValueShape [ sh:class dbt:Model ; sh:property [ sh:path dbt:role ; sh:hasValue "satellite" ] ] ;
+        sh:qualifiedMaxCount 1 ;
+        sh:message "has more than one satellite model in the dbt project" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "its satellite model {?mname} is not incremental (a satellite is insert-only)" ;
+        sh:select """
+            SELECT $this ?mname WHERE {
+                ?m a dbt:Model ; dbt:implements $this ; dbt:role "satellite" ; dbt:name ?mname ;
+                   dbt:materialized ?how .
+                FILTER (?how != "incremental")
+            }""" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "its satellite model {?mname} does not depend on, or has no relationships test to, its parent's model {?pname}" ;
+        sh:select """
+            SELECT $this ?mname ?pname WHERE {
+                ?m a dbt:Model ; dbt:implements $this ; dbt:role "satellite" ; dbt:name ?mname .
+                $this mdl:parent ?p .
+                ?pm a dbt:Model ; dbt:implements ?p ; dbt:role ?prole ; dbt:name ?pname .
+                FILTER (?prole IN ("hub", "link"))
+                FILTER (NOT EXISTS { ?m dbt:dependsOn ?pm } || NOT EXISTS {
+                    ?t dbt:onModel ?m ; dbt:testKind "relationships" ; dbt:refTo ?pm })
+            }""" ] .
+
+dbtsh:PointInTimeShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:PointInTime ;
+    sh:property [
+        sh:path [ sh:inversePath dbt:implements ] ;
+        sh:qualifiedValueShape [ sh:class dbt:Model ; sh:property [ sh:path dbt:role ; sh:hasValue "pit" ] ] ;
+        sh:qualifiedMinCount 1 ;
+        sh:qualifiedMaxCount 1 ;
+        sh:message "has not exactly one point-in-time model in the dbt project" ] .
+
+#################################################################
+# Columns, contracts and tests
+
+dbtsh:AttributeShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Attribute ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "no column of {?mname} implements it with the contract type {?want}" ;
+        sh:select """
+            SELECT $this ?mname ?want WHERE {
+                ?owner mdl:hasAttribute $this . $this dbt:expectedType ?want .
+                ?m a dbt:Model ; dbt:implements ?owner ; dbt:role ?role ; dbt:name ?mname .
+                { ?owner a mdl:Satellite . BIND ("satellite" AS ?r) }
+                UNION { ?owner a mdl:TransactionLink . BIND ("link" AS ?r) }
+                UNION { ?owner a mdl:Link . BIND ("link_satellite" AS ?r) }
+                FILTER (?role = ?r)
+                FILTER NOT EXISTS { ?m dbt:hasColumn ?c . ?c dbt:implements $this ; dbt:dataType ?want }
+            }""" ] .
+
+dbtsh:ContractShape
+    a sh:NodeShape ;
+    sh:targetClass dbt:Model ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "has no enforced contract: dbt would build it with columns or types the model does not declare" ;
+        sh:select """
+            SELECT $this WHERE {
+                $this dbt:role ?role ; dbt:contractEnforced false .
+                FILTER (?role IN ("hub", "link", "satellite", "link_satellite"))
+            }""" ] .
+
+dbtsh:CheckShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Check ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "has no {?kind} test on {?mname}" ;
+        sh:select """
+            SELECT $this ?mname ?kind WHERE {
+                $this mdl:target ?a .
+                ?m dbt:hasColumn ?c ; dbt:role ?role ; dbt:name ?mname . ?c dbt:implements ?a .
+                FILTER (?role IN ("satellite", "link", "link_satellite"))
+                { $this mdl:required true . BIND ("not_null" AS ?kind) }
+                UNION { $this mdl:unique true . BIND ("unique" AS ?kind) }
+                UNION { $this mdl:allowedValue ?v . BIND ("accepted_values" AS ?kind) }
+                FILTER NOT EXISTS { ?t dbt:onColumn ?c ; dbt:testKind ?kind ; dbt:implements $this }
+            }""" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "has no cast test (concilium_casts) for its datatype {?dt}: the rows whose text is not one would go uncounted" ;
+        sh:select """
+            SELECT $this ?dt WHERE {
+                $this mdl:target ?a ; mdl:datatype ?dt .
+                FILTER (?dt != "text")
+                FILTER NOT EXISTS { ?t a dbt:Test ; dbt:testKind "concilium_casts" ; dbt:implements ?a }
+            }""" ] .
+
+#################################################################
+# Drift: every dbt node traces back to an element (MQ11)
+
+dbtsh:TracedShape
+    a sh:NodeShape ;
+    sh:targetClass dbt:Model, dbt:Test, dbt:Source, dbt:Column ;
+    sh:property [
+        sh:path dbt:implements ;
+        sh:minCount 1 ;
+        sh:message "implements no element of the model (it has no meta.concilium): drift; add the element to the model and generate again, or remove the node" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "implements {?e}, which is not an element of the model (or not one that is generated): drift" ;
+        sh:select """
+            SELECT $this ?e WHERE {
+                $this dbt:implements ?e .
+                FILTER NOT EXISTS { ?e a ?any }
+            }""" ] .

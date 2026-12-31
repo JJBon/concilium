@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
+from pathlib import Path
 
 from .config import EntityType
 from .engine import DefinitionChanged, Engine
@@ -207,6 +209,24 @@ def main(argv: list[str] | None = None) -> int:
         "--data",
         help="where the project reads the source files (default: the model's directory, "
         "relative to --out)",
+    )
+    mk.add_argument(
+        "--dbt",
+        metavar="DIR",
+        help="also check the dbt project in DIR against the model (its target/manifest.json, "
+        "from dbt parse): every element has its models, columns and tests, and every dbt node "
+        "traces back to an element",
+    )
+    mk.add_argument(
+        "--parse",
+        action="store_true",
+        help="with --dbt: run dbt parse in DIR first (needs concilium[dbt]), so a hand edit is seen",
+    )
+    mk.add_argument(
+        "--tests",
+        action="store_true",
+        help="with --dbt: per attribute, the data tests that apply to it and how many rows broke "
+        "each at the last run (MQ06; counts only)",
     )
     me = msub.add_parser(
         "entities",
@@ -524,6 +544,10 @@ def _model(args) -> int:
             except Exception as e:  # nothing half-written is left
                 print(f"error: cannot write {args.rdf}: {e}", file=sys.stderr)
                 return 2
+        if args.dbt:
+            done = _model_check_dbt(m, args)
+            if done:
+                return done
         return 0 if result.conforms else 1
 
     if args.model_cmd in ("entities", "load"):
@@ -582,6 +606,45 @@ def _model(args) -> int:
         print(f"# wrote {out}", file=sys.stderr)
     print(format_suggestion(s), file=sys.stderr)
     return 0
+
+
+def _model_check_dbt(m, args) -> int:
+    """``model check --dbt``: 0 when the project matches the model, 1 when not, 2 on an error."""
+    import subprocess
+
+    from . import dbt_check
+
+    if args.parse:
+        dbt = shutil.which("dbt") or str(Path(sys.executable).with_name("dbt"))
+        try:
+            done = subprocess.run(
+                [dbt, "parse"], cwd=args.dbt, capture_output=True, text=True, timeout=600,
+                env={**os.environ, "DBT_PROFILES_DIR": str(Path(args.dbt).resolve())},
+            )  # fmt: skip
+        except OSError as e:
+            print(
+                f"error: cannot run dbt parse (pip install 'concilium[dbt]'): {e}", file=sys.stderr
+            )
+            return 2
+        if done.returncode != 0:
+            tail = "\n".join(done.stdout.splitlines()[-15:])
+            print(f"error: dbt parse failed in {args.dbt}:\n{tail}", file=sys.stderr)
+            return 2
+    try:
+        r = dbt_check.check_dbt(m, args.dbt)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    print(dbt_check.format_dbt_check(m, args.dbt, r))
+    if args.tests and r.conforms:
+        drafts = any("drafts" in n for n in r.notes)
+        rows = dbt_check.data_tests(dbt_check.joined_graph(m, args.dbt, allow_drafts=drafts))
+        print(f"Data tests per attribute (MQ06; {len(rows)}):")
+        for x in rows:
+            ran = x["status"] or "not run"
+            broke = "" if x["failures"] is None else f", {x['failures']} rows broke it"
+            print(f"  - {x['owner']}.{x['attribute']}: {x['kind']} ({ran}{broke})")
+    return 0 if r.conforms else 1
 
 
 def _model_store(args) -> int:

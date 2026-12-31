@@ -1,0 +1,79 @@
+@prefix dbt:  <https://w3id.org/concilium/dbt#> .
+@prefix mdm:  <https://w3id.org/concilium/core#> .
+@prefix owl:  <http://www.w3.org/2002/07/owl#> .
+@prefix rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+
+# The dbt module of Concilium: a dbt project's models, columns, sources and data tests, as
+# concilium.dbt_check.manifest_graph maps them from dbt's target/manifest.json (and the last
+# run's target/run_results.json), so that the shapes in dbt-shapes.ttl can check the project
+# against the model it implements (MQ06, MQ11). Each node names the model element it implements
+# (dbt:implements, from its meta.concilium). Only the counts of a run are mapped, never a row.
+
+<https://w3id.org/concilium/dbt>
+    a owl:Ontology ;
+    rdfs:label "Concilium dbt module"@en ;
+    dcterms:license <https://www.apache.org/licenses/LICENSE-2.0> ;
+    owl:versionInfo "0.0.1" ;
+    owl:imports <https://w3id.org/concilium/model> .
+
+dbt:Model a owl:Class ; rdfs:label "dbt model"@en ;
+    rdfs:comment "A model of the dbt project (a SQL file and its properties)."@en ;
+    mdm:answers "MQ11" .
+dbt:Column a owl:Class ; rdfs:label "dbt column"@en ;
+    rdfs:comment "A column a dbt model describes, with its contract data type."@en ;
+    mdm:answers "MQ06", "MQ11" .
+dbt:Source a owl:Class ; rdfs:label "dbt source"@en ;
+    rdfs:comment "A source table of the dbt project: a file of the model's sources, or a table of a Concilium export."@en ;
+    mdm:answers "MQ11" .
+dbt:Test a owl:Class ; rdfs:label "dbt data test"@en ;
+    rdfs:comment "A data test of the dbt project, on a model or one of its columns."@en ;
+    mdm:answers "MQ06", "MQ11" .
+dbt:ModelAsWhole a owl:Class ; rdfs:label "the model as a whole"@en ;
+    rdfs:comment "The model's base IRI: what the project's own helpers (its settings, the time spine) implement."@en ;
+    mdm:answers "MQ11" .
+
+dbt:implements a owl:ObjectProperty ; rdfs:label "implements"@en ;
+    rdfs:comment "The model element a dbt node implements (its meta.concilium)."@en ;
+    mdm:answers "MQ11" .
+dbt:role a owl:DatatypeProperty ; rdfs:label "role"@en ;
+    rdfs:comment "What the node is for the element it implements: hub, link, satellite, hash_key, attribute, test, ... (its meta.concilium_role)."@en ;
+    mdm:answers "MQ11" .
+dbt:name a owl:DatatypeProperty ; rdfs:label "name"@en ;
+    rdfs:comment "The node's dbt name."@en ; mdm:answers "MQ06", "MQ11" .
+dbt:file a owl:DatatypeProperty ; rdfs:label "file"@en ;
+    rdfs:comment "The file of the project that defines the node."@en ; mdm:answers "MQ11" .
+dbt:materialized a owl:DatatypeProperty ; rdfs:label "materialized"@en ;
+    rdfs:comment "How dbt builds the model: view, table, incremental."@en ; mdm:answers "MQ11" .
+dbt:contractEnforced a owl:DatatypeProperty ; rdfs:label "contract enforced"@en ;
+    rdfs:comment "Whether dbt refuses to build the model when its columns or types differ from its contract."@en ;
+    rdfs:range xsd:boolean ; mdm:answers "MQ11" .
+dbt:dependsOn a owl:ObjectProperty ; rdfs:label "depends on"@en ;
+    rdfs:comment "A model of the project this model is built after (ref)."@en ; mdm:answers "MQ11" .
+dbt:hasColumn a owl:ObjectProperty ; rdfs:label "has column"@en ;
+    rdfs:domain dbt:Model ; rdfs:range dbt:Column ; mdm:answers "MQ06", "MQ11" .
+dbt:dataType a owl:DatatypeProperty ; rdfs:label "data type"@en ;
+    rdfs:comment "The column's contract data type, upper case (DECIMAL(8, 2))."@en ; mdm:answers "MQ11" .
+dbt:expectedType a owl:DatatypeProperty ; rdfs:label "expected type"@en ;
+    rdfs:comment "An attribute's contract type under the one strict cast (concilium.datatypes.sql_type): added when the check joins the graphs."@en ;
+    mdm:answers "MQ11" .
+dbt:testKind a owl:DatatypeProperty ; rdfs:label "test kind"@en ;
+    rdfs:comment "The generic test: not_null, unique, relationships, accepted_values, concilium_casts, concilium_none."@en ;
+    mdm:answers "MQ06" .
+dbt:onModel a owl:ObjectProperty ; rdfs:label "on model"@en ;
+    rdfs:domain dbt:Test ; rdfs:range dbt:Model ; mdm:answers "MQ06" .
+dbt:onColumn a owl:ObjectProperty ; rdfs:label "on column"@en ;
+    rdfs:domain dbt:Test ; rdfs:range dbt:Column ; mdm:answers "MQ06" .
+dbt:refTo a owl:ObjectProperty ; rdfs:label "refers to"@en ;
+    rdfs:comment "The other model a test reads (the parent model of a relationships test)."@en ;
+    mdm:answers "MQ11" .
+dbt:severity a owl:DatatypeProperty ; rdfs:label "severity"@en ;
+    rdfs:comment "error (a failure stops the build) or warn (it is counted)."@en ; mdm:answers "MQ06" .
+dbt:status a owl:DatatypeProperty ; rdfs:label "status"@en ;
+    rdfs:comment "The node's status at the last run: pass, warn, fail, error, success, skipped."@en ;
+    mdm:answers "MQ06" .
+dbt:failures a owl:DatatypeProperty ; rdfs:label "failures"@en ;
+    rdfs:comment "How many rows broke the test at the last run (a count; no row is kept)."@en ;
+    rdfs:range xsd:integer ; mdm:answers "MQ06" .

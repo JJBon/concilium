@@ -533,7 +533,6 @@ def _project(w: _Writer, m: Model, data_dir: str | Path | None) -> None:
         },
         "models": {
             m.name: {
-                "+meta": {"concilium": m.base, "concilium_role": "project"},
                 "staging": {"+materialized": "view", "+tags": ["vault"]},
                 # insert-only: an attribute added to the model is a new column, no reload
                 "raw_vault": {"+tags": ["vault"], "+on_schema_change": "append_new_columns"},

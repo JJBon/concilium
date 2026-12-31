@@ -205,3 +205,71 @@ def test_the_reconciled_links_carry_concilium_s_stable_ids(packages, tmp_path):
         count(out, "SELECT COUNT(DISTINCT member_ref__entity_id) FROM loan_entities")
         <= members[0][0]
     )
+
+
+# ---------------------------------------------------------------------------- model check --dbt
+
+
+def test_the_generated_project_matches_its_model(built):
+    from concilium.dbt_check import check_dbt, data_tests, joined_graph
+
+    tmp, out = built
+    m = load_model(tmp / "library" / "model.toml")
+    r = check_dbt(m, out)
+    assert r.violations == []
+    assert r.counts["models"] == 28 and r.counts["tests"] > 40  # loan_entities: export only
+    # MQ06: every check's tests, and how many rows broke each at the last run (counts only)
+    rows = data_tests(joined_graph(m, out))
+    phone = {(x["kind"], x["failures"]) for x in rows if (x["owner"], x["attribute"]) ==
+             ("member_members", "phone")}  # fmt: skip
+    assert phone == {("not_null", 0)}
+    fee = {x["kind"] for x in rows if x["attribute"] == "late_fee"}
+    assert fee == {"not_null", "concilium_casts"}
+    assert all(x["status"] == "pass" for x in rows)
+    # MQ11: every hub, link, satellite and attribute has a dbt node; no node traces to nothing
+    from concilium.ontology import ontology_dir
+
+    g = joined_graph(m, out)
+    q = (ontology_dir() / "queries" / "mq11.rq").read_text()
+    found = [(str(r.kind), r.element, r.node) for r in g.query(q)]
+    assert [x for x in found if x[1] is None] == []  # nothing untraced
+    for kind in ("hub", "link", "satellite", "point-in-time", "attribute", "check", "source"):
+        elements = {e for k, e, _ in found if k == kind}
+        done = {e for k, e, n in found if k == kind and n is not None}
+        assert elements and done == elements, kind
+
+
+def test_a_hand_edit_is_refused_by_name(built, tmp_path):
+    tmp, out = built
+    edited = tmp_path / "dbt"
+    shutil.copytree(out, edited, ignore=shutil.ignore_patterns("*.duckdb", "target", "logs"))
+    yml = edited / "models" / "raw_vault" / "_raw_vault.yml"
+    text = yml.read_text()
+    # drop the unique test on hub_member's hash key, and the column phone of a satellite
+    test = (
+        "          - unique:\n              config:\n                meta:\n"
+        '                  concilium: "urn:concilium:model:library/hub/member"\n'
+        '                  concilium_role: "test"\n'
+    )
+    assert test in text
+    text = text.replace(test, "", 1)
+    sat = text.index('  - name: "sat_member_members_v0"')
+    a = text.index('      - name: "phone"', sat)
+    b = text.index('      - name: "joined_on"', a)
+    yml.write_text(text[:a] + text[b:])
+    (edited / "models" / "raw_vault" / "by_hand.sql").write_text("select 1 as x\n")
+    args = ["model", "check", str(tmp / "library" / "model.toml"), "--dbt", str(edited)]
+    from concilium import cli
+
+    assert cli.main([*args, "--parse"]) == 1
+    from concilium.dbt_check import check_dbt
+
+    r = check_dbt(load_model(tmp / "library" / "model.toml"), edited)
+    assert r.violations == [
+        "attribute 'phone' of satellite 'member_members': no column of sat_member_members_v0 "
+        "implements it with the contract type VARCHAR",
+        "dbt model 'by_hand' (models/raw_vault/by_hand.sql): implements no element of the "
+        "model (it has no meta.concilium): drift; add the element to the model and generate "
+        "again, or remove the node",
+        "hub 'member': its hub model hub_member has no unique test on its hash key hk_member_h",
+    ]
