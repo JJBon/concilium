@@ -42,11 +42,14 @@ def test_the_persons_command_names_windows_paths_with_forward_slashes(monkeypatc
     quoted, and is awkward to paste; with forward slashes it needs no quoting."""
     import shlex
 
-    import concilium.steward as steward
+    import concilium.backend as backend
+    from concilium.engine import _shell
 
-    monkeypatch.setattr(steward.os, "name", "nt")
-    typed = steward._typed_path(r"C:\Users\ana\lib\entity.toml")
+    monkeypatch.setattr(backend.os, "name", "nt")
+    typed = backend.typed_path(r"C:\Users\ana\lib\entity.toml")
+    reload_path = _shell(r"C:\Users\ana\s.duckdb")  # the reload command's
     monkeypatch.undo()
-    assert typed == "C:/Users/ana/lib/entity.toml"
+    assert typed == "C:/Users/ana/lib/entity.toml" and reload_path == "C:/Users/ana/s.duckdb"
     assert shlex.quote(typed) == typed
-    assert steward._typed_path(None) is None
+    assert backend.typed_path(None) is None
+

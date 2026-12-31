@@ -727,7 +727,9 @@ def test_tour_decide_records_nothing_and_prints_the_persons_command(tmp_path, mo
     assert tour.main(["decide", "--pair", "crm08", "reg08", "--same", "--db", db]) == 0
     out = capsys.readouterr().out
     (cmd,) = printed_decide_commands(out)
-    assert cmd.startswith(f"concilium decide tutorial/data/entity.toml --db {db} --item ")
+    # the person's command names paths with forward slashes on every system
+    typed = Path(db).as_posix()
+    assert cmd.startswith(f"concilium decide tutorial/data/entity.toml --db {typed} --item ")
     assert cmd.endswith("--choice same") and "--person" not in cmd and "--yes" not in cmd
     assert "Nothing is recorded yet" in out and "type ! and then the command" in out
     e = Engine(EntityType.from_toml(DATA / "entity.toml"), tour.DuckDBBackend(db))

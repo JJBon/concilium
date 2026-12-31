@@ -12,13 +12,12 @@ Nothing here decides: ``record`` needs the person's own choice and a ``Person``.
 
 from __future__ import annotations
 
-import os
 import shlex
 from dataclasses import dataclass, field
 from typing import Any
 
 from . import shown
-from .backend import quote_ident, quote_literal
+from .backend import quote_ident, quote_literal, typed_path
 from .config import CANNOT_LINK
 from .engine import Engine, Person
 
@@ -320,18 +319,6 @@ def record(
     ]
 
 
-def _typed_path(path) -> str | None:
-    """A path as a person types it in the command: on Windows with forward slashes, which
-    PowerShell and concilium read, so that it needs no quoting."""
-    if not path:
-        return None
-    if os.name == "nt":
-        from pathlib import PureWindowsPath
-
-        return PureWindowsPath(str(path)).as_posix()
-    return str(path)
-
-
 def decide_command(
     engine: Engine,
     ref: str,
@@ -345,8 +332,8 @@ def decide_command(
     """The ``concilium decide`` command a person runs themselves to answer ``ref``.
     ``definition``: the TOML file to name, when the engine's definition was not read from one
     (``engine.et.definition_path``)."""
-    toml = _typed_path(definition or engine.et.definition_path) or "<entity.toml>"
-    db = _typed_path(getattr(engine.db, "path", None)) or "<database>"
+    toml = typed_path(definition or engine.et.definition_path) or "<entity.toml>"
+    db = typed_path(getattr(engine.db, "path", None)) or "<database>"
     parts = ["concilium", "decide", toml, "--db", db]
     parts += ["--decision" if revise else "--item", ref, "--choice", choice]
     if accepts and not revise:

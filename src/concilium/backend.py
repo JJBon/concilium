@@ -147,6 +147,18 @@ def busy_message(where: str, message: str = "") -> str:
     )
 
 
+def typed_path(path) -> str | None:
+    """A path as a person types it in a command Concilium prints: on Windows with forward
+    slashes, which PowerShell and concilium read, so that it needs no quoting."""
+    if not path:
+        return None
+    if os.name == "nt":
+        from pathlib import PureWindowsPath
+
+        return PureWindowsPath(str(path)).as_posix()
+    return str(path)
+
+
 class Backend(Protocol):
     """What the engine needs from an execution engine."""
 
