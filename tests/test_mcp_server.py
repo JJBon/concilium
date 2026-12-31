@@ -16,6 +16,7 @@ pytest.importorskip("mcp", reason="needs concilium[mcp]")
 
 import anyio  # noqa: E402
 import mcp.types as types  # noqa: E402
+from conftest import symlink  # noqa: E402
 from mcp import Client  # noqa: E402
 
 from concilium.mcp_server import Settings, build_server  # noqa: E402
@@ -619,7 +620,8 @@ def test_load_reads_only_files_in_the_allowed_directories(tmp_path, path, messag
     outside = tmp_path / "outside"
     outside.mkdir()
     shutil.copy(DATA / "records.csv", outside / "records.csv")
-    os.symlink(outside / "records.csv", tmp_path / "data" / "link.csv")
+    if "link" in path:  # the one case that needs a symbolic link
+        symlink(outside / "records.csv", tmp_path / "data" / "link.csv")
     server = build_server(s)
 
     async def steps(c):
@@ -645,7 +647,8 @@ def test_profile_reads_only_files_in_the_allowed_directories(tmp_path, path, mes
     outside = tmp_path / "outside"
     outside.mkdir()
     shutil.copy(DATA / "records.csv", outside / "records.csv")
-    os.symlink(outside / "records.csv", tmp_path / "data" / "link.csv")
+    if "link" in path:  # the one case that needs a symbolic link
+        symlink(outside / "records.csv", tmp_path / "data" / "link.csv")
     server = build_server(s)
 
     async def steps(c):
