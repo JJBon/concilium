@@ -5,6 +5,7 @@ not cast is counted per attribute, never shown. Made-up loans."""
 from decimal import Decimal
 
 import pytest
+from cast_table import ROWS
 from rdflib import XSD, Literal
 
 from concilium import DefinitionChanged, DuckDBBackend, Engine, EntityType
@@ -155,55 +156,28 @@ def test_a_store_made_before_typed_values_opens_and_gains_them(tmp_path):
     assert again.view("current", again.entity_of("9"))[0]["value"] == "3"
 
 
-# the cast table of review 3 (p03): what each datatype takes, and what it refuses
-CASTS = {
-    "timestamp": [
-        ("2026-01-31 10:00:00", "2026-01-31 10:00:00"),
-        ("2026-01-31T10:00:00+05:00", "2026-01-31 05:00:00"),  # converted to UTC
-        ("2026-01-31T10:00:00Z", "2026-01-31 10:00:00"),
-        ("2026-01-31 10:00:00-08", "2026-01-31 18:00:00"),
-        ("2026-01-31T23:30-0130", "2026-02-01 01:00:00"),
-        ("2026-01-31T10:00:00.123456", "2026-01-31 10:00:00.123456"),
-        ("2026-01-31", "2026-01-31 00:00:00"),  # a date is its midnight, UTC
-        ("  2026-01-31 10:00  ", "2026-01-31 10:00:00"),
-        ("2026-01-31 10:00:00 UTC", None),  # not ISO 8601
-        ("infinity", None),
-        ("-infinity", None),
-        ("epoch", None),
-        ("now", None),
-        ("2026-01-31 10:00:00.1234567", None),  # a 7th digit would be cut off
-        ("2026-01-31 24:00:00", None),
-        ("2026-01-31 10:00:60", None),
-        ("2026-02-30 10:00", None),
-        ("20260131", None),
-        ("2026-1-5", None),
-        ("2026-01-31+05:00", None),  # an offset needs a time
-    ],
-    "date": [("2026-02-30", None), ("2026-01-31", "2026-01-31"), (" 2026-01-31 ", "2026-01-31"),
-             ("2026-1-5", None), ("2026-01-31T10:00", None)],
-    "integer": [("007", "7"), ("+5", "5"), ("-0", "0"), ("9223372036854775808", None),
-                ("1_000", None), ("1.5", None), ("1e3", None)],
-    "decimal(8,2)": [("1.234", None), ("123456.78", "123456.78"), ("1234567.8", None),
-                     ("-.5", "-0.50"), ("5.", "5.00"), ("0000000000001.25", "1.25"),
-                     ("1e3", None), ("١٢", None)],
-    "decimal(2,2)": [("0.5", "0.50"), ("1.5", None), ("00.12", "0.12")],
-    "boolean": [("TRUE", "True"), ("Yes", "True"), ("1", "True"), ("0", "False"), ("on", None),
-                ("2", None)],
-}  # fmt: skip
-
-
-@pytest.mark.parametrize(
-    "datatype,text,want", [(dt, t, w) for dt, cases in CASTS.items() for t, w in cases]
-)
+@pytest.mark.parametrize("datatype,text,want", ROWS)
 def test_the_cast_table(datatype, text, want):
+    """The engine's typed values follow the one cast table (issue #5)."""
     import duckdb
 
     from concilium.sql import typed
 
     con = duckdb.connect()
-    got = con.execute(f"SELECT {typed('v', datatype)} FROM (SELECT ?::VARCHAR AS v)", [text])
-    value = got.fetchone()[0]
-    assert (None if value is None else str(value)) == want
+    sql = f"SELECT CAST({typed('v', datatype)} AS VARCHAR) FROM (SELECT ?::VARCHAR AS v)"
+    assert con.execute(sql, [text]).fetchone()[0] == want
+
+
+def test_one_strict_cast():
+    """Issue #5: the engine, the profiler and the dbt staging share one implementation."""
+    from concilium import crossprofile, datatypes, sql
+
+    assert sql.typed is datatypes.strict_sql
+    assert crossprofile.strict_sql is datatypes.strict_sql
+    assert sql.sql_type is datatypes.sql_type
+    want = {"text": "VARCHAR", "integer": "BIGINT", "date": "DATE", "timestamp": "TIMESTAMP",
+            "boolean": "BOOLEAN", "decimal(8,2)": "DECIMAL(8, 2)"}  # fmt: skip
+    assert {dt: datatypes.sql_type(dt) for dt in want} == want
 
 
 def test_a_store_made_before_typed_values_opened_read_only(tmp_path):

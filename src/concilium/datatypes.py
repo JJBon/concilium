@@ -1,20 +1,28 @@
-"""The datatypes of a model, and the strict casts that decide whether a text is one.
+"""The datatypes of a model, and the one strict cast that decides whether a text is one.
 
 A model's attributes and checks use only these datatypes: ``text``, ``integer``,
 ``decimal(p,s)`` with 1 <= p <= 38 and 0 <= s <= p, ``date``, ``timestamp`` and ``boolean``. A
-text casts to one only plainly, never by guessing:
+text casts to one only plainly, never by guessing (spaces around it aside):
 
-- **integer**: optional sign and digits (``12``, ``-0``), within 64 bits; not ``12.0``, ``1e3``;
-- **decimal(p,s)**: optional sign, digits, an optional point and digits (``.5`` too), with at
-  most p - s digits before the point (leading zeros aside) and at most s after it; no rounding,
-  no exponent, no ``nan`` or ``inf``;
+- **integer**: optional sign and digits (``12``, ``-0``, ``007``), within 64 bits; not
+  ``12.0``, ``1e3``, ``1_000``;
+- **decimal(p,s)**: optional sign, digits, an optional point and digits (``.5`` and ``5.``
+  too), with at most p - s digits before the point (leading zeros aside) and at most s after
+  it; no rounding, no exponent, no ``nan`` or ``inf``;
 - **date**: ISO 8601 ``YYYY-MM-DD``, a real day (not ``2026-1-5``, ``2026-02-30``, ``infinity``);
-- **timestamp**: ISO 8601 ``YYYY-MM-DDThh:mm[:ss[.ffffff]]`` (``T`` or a space), hours 00-23,
-  with an optional offset ``Z``, ``+hh``, ``+hhmm`` or ``+hh:mm``: a time with an offset is
-  converted to UTC; one without is taken as UTC. Refused: ``24:00``, seconds 60, more than 6
-  fractional digits, ``epoch``, ``infinity``, a zone name (``UTC``);
+- **timestamp**: ISO 8601 ``YYYY-MM-DD``, optionally followed by ``T`` (or ``t`` or a space)
+  and ``hh:mm[:ss[.ffffff]]``, hours 00-23, then an optional offset ``Z``, ``+hh``, ``+hhmm``
+  or ``+hh:mm``: a time with an offset is converted to UTC; one without is taken as UTC, and a
+  date alone is its midnight, UTC. Refused: ``24:00``, seconds 60, more than 6 fractional
+  digits, an offset with no time, ``epoch``, ``infinity``, a zone name (``UTC``);
 - **boolean**: ``true``/``false``, ``t``/``f``, ``yes``/``no``, ``y``/``n``, ``1``/``0``, in any
   case.
+
+This is the only implementation of the rule (issue #5): the profiler (``model suggest``), the
+engine's typed values (``concilium.sql.typed`` is ``strict_sql``), and the generated dbt
+project's staging (``concilium.model_dbt``) all call ``strict_sql``, and ``sql_type`` gives the
+SQL type each datatype is cast to, which the dbt contracts declare. One cast table tests it
+(``tests/cast_table.py``).
 
 ``model suggest`` gives a column a datatype only if every non-empty value casts this way;
 otherwise it stays ``text``, and the check's evidence says how many would cast.
@@ -35,12 +43,8 @@ DATATYPE_PATTERN = (
     r"([0-9]|[12][0-9]|3[0-8])\))$"
 )
 
-DATE_RE = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
-TIMESTAMP_RE = (
-    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ]([01][0-9]|2[0-3]):[0-5][0-9]"
-    r"(:[0-5][0-9](\.[0-9]{1,6})?)?(Z|[+-]([01][0-9]|2[0-3])(:?[0-5][0-9])?)?$"
-)
-INTEGER_RE = r"^[+-]?[0-9]+$"
+DATE_RE = "[0-9]{4}-[0-9]{2}-[0-9]{2}"
+INTEGER_RE = "[+-]?[0-9]+"
 NUMBER_RE = r"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)$"
 _TRUE = ("true", "t", "yes", "y", "1")
 _FALSE = ("false", "f", "no", "n", "0")
@@ -79,6 +83,53 @@ def _q(s: str) -> str:
     return "'" + s.replace("'", "''") + "'"
 
 
+def sql_type(datatype: str) -> str:
+    """The SQL type a datatype is cast to (``decimal(8,2)`` -> ``DECIMAL(8, 2)``)."""
+    dt = parse_datatype(datatype)
+    if dt.startswith("decimal"):
+        p, sc = dt[len("decimal(") : -1].split(",")
+        return f"DECIMAL({int(p)}, {int(sc)})"
+    return _SQL_TYPES[dt]
+
+
+_SQL_TYPES = {
+    "text": "VARCHAR",
+    "integer": "BIGINT",
+    "date": "DATE",
+    "timestamp": "TIMESTAMP",
+    "boolean": "BOOLEAN",
+}
+
+# An ISO 8601 date or date-time: YYYY-MM-DD, then optionally T (or a space) and hh:mm, :ss and
+# up to 6 fractional digits (microseconds: no rounding), then optionally an offset (Z, +05:00,
+# +0500, -08). Hours 00 to 23 (no 24:00), no leap second, nothing else (infinity, epoch, names
+# of zones, a day or month of one digit).
+ISO_INSTANT = (
+    "[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\\.[0-9]"
+    "{1,6})?)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3])(?::?[0-5][0-9])?)?)?"
+)
+
+
+def instant_sql(t: str) -> str:
+    """The UTC TIMESTAMP of a trimmed text ``t`` written as ISO 8601 (``ISO_INSTANT``), NULL for
+    anything else: a value with an offset is converted to UTC, one without is taken as UTC."""
+    base = f"REGEXP_EXTRACT({t}, '^([0-9-]{{10}}(?:[Tt ][0-9:.]+)?)', 1)"
+    off = f"REGEXP_EXTRACT({t}, '[Tt ][0-9:.]+([Zz]|[+-][0-9:]+)$', 1)"
+    hours = f"TRY_CAST(SUBSTRING({off}, 2, 2) AS BIGINT)"
+    mins = (
+        f"COALESCE(TRY_CAST(NULLIF(REGEXP_EXTRACT({off}, '^[+-][0-9]{{2}}:?([0-9]{{2}})$', 1), "
+        "'') AS BIGINT), 0)"
+    )
+    shift = (
+        f"CASE WHEN {off} IN ('', 'Z', 'z') THEN 0 WHEN {off} LIKE '-%' THEN -({hours} * 60 + "
+        f"{mins}) ELSE {hours} * 60 + {mins} END"
+    )
+    return (
+        f"CASE WHEN REGEXP_FULL_MATCH({t}, {_q(ISO_INSTANT)}) THEN TRY_CAST(REPLACE(REPLACE("
+        f"{base}, 'T', ' '), 't', ' ') AS TIMESTAMP) - TO_MINUTES({shift}) END"
+    )
+
+
 def strict_sql(expr: str, datatype: str) -> str:
     """SQL for the typed value of a text under the strict cast (NULL when it does not cast)."""
     dt = parse_datatype(datatype)
@@ -87,36 +138,22 @@ def strict_sql(expr: str, datatype: str) -> str:
         return f"CAST({expr} AS VARCHAR)"
     if dt == "integer":
         return (
-            f"CASE WHEN regexp_full_match({t}, {_q(INTEGER_RE)}) THEN TRY_CAST({t} AS BIGINT) END"
+            f"CASE WHEN REGEXP_FULL_MATCH({t}, {_q(INTEGER_RE)}) THEN TRY_CAST({t} AS BIGINT) END"
         )
     if dt.startswith("decimal"):
         p, sc = (int(x) for x in dt[len("decimal(") : -1].split(","))
-        whole = f"ltrim(regexp_extract({t}, '^[+-]?([0-9]*)', 1), '0')"
-        frac = f"regexp_extract({t}, '\\.([0-9]*)$', 1)"
+        frac = f"(\\.[0-9]{{0,{sc}}})?" if sc else "(\\.)?"
+        pattern = f"[+-]?0*[0-9]{{0,{p - sc}}}{frac}"
         return (
-            f"CASE WHEN regexp_full_match({t}, {_q(NUMBER_RE)}) AND length({whole}) <= {p - sc} "
-            f"AND length({frac}) <= {sc} THEN TRY_CAST({t} AS DECIMAL({p},{sc})) END"
+            f"CASE WHEN REGEXP_FULL_MATCH({t}, {_q(pattern)}) AND REGEXP_MATCHES({t}, '[0-9]') "
+            f"THEN TRY_CAST({t} AS {sql_type(dt)}) END"
         )
     if dt == "date":
-        return f"CASE WHEN regexp_full_match({t}, {_q(DATE_RE)}) THEN TRY_CAST({t} AS DATE) END"
+        return f"CASE WHEN REGEXP_FULL_MATCH({t}, {_q(DATE_RE)}) THEN TRY_CAST({t} AS DATE) END"
     if dt == "timestamp":
-        local = (
-            f"TRY_CAST(substr({t}, 1, 10) || ' ' || "
-            f"regexp_extract({t}, '^.{{10}}[T ]([0-9:.]+)', 1) AS TIMESTAMP)"
-        )
-        off = f"regexp_extract({t}, '([+-][0-9:]+)$', 1)"
-        digits = f"replace(substr({off}, 2), ':', '')"
-        minutes = (
-            f"CASE WHEN {off} = '' THEN 0 ELSE (CASE WHEN left({off}, 1) = '-' THEN -1 ELSE 1 "
-            f"END) * (CAST(substr({digits}, 1, 2) AS INTEGER) * 60 + CASE WHEN "
-            f"length({digits}) = 4 THEN CAST(substr({digits}, 3, 2) AS INTEGER) ELSE 0 END) END"
-        )
-        return (
-            f"CASE WHEN regexp_full_match({t}, {_q(TIMESTAMP_RE)}) "
-            f"THEN {local} - to_minutes(CAST({minutes} AS BIGINT)) END"
-        )
+        return instant_sql(t)
     if dt == "boolean":
         yes = ", ".join(_q(x) for x in _TRUE)
         no = ", ".join(_q(x) for x in _FALSE)
-        return f"CASE WHEN lower({t}) IN ({yes}) THEN TRUE WHEN lower({t}) IN ({no}) THEN FALSE END"
+        return f"CASE WHEN LOWER({t}) IN ({yes}) THEN TRUE WHEN LOWER({t}) IN ({no}) THEN FALSE END"
     raise ValueError(dt)  # pragma: no cover

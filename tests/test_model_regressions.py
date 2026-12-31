@@ -11,6 +11,7 @@ from pathlib import Path
 
 import duckdb
 import pytest
+from cast_table import ROWS
 
 from concilium import cli
 from concilium.config import ConfigError
@@ -209,43 +210,9 @@ def test_s7_small_numbers_that_are_not_ids_are_still_not_compared(tmp_path):
 # ------------------------------------------------------------------ S8: strict casts
 
 
-@pytest.mark.parametrize(
-    "value, datatype, expected",
-    [
-        ("2026-01-05", "date", "2026-01-05"),
-        ("2026-1-5", "date", None),
-        ("2026-02-30", "date", None),
-        ("infinity", "date", None),
-        ("epoch", "timestamp", None),
-        ("2026-01-31T10:00:00", "timestamp", "2026-01-31 10:00:00"),
-        ("2026-01-31 10:00", "timestamp", "2026-01-31 10:00:00"),
-        ("2026-01-31T10:00:00+05:00", "timestamp", "2026-01-31 05:00:00"),
-        ("2026-01-31T10:00:00-08", "timestamp", "2026-01-31 18:00:00"),
-        ("2026-01-31T23:30:00-0130", "timestamp", "2026-02-01 01:00:00"),
-        ("2026-01-31T10:00:00Z", "timestamp", "2026-01-31 10:00:00"),
-        ("2026-01-31T10:00:00.123456Z", "timestamp", "2026-01-31 10:00:00.123456"),
-        ("2026-01-31T10:00:00.1234567", "timestamp", None),
-        ("2026-01-31 10:00:00 UTC", "timestamp", None),
-        ("2026-01-31T24:00:00", "timestamp", None),
-        ("2026-01-31T10:60:00", "timestamp", None),
-        ("2026-01-31", "timestamp", None),
-        ("infinity", "timestamp", None),
-        ("12", "integer", "12"),
-        ("-0", "integer", "0"),
-        ("12.0", "integer", None),
-        ("1e3", "integer", None),
-        ("12.25", "decimal(4,2)", "12.25"),
-        ("012.25", "decimal(4,2)", "12.25"),
-        ("123.25", "decimal(4,2)", None),
-        ("12.255", "decimal(4,2)", None),
-        (".5", "decimal(4,2)", "0.50"),
-        ("nan", "decimal(4,2)", None),
-        ("yes", "boolean", "true"),
-        ("F", "boolean", "false"),
-        ("maybe", "boolean", None),
-    ],
-)
+@pytest.mark.parametrize("datatype, value, expected", ROWS)
 def test_s8_strict_casts(value, datatype, expected):
+    """The profiler's cast is the engine's (issue #5): the one cast table."""
     from concilium.datatypes import strict_sql
 
     con = duckdb.connect()
