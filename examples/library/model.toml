@@ -61,14 +61,16 @@ name = "member_members"
 parent = "member"
 source = "members"
 attributes = { name = "text", phone = "text", joined_on = "date" }
-why = "descriptive columns of member in members (name, phone, joined_on), 57 records; 3 of 57 records have more than one version (by updated_at): changed phone on 3, never name, joined_on"
+personal = ["phone"]
+why = "descriptive columns of member in members (name, phone, joined_on), 57 records; 3 of 57 records have more than one version (by updated_at): changed phone on 3, never name, joined_on; phone looks personal (contact or identity): personal, so never a dimension of the semantic layer"
 
 [[satellites]]
 name = "member_events"
 parent = "member"
 source = "events"
 attributes = { name = "text", phone = "text", signed_up_on = "date" }
-why = "descriptive columns of member in events (name, phone, signed_up_on), 40 records"
+personal = ["phone"]
+why = "descriptive columns of member in events (name, phone, signed_up_on), 40 records; phone looks personal (contact or identity): personal, so never a dimension of the semantic layer"
 
 [[business_vault]]
 pit = ["member"]

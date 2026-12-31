@@ -151,7 +151,45 @@ mdlsh:AttributeShape
     sh:property [ sh:path mdl:datatype ; sh:datatype xsd:string ;
                   sh:pattern "^(text|integer|date|timestamp|boolean|decimal\\(([1-9]|[12][0-9]|3[0-8]),([0-9]|[12][0-9]|3[0-8])\\))$" ;
                   sh:message "has a datatype the model does not know (text, integer, decimal(p,s) with 1 <= p <= 38 and s <= p, date, timestamp, boolean)" ] ;
+    sh:property [ sh:path mdl:personal ; sh:maxCount 1 ; sh:datatype xsd:boolean ;
+                  sh:message "says personal other than once as true or false" ] ;
     sh:sparql mdlsh:DecimalScale .
+
+# The semantic layer is named after the hubs, links, attributes and metrics, and MetricFlow
+# takes only lower-case names of letters, digits and single underscores, starting with a letter
+# and ending with a letter or a digit (two characters at least).
+mdlsh:MetricFlowNameShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Hub, mdl:Link, mdl:TransactionLink, mdl:Attribute, mdl:Metric ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "its name {?n} is not one MetricFlow takes (lower-case letters, digits and single underscores, starting with a letter and ending with a letter or a digit, two characters at least), and the semantic layer is named after it: rename it" ;
+        sh:select """
+            SELECT $this ?n WHERE {
+                $this <http://www.w3.org/2000/01/rdf-schema#label> ?n .
+                FILTER (!REGEX(STR(?n), "^[a-z][a-z0-9_]*[a-z0-9]$") || CONTAINS(STR(?n), "__"))
+            }""" ] .
+
+# A metric on a hub's satellite would measure the hub's reconciled value of every entity (the
+# golden satellite merges the satellites), not that satellite's rows, and in time by when
+# Concilium reconciled them: not what the model says, so it is refused (review 4, M4).
+mdlsh:HubSatelliteMetricShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Metric ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "measures {?an} of the satellite {?sn} of the hub {?hn}: a metric on a hub's satellite is not generated (it would measure the hub's reconciled value of every entity, not that satellite's rows, and in time by when Concilium reconciled it); measure a column of a transaction link instead" ;
+        sh:select """
+            SELECT $this ?an ?sn ?hn WHERE {
+                $this <https://w3id.org/concilium/model#measure> ?a .
+                ?s <https://w3id.org/concilium/model#hasAttribute> ?a ;
+                   a <https://w3id.org/concilium/model#Satellite> ;
+                   <https://w3id.org/concilium/model#parent> ?h ;
+                   <http://www.w3.org/2000/01/rdf-schema#label> ?sn .
+                ?h a <https://w3id.org/concilium/model#Hub> ;
+                   <http://www.w3.org/2000/01/rdf-schema#label> ?hn .
+                ?a <http://www.w3.org/2000/01/rdf-schema#label> ?an .
+            }""" ] .
 
 mdlsh:ColumnShape
     a sh:NodeShape ;

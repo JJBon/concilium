@@ -110,7 +110,67 @@ CASES = {
         ),
         "bridge 'b': goes through a link that is not in the model ('lend')",
     ),
+    # review 4, M4 (p10): a metric on a hub's satellite would measure the golden satellite's
+    # current value of every entity, in time by when Concilium reconciled it
+    "a metric on a hub's satellite": (
+        lambda d: d["metrics"][1].update(
+            measure={"satellite": "member_members", "column": "joined_on", "agg": "count"},
+            time="joined_on",
+        ),
+        "metric 'average_loan_days': measures joined_on of the satellite member_members of the "
+        "hub member: a metric on a hub's satellite is not generated",
+    ),
+    # review 4, S4 (p15): MetricFlow refuses these names, and the semantic layer is named
+    # after the elements
+    "an attribute MetricFlow cannot name": (
+        lambda d: (
+            d["satellites"][0].__setitem__(
+                "attributes", {"Name": "text", "phone": "text", "joined_on": "date"}
+            )
+            or d["satellites"][0].pop("personal", None)
+        ),
+        "attribute 'Name' of satellite 'member_members': its name Name is not one MetricFlow takes",
+    ),
+    "a hub MetricFlow cannot name": (
+        lambda d: [
+            _hub(d, "item").__setitem__("name", "item__x"),
+            d["links"][0].__setitem__("hubs", ["member", "item__x"]),
+        ],
+        "hub 'item__x': its name item__x is not one MetricFlow takes",
+    ),
+    "a link MetricFlow cannot name": (
+        lambda d: [
+            d["links"][0].__setitem__("name", "loan_"),
+            [m["measure"].__setitem__("link", "loan_") for m in d["metrics"]],
+        ],
+        "link 'loan_': its name loan_ is not one MetricFlow takes",
+    ),
 }
+
+
+def test_a_personal_attribute_must_be_one_of_the_satellites():
+    from concilium.config import ConfigError
+
+    d = copy.deepcopy(DRAFT)
+    d["satellites"][0]["personal"] = ["mobile"]
+    with pytest.raises(ConfigError, match="personal: 'mobile' is not one of its attributes"):
+        parse_model(d, base_dir=LIBRARY)
+
+
+def test_personal_round_trips_through_the_file_and_the_graph():
+    from rdflib import Literal
+
+    from concilium.model import model_graph
+    from concilium.ontology import MDL
+
+    m = parse_model(copy.deepcopy(DRAFT), base_dir=LIBRARY)
+    assert m.satellites[0].personal == ("phone",)
+    again = parse_model(tomllib.loads(dump_model(copy.deepcopy(DRAFT))), base_dir=LIBRARY)
+    assert again.satellites[0].personal == ("phone",)
+    g = model_graph(m)
+    personal = {str(g.value(a, MDL.column)).rsplit("/", 3)[-3]
+                for a in g.subjects(MDL.personal, Literal(True))}  # fmt: skip
+    assert personal == {"members", "events"}
 
 
 @pytest.mark.parametrize("case", sorted(CASES))

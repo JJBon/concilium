@@ -249,20 +249,32 @@ def _header(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+_MF_PLAIN = re.compile(r"^[a-z][a-z0-9_]*[a-z0-9]$")
+
+
+def _mf_plain(n: str) -> bool:
+    """A plain name every layer takes, MetricFlow's included: lower-case letters, digits and
+    single underscores, starting with a letter and ending with a letter or a digit."""
+    return bool(_MF_PLAIN.match(n)) and "__" not in n
+
+
 def plain_names(names: list[str]) -> list[str]:
-    """A plain identifier for each column name, distinct: a plain name is kept; another is
-    lower-cased with each run of other characters as one underscore (``Member No`` ->
-    ``member_no``, ``E-mail`` -> ``e_mail``), ``c_`` before a leading digit, and a number
-    after one that is taken."""
+    """A plain identifier for each column name, distinct: a plain name (``_mf_plain``) is kept;
+    another is lower-cased with each run of other characters as one underscore (``Member No``
+    -> ``member_no``, ``E-mail`` -> ``e_mail``, ``Signed_Up_On`` -> ``signed_up_on``), ``c_``
+    before a leading digit, ``column_`` before a single letter, and a number after one that is
+    taken."""
     out: list[str] = []
-    taken = {n for n in names if _PLAIN.match(n)}
+    taken = {n for n in names if _mf_plain(n)}
     for n in names:
-        if _PLAIN.match(n):
+        if _mf_plain(n):
             out.append(n)
             continue
         base = re.sub(r"[^a-z0-9]+", "_", n.lower()).strip("_") or "column"
         if base[0].isdigit():
             base = "c_" + base
+        if len(base) == 1:
+            base = "column_" + base
         name, k = base, 2
         while name in taken:
             name, k = f"{base}_{k}", k + 1

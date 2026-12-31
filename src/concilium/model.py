@@ -120,6 +120,8 @@ class Link(Element):
     columns: tuple[str, ...]
     refers_to: dict[str, tuple[str, ...]] = field(default_factory=dict)  # column: source.column
     payload: dict[str, str] = field(default_factory=dict)
+    # payload columns about a person: never a dimension of the semantic layer
+    personal: tuple[str, ...] = ()
     # a refers_to column: the normal form it is compared to the record ids in (that of their
     # sources' normalise); a column that holds a hub's key is compared as the hub's key is
     normalise: dict[str, str] = field(default_factory=dict)
@@ -130,6 +132,9 @@ class Satellite(Element):
     parent: str
     source: str
     attributes: dict[str, str]
+    # attributes about a person (a phone, an email): never a dimension of the semantic layer,
+    # so MetricFlow cannot list them; they stay in the vault and the golden satellite
+    personal: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -542,7 +547,8 @@ def _datatypes(v: Any, where: str) -> dict[str, str]:
 
 def _link(d: dict, i: int) -> Link:
     w = _where("links", d, i)
-    _keys(d, w, {"name", "hubs", "from"}, {"kind", "payload", "refers_to", "normalise"} | _COMMON)
+    _keys(d, w, {"name", "hubs", "from"},
+          {"kind", "payload", "refers_to", "normalise", "personal"} | _COMMON)  # fmt: skip
     kind = _str(d.get("kind", "relationship"), f"{w} kind")
     if kind not in LINK_KINDS:
         raise ConfigError(f"{w} kind: {kind!r}; one of {', '.join(LINK_KINDS)}")
@@ -566,25 +572,37 @@ def _link(d: dict, i: int) -> Link:
         if k not in cols:
             raise ConfigError(f"{w} refers_to: {k!r} is not one of from.columns")
         refers[k] = tuple(_qualified(x, f"{w} refers_to.{k}") for x in _list(v, w))
+    payload = _datatypes(d.get("payload", {}), f"{w} payload")
     return Link(
         hubs=hubs,
         kind=kind,
         source=_name(fr["source"], f"{w} from.source"),
         columns=cols,
         refers_to=refers,
-        payload=_datatypes(d.get("payload", {}), f"{w} payload"),
+        payload=payload,
+        personal=_personal(d, w, payload, "payload"),
         normalise=_normalise(d, w, cols, "one of from.columns"),
         **_common(d, w),
     )
 
 
+def _personal(d: dict, w: str, attrs: dict[str, str], what: str) -> tuple[str, ...]:
+    names = _names(d.get("personal", []), f"{w} personal")
+    for n in names:
+        if attrs and n not in attrs:  # none at all: the shapes say so
+            raise ConfigError(f"{w} personal: {n!r} is not one of its {what}")
+    return names
+
+
 def _satellite(d: dict, i: int) -> Satellite:
     w = _where("satellites", d, i)
-    _keys(d, w, {"name", "parent", "source", "attributes"}, _COMMON)
+    _keys(d, w, {"name", "parent", "source", "attributes"}, {"personal"} | _COMMON)
+    attributes = _datatypes(d["attributes"], f"{w} attributes")
     return Satellite(
         parent=_name(d["parent"], f"{w} parent"),
         source=_name(d["source"], f"{w} source"),
-        attributes=_datatypes(d["attributes"], f"{w} attributes"),
+        attributes=attributes,
+        personal=_personal(d, w, attributes, "attributes"),
         **_common(d, w),
     )
 
@@ -782,11 +800,14 @@ def model_graph(model: Model) -> Graph:
         if e.draft:
             g.add((node, MDL.draft, Literal(True)))
 
-    def attributes(node: URIRef, kind: str, owner: str, source: str, attrs: dict[str, str]):
+    def attributes(node: URIRef, kind: str, owner: str, source: str, attrs: dict[str, str],
+                   personal: tuple[str, ...] = ()):  # fmt: skip
         for a, dt in attrs.items():
             an = iri.attribute(kind, owner, a)
             g.add((an, RDF.type, MDL.Attribute))
             g.add((an, RDFS.label, Literal(a)))
+            if a in personal:
+                g.add((an, MDL.personal, Literal(True)))
             if dt:
                 g.add((an, MDL.datatype, Literal(dt)))
             g.add((an, MDL.column, column(source, a)))
@@ -853,7 +874,7 @@ def model_graph(model: Model) -> Graph:
                 g.add((r, MDL.refersTo, column(ts, tc)))
             normalised(r, lk.normalise.get(c))
             g.add((n, MDL.hasReference, r))
-        attributes(n, "link", lk.name, lk.source, lk.payload)
+        attributes(n, "link", lk.name, lk.source, lk.payload, lk.personal)
 
     for s in model.satellites:
         n = iri.satellite(s.name)
@@ -861,7 +882,7 @@ def model_graph(model: Model) -> Graph:
         common(n, s)
         g.add((n, MDL.parent, iri.parent(s.parent)))
         g.add((n, MDL.source, iri.source(s.source)))
-        attributes(n, "satellite", s.name, s.source, s.attributes)
+        attributes(n, "satellite", s.name, s.source, s.attributes, s.personal)
 
     for p in model.pits:
         n = iri("pit", p.hub)
