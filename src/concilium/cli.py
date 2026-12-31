@@ -189,6 +189,30 @@ def main(argv: list[str] | None = None) -> int:
         help="the directory with the source files (default: the paths in the model, relative "
         "to it); their headers are checked against the columns the model names",
     )
+    me = msub.add_parser(
+        "entities",
+        help="write the entity definition of each hub and link (<type>.entity.toml, next to the "
+        "model), derived from the model; --check only compares them",
+    )
+    me.add_argument("model", help="the model file (TOML)")
+    me.add_argument("--out", help="the directory to write to (default: the model's)")
+    me.add_argument(
+        "--check",
+        action="store_true",
+        help="write nothing; exit 1 if a file is missing or differs from the model's derivation",
+    )
+    ml = msub.add_parser(
+        "load",
+        help="load every source file of the model into one store, a type per hub and link "
+        "(batch mode: replaces each type's records, keeps people's decisions); prints counts",
+    )
+    ml.add_argument("model", help="the model file (TOML)")
+    ml.add_argument("--db", required=True, help="the DuckDB file that keeps the state")
+    ml.add_argument(
+        "--rebuild",
+        action="store_true",
+        help="rebuild a type whose stored definition differs (default: refuse, naming the change)",
+    )
     ig = sub.add_parser(
         "ingest",
         help="add JSON-lines records from a stream (or a file) in micro-batches, one "
@@ -483,6 +507,9 @@ def _model(args) -> int:
                 return 2
         return 0 if result.conforms else 1
 
+    if args.model_cmd in ("entities", "load"):
+        return _model_store(args)
+
     from .model_suggest import format_suggestion, suggest_model
     from .profile import DEFAULT_SAMPLE
 
@@ -509,6 +536,52 @@ def _model(args) -> int:
         out.write_text(s["toml"], encoding="utf-8")
         print(f"# wrote {out}", file=sys.stderr)
     print(format_suggestion(s), file=sys.stderr)
+    return 0
+
+
+def _model_store(args) -> int:
+    from pathlib import Path
+
+    from . import model_store
+    from .backend import DuckDBBackend, WriterBusy
+    from .config import ConfigError
+    from .engine import DefinitionChanged
+    from .model import load_model
+
+    try:
+        m = load_model(args.model)
+        files = model_store.definition_files(m)
+    except ConfigError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    if args.model_cmd == "entities":
+        out = Path(args.out) if args.out else Path(args.model).parent
+        if args.check:
+            bad = [f for f, text in files.items() if not (out / f).is_file()
+                   or (out / f).read_text(encoding="utf-8") != text]  # fmt: skip
+            for f in bad:
+                print(f"{out / f}: differs from the model's derivation (or is missing)")
+            return 1 if bad else 0
+        out.mkdir(parents=True, exist_ok=True)
+        for f, text in files.items():
+            _write_whole(out / f, lambda tmp, text=text: tmp.write_text(text, encoding="utf-8"))
+            print(f"# wrote {out / f}", file=sys.stderr)
+        return 0
+    try:
+        db = DuckDBBackend(args.db)
+    except WriterBusy as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 3
+    try:
+        engines = model_store.load(
+            m, db, definition_changed="rebuild" if args.rebuild else "refuse"
+        )
+        print(json.dumps(model_store.summary(engines), indent=2))
+    except (ConfigError, DefinitionChanged, ValueError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    finally:
+        db.con.close()
     return 0
 
 

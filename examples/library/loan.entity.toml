@@ -1,0 +1,47 @@
+# Generated from model.toml by `concilium model entities`: do not edit it here; edit the model
+# and generate it again (a test checks that the two agree). See docs/modelling.md.
+
+[entity]
+name = "loan"
+
+[fields]
+record_id = "record_id"
+source = "source"
+observed_at = "observed_at"
+
+[key]
+fields = ["loan_id"]
+
+[sources]
+precedence = ["loans"]
+
+[[match_rules]]
+name = "loan_id"
+kind = "exact"
+fields = ["loan_id"]
+
+[attributes.loan_id]
+survivorship = ["most_recent"]
+
+[attributes.loaned_on]
+survivorship = ["most_recent"]
+datatype = "date"
+
+[attributes.days]
+survivorship = ["most_recent"]
+datatype = "integer"
+
+[attributes.late_fee]
+survivorship = ["most_recent"]
+datatype = "decimal(8,2)"
+
+[references.member_ref]
+type = "member"
+by = "record_id"
+
+[references.item_code]
+type = "item"
+by = "key"
+
+[[views]]
+name = "current"

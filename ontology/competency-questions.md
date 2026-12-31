@@ -55,7 +55,7 @@ model `concilium model suggest` drafts.
 | MQ04 | Which metrics are defined, from which measures of which link or satellite, and which question does each answer? | `loans_per_month` (count of `loan_id`, Q2), `average_loan_days` (average of `days`, Q3), `late_fees` (sum of `late_fee`, Q4), all drafts on the link `loan` | Metric, measure, aggregation, timeDimension, timeGrain, groupBy, answers, Question, Bridge |
 | MQ05 | For each element of the model, which profile fact or question supports it, and who accepted it? | every one of the 22 elements has its evidence; nobody has accepted the draft yet | evidence, answers, acceptedBy, openQuestion, draft |
 | MQ06 | Which data tests apply to attribute A, and how many rows broke each at the last load? | (phase 3: the generated dbt tests) | Check, target, required, unique, allowedValue, datatype |
-| MQ07 | For entity E, which reconciled value held for attribute A on date D, and from which records? | (phase 4: golden satellites and the point-in-time table) | GoldenSatellite, PointInTime, observedAt, hub |
+| MQ07 | For entity E, which reconciled value held for attribute A on date D, and from which records? | (phase 4: golden satellites and the point-in-time table) | GoldenSatellite, PointInTime, observedAt, versionedBy, hub |
 | MQ08 | When two entities merge or one splits, which link rows and metric results follow, and through which stable id? | (phase 4) | |
 | MQ09 | For attribute A, which survivorship order was suggested, on what evidence, and how many queue items were expected and seen? | (phase 5) | |
 | MQ10 | Who may steward hub H or attribute A? | (phase 5, with the authorisation hook) | |

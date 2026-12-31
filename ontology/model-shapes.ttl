@@ -41,7 +41,15 @@ mdlsh:SourceShape
     sh:property [ sh:path mdl:recordId ; sh:minCount 1 ; sh:class mdl:Column ;
                   sh:message "has no record id" ] ;
     sh:property [ sh:path mdl:observedAt ; sh:maxCount 1 ; sh:class mdl:Column ;
-                  sh:message "has more than one observed_at column" ] .
+                  sh:message "has more than one observed_at column" ] ;
+    sh:property [ sh:path mdl:versionedBy ; sh:maxCount 1 ; sh:class mdl:Column ;
+                  sh:message "has more than one versions column" ] ;
+    # a record's versions are ordered by its observed_at: versions names that column, or none
+    sh:or (
+        [ sh:path mdl:versionedBy ; sh:maxCount 0 ]
+        [ sh:path mdl:versionedBy ; sh:equals mdl:observedAt ]
+    ) ;
+    sh:message "has a versions column that is not its observed_at column" .
 
 mdlsh:HubShape
     a sh:NodeShape ;

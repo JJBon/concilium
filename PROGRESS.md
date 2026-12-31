@@ -13,6 +13,17 @@ A short log of what is done and what is next. Newest first.
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
 
+## 2026-12-30: the library loads into one store (review 3, S11)
+
+Phase 2's last acceptance item. `concilium model entities` derives an entity type from each hub
+and link of a model and writes `<type>.entity.toml` (`--check` compares); `concilium model load`
+(or `concilium.model_store.load`) loads every source file into one store. The library's
+`member`, `item` and `loan` definitions are in `examples/library/`, and
+`tests/test_library_store.py` checks the store against `answers.json`: the planted hazards, no
+unresolved loan reference, a golden satellite per view, and an export of only the allowed
+tables. A source can now say it keeps versions (`versions = "<observed_at column>"`,
+`mdl:versionedBy`), and `model suggest` sets it when a record id repeats.
+
 ## 2026-12-30: modelling phase 2, fixes from review 3
 
 The third review (phases 1 and 2) found these with probes on made-up data; each probe is now a
