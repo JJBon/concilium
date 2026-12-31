@@ -189,6 +189,25 @@ def main(argv: list[str] | None = None) -> int:
         help="the directory with the source files (default: the paths in the model, relative "
         "to it); their headers are checked against the columns the model names",
     )
+    mg = msub.add_parser(
+        "generate",
+        help="write the dbt project of the model's accepted elements: staging, raw vault, "
+        "point-in-time tables, contracts and data tests on datavault4dbt (docs/modelling.md); "
+        "refuses while an element has an ask or is a draft",
+    )
+    mg.add_argument("model", help="the model file (TOML)")
+    mg.add_argument("--out", required=True, help="the project's directory (new, empty, or "
+                    "generated before)")  # fmt: skip
+    mg.add_argument(
+        "--allow-drafts",
+        action="store_true",
+        help="generate a first look anyway: every element, accepted or not, asks and drafts too",
+    )
+    mg.add_argument(
+        "--data",
+        help="where the project reads the source files (default: the model's directory, "
+        "relative to --out)",
+    )
     me = msub.add_parser(
         "entities",
         help="write the entity definition of each hub and link (<type>.entity.toml, next to the "
@@ -509,6 +528,32 @@ def _model(args) -> int:
 
     if args.model_cmd in ("entities", "load"):
         return _model_store(args)
+
+    if args.model_cmd == "generate":
+        from .model_dbt import GenerateRefused, generate
+
+        try:
+            m = mdl.load_model(args.model)
+            done = generate(m, args.out, allow_drafts=args.allow_drafts, data_dir=args.data)
+        except ConfigError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        except GenerateRefused as e:
+            print(f"Nothing was written: the model {Path(args.model).name} cannot be generated "
+                  f"yet ({len(e.reasons)}):", file=sys.stderr)  # fmt: skip
+            for r in e.reasons:
+                print(f"  - {r}", file=sys.stderr)
+            return 2
+        what = "a first look, from drafts" if done["drafts"] else "from accepted elements"
+        print(f"wrote the dbt project {done['out']} ({what}): {done['models']} models, "
+              f"{done['files']} files")  # fmt: skip
+        if done["left_out"]:
+            print(f"left out ({len(done['left_out'])}):")
+            for x in done["left_out"]:
+                print(f"  - {x}")
+        print(f"next: cd {done['out']} && dbt deps && dbt build (dbt deps needs the network "
+              "once; dbt reads the project's own profiles.yml there)")  # fmt: skip
+        return 0
 
     from .model_suggest import format_suggestion, suggest_model
     from .profile import DEFAULT_SAMPLE

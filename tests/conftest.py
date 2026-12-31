@@ -7,12 +7,26 @@ from rdflib import Graph
 
 from concilium.ontology import ontology_dir
 
+
+def _have_dbt() -> bool:
+    try:
+        return (
+            find_spec("dbt.cli.main") is not None and find_spec("dbt.adapters.duckdb") is not None
+        )
+    except ModuleNotFoundError:
+        return False
+
+
 # Optional extras. Tests that need one are marked (``@pytest.mark.splink``, ``@pytest.mark.mcp``,
-# or a ``skipif`` whose reason names ``concilium[splink]`` / ``concilium[mcp]``) and skip when
-# it is not installed: CI's core job installs ``.[dev]`` only. A job that installs an extra sets
-# CONCILIUM_REQUIRE=splink (or mcp, or both, comma-separated): then those tests must run, and a
-# skip for that extra fails the run instead.
-HAVE = {"splink": find_spec("splink") is not None, "mcp": find_spec("mcp") is not None}
+# ``@pytest.mark.dbt``, or a ``skipif`` whose reason names ``concilium[splink]`` /
+# ``concilium[mcp]``) and skip when it is not installed: CI's core job installs ``.[dev]`` only.
+# A job that installs an extra sets CONCILIUM_REQUIRE=splink (or mcp, or dbt, comma-separated):
+# then those tests must run, and a skip for that extra fails the run instead.
+HAVE = {
+    "splink": find_spec("splink") is not None,
+    "mcp": find_spec("mcp") is not None,
+    "dbt": _have_dbt(),  # concilium[dbt]: the generated project's tests run dbt
+}
 REQUIRED = {x.strip() for x in os.environ.get("CONCILIUM_REQUIRE", "").split(",") if x.strip()}
 
 
