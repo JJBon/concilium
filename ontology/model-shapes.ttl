@@ -12,6 +12,8 @@
 # - every element has evidence (its `why`);
 # - every hub has a business key, found in a column of each of its sources;
 # - every link joins two or more hubs that exist, each through a column of the link's source;
+# - a normal form (`normalise`) is one the model knows (mdl:Normaliser), a reference that names
+#   record ids is compared in their normal form, and a reference by a hub's key in the hub's;
 # - every satellite has exactly one parent, a hub or link that exists, and one source;
 # - every attribute and check has a datatype the model knows: text, integer, decimal(p,s) with
 #   1 <= p <= 38 and 0 <= s <= p, date, timestamp or boolean (concilium.datatypes);
@@ -68,7 +70,14 @@ mdlsh:HubShape
 mdlsh:KeyPartShape
     a sh:NodeShape ;
     sh:targetClass mdl:KeyPart ;
-    sh:property [ sh:path mdl:partColumn ; sh:class mdl:Column ] .
+    sh:property [ sh:path mdl:partColumn ; sh:class mdl:Column ] ;
+    sh:property mdlsh:NormaliserProperty .
+
+mdlsh:NormaliserProperty
+    sh:path mdl:normalisedBy ;
+    sh:maxCount 1 ;
+    sh:class mdl:Normaliser ;
+    sh:message "is compared in a normaliser the model does not know (normalise = \"id\")" .
 
 mdlsh:LinkShape
     a sh:NodeShape ;
@@ -90,7 +99,33 @@ mdlsh:ReferenceShape
     sh:property [ sh:path mdl:hub ; sh:class mdl:Hub ;
                   sh:message "joins a hub that is not in the model" ] ;
     sh:property [ sh:path mdl:column ; sh:minCount 1 ; sh:maxCount 1 ; sh:class mdl:Column ;
-                  sh:message "has not exactly one column" ] .
+                  sh:message "has not exactly one column" ] ;
+    sh:property mdlsh:NormaliserProperty ;
+    sh:sparql mdlsh:ReferenceNormalForm, mdlsh:KeyReferenceNormalForm .
+
+# A reference that names record ids (refers_to) compares its values with them in one normal
+# form: the link's normalise for the column and the sources' normalise for their record ids
+# say the same.
+mdlsh:ReferenceNormalForm
+    a sh:SPARQLConstraint ;
+    sh:message "is compared in another normal form than the record ids it refers to (normalise on the link's column and on their sources must agree)" ;
+    sh:select """
+        SELECT $this ?value WHERE {
+            $this <https://w3id.org/concilium/model#refersTo> ?value .
+            OPTIONAL { $this <https://w3id.org/concilium/model#normalisedBy> ?a }
+            OPTIONAL { ?value <https://w3id.org/concilium/model#normalisedBy> ?b }
+            FILTER ((BOUND(?a) || BOUND(?b)) && !(BOUND(?a) && BOUND(?b) && ?a = ?b))
+        }""" .
+
+# A reference by the hub's key is compared as the hub's key is: its normal form is the hub's.
+mdlsh:KeyReferenceNormalForm
+    a sh:SPARQLConstraint ;
+    sh:message "points to its hub by the hub's key, which is compared in the hub's normal form: give normalise on the hub, not on the link" ;
+    sh:select """
+        SELECT $this WHERE {
+            $this <https://w3id.org/concilium/model#normalisedBy> ?n .
+            FILTER NOT EXISTS { $this <https://w3id.org/concilium/model#refersTo> ?c }
+        }""" .
 
 mdlsh:SatelliteShape
     a sh:NodeShape ;
@@ -122,7 +157,8 @@ mdlsh:ColumnShape
     a sh:NodeShape ;
     sh:targetClass mdl:Column ;
     sh:property [ sh:path mdl:inSource ; sh:class mdm:Source ;
-                  sh:message "belongs to a source that is not in the model" ] .
+                  sh:message "belongs to a source that is not in the model" ] ;
+    sh:property mdlsh:NormaliserProperty .
 
 # A measure is an attribute of a transaction link or of a satellite.
 mdlsh:MeasureShape

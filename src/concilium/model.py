@@ -46,6 +46,11 @@ _ABSOLUTE_IRI = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:[^\s<>\"{}|\\^`]+$")
 MAX_QUESTIONS_BYTES = 64 * 1024
 AGGREGATIONS = ("count", "count_distinct", "sum", "average", "min", "max", "median", "sum_boolean")
 LINK_KINDS = ("relationship", "transaction")
+# the normal forms a key, a record id or a reference can be compared in (``normalise``), each
+# with its normaliser steps (concilium.normalise) and its term in the model vocabulary; without
+# ``normalise`` a key is compared in the engine's text normal form and a record id as written
+KEY_NORMALISERS = {"id": ("id",)}
+_NORMALISER_TERMS = {"id": "IdentifierNormalForm"}
 GRAINS = ("day", "week", "month", "quarter", "year")
 SECTIONS = (
     "model",
@@ -86,6 +91,9 @@ class Source(Element):
     versions: str | None = None
     # plain name: the file's own column name, for a column whose name is not plain
     columns: dict[str, str] = field(default_factory=dict)
+    # record id column: the normal form references to it are compared in (KEY_NORMALISERS);
+    # as written (trimmed) by default
+    normalise: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -95,6 +103,9 @@ class Hub(Element):
     key_columns: dict[str, tuple[str, ...]] = field(default_factory=dict)
     when_key_missing: tuple[str, ...] = ()
     entity: str | None = None
+    # business key part: its normal form (KEY_NORMALISERS); the engine's text normal form by
+    # default
+    normalise: dict[str, str] = field(default_factory=dict)
 
     def columns_in(self, source: str) -> tuple[str, ...]:
         """The key's columns in one of the hub's sources."""
@@ -109,6 +120,9 @@ class Link(Element):
     columns: tuple[str, ...]
     refers_to: dict[str, tuple[str, ...]] = field(default_factory=dict)  # column: source.column
     payload: dict[str, str] = field(default_factory=dict)
+    # a refers_to column: the normal form it is compared to the record ids in (that of their
+    # sources' normalise); a column that holds a hub's key is compared as the hub's key is
+    normalise: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -431,7 +445,12 @@ def _where(section: str, d: dict, i: int) -> str:
 
 def _source(d: dict, i: int) -> Source:
     w = _where("sources", d, i)
-    _keys(d, w, {"name", "file", "record_id"}, {"observed_at", "versions", "columns"} | _COMMON)
+    _keys(
+        d,
+        w,
+        {"name", "file", "record_id"},
+        {"observed_at", "versions", "columns", "normalise"} | _COMMON,
+    )
     cols = d.get("columns", {})
     if not isinstance(cols, dict):
         raise ConfigError(f'{w} columns: a table, plain_name = "the file\'s column name"')
@@ -450,12 +469,14 @@ def _source(d: dict, i: int) -> Source:
             )
         if versions in record_id:
             raise ConfigError(f"{w} versions: {versions!r} is part of the record id")
+    normalise = _normalise(d, w, record_id, "a record id column")
     return Source(
         file=_str(d["file"], f"{w} file"),
         record_id=record_id,
         observed_at=observed_at,
         versions=versions,
         columns=columns,
+        normalise=normalise,
         **_common(d, w),
     )
 
@@ -466,7 +487,7 @@ def _hub(d: dict, i: int) -> Hub:
         d,
         w,
         {"name", "business_key"},
-        {"sources", "key_columns", "when_key_missing", "entity"} | _COMMON,
+        {"sources", "key_columns", "when_key_missing", "entity", "normalise"} | _COMMON,
     )
     kc = d.get("key_columns", {})
     if not isinstance(kc, dict):
@@ -487,8 +508,24 @@ def _hub(d: dict, i: int) -> Hub:
         key_columns=key_columns,
         when_key_missing=_names(d.get("when_key_missing", []), f"{w} when_key_missing"),
         entity=_str(d["entity"], f"{w} entity") if "entity" in d else None,
+        normalise=_normalise(d, w, business_key, "a part of the business key"),
         **_common(d, w),
     )
+
+
+def _normalise(d: dict, w: str, allowed: tuple[str, ...], what: str) -> dict[str, str]:
+    """``normalise = { column = "id" }``: the normal form a key, a record id or a reference is
+    compared in. Which names the model knows is the shapes' check (KEY_NORMALISERS)."""
+    v = d.get("normalise", {})
+    if not isinstance(v, dict):
+        raise ConfigError(f'{w} normalise: a table, column = "id"')
+    out = {}
+    for k, n in v.items():
+        k = _name(k, f"{w} normalise")
+        if k not in allowed:
+            raise ConfigError(f"{w} normalise: {k!r} is not {what}")
+        out[k] = _str(n, f"{w} normalise.{k}")
+    return out
 
 
 def _datatypes(v: Any, where: str) -> dict[str, str]:
@@ -505,7 +542,7 @@ def _datatypes(v: Any, where: str) -> dict[str, str]:
 
 def _link(d: dict, i: int) -> Link:
     w = _where("links", d, i)
-    _keys(d, w, {"name", "hubs", "from"}, {"kind", "payload", "refers_to"} | _COMMON)
+    _keys(d, w, {"name", "hubs", "from"}, {"kind", "payload", "refers_to", "normalise"} | _COMMON)
     kind = _str(d.get("kind", "relationship"), f"{w} kind")
     if kind not in LINK_KINDS:
         raise ConfigError(f"{w} kind: {kind!r}; one of {', '.join(LINK_KINDS)}")
@@ -536,6 +573,7 @@ def _link(d: dict, i: int) -> Link:
         columns=cols,
         refers_to=refers,
         payload=_datatypes(d.get("payload", {}), f"{w} payload"),
+        normalise=_normalise(d, w, cols, "one of from.columns"),
         **_common(d, w),
     )
 
@@ -718,6 +756,16 @@ def model_graph(model: Model) -> Graph:
         g.add((c, MDL.inSource, iri.source(source)))
         return c
 
+    def normalised(node: URIRef, name: str | None) -> None:
+        """A normaliser the model knows is its term; another name an IRI with no type."""
+        if name is None:
+            return
+        term = _NORMALISER_TERMS.get(name)
+        target = MDL[term] if term else iri("normaliser", name)
+        if term:  # its type, as the vocabulary states it (the shapes read the model's graph)
+            g.add((target, RDF.type, MDL.Normaliser))
+        g.add((node, MDL.normalisedBy, target))
+
     def common(node: URIRef, e: Element) -> None:
         g.add((node, RDFS.label, Literal(e.name)))
         if e.why:
@@ -757,6 +805,7 @@ def model_graph(model: Model) -> Graph:
         g.add((n, MDL.file, Literal(s.file)))
         for c in s.record_id:
             g.add((n, MDL.recordId, column(s.name, c)))
+            normalised(iri.column(s.name, c), s.normalise.get(c))
         if s.observed_at:
             g.add((n, MDL.observedAt, column(s.name, s.observed_at)))
         if s.versions:
@@ -774,6 +823,7 @@ def model_graph(model: Model) -> Graph:
             g.add((part, RDFS.label, Literal(k)))
             g.add((part, MDL.position, Literal(i, datatype=XSD.integer)))
             g.add((n, MDL.hasKeyPart, part))
+            normalised(part, h.normalise.get(k))
             parts.append(part)
         for s in h.sources:
             g.add((n, MDL.source, iri.source(s)))
@@ -801,6 +851,7 @@ def model_graph(model: Model) -> Graph:
             for t in lk.refers_to.get(c, ()):
                 ts, tc = t.split(".")
                 g.add((r, MDL.refersTo, column(ts, tc)))
+            normalised(r, lk.normalise.get(c))
             g.add((n, MDL.hasReference, r))
         attributes(n, "link", lk.name, lk.source, lk.payload)
 

@@ -9,12 +9,15 @@ checks that the files in ``examples/library`` are the derivation.
 
 How a hub becomes a type:
 
-- its records are the rows of each of its sources, under one layout: ``record_id`` (the
+- its records are the rows of each of its sources (of a transaction source, the source of a
+  transaction link that joins the hub: one record per distinct key, ``<source>:<key>``, so an
+  item on 500 invoice lines is one record), under one layout: ``record_id`` (the
   source's record id), ``source`` (the source's name), ``observed_at`` (the source's), the
   business key (each source's key columns, named as the key), the columns of
   ``when_key_missing`` and every satellite attribute of the hub (empty for a source whose
   satellite does not have it);
-- it matches on the business key in the engine's normal form (``kind = "normalised"``), and on
+- it matches on the business key in the engine's normal form (``kind = "normalised"``; a key
+  part with ``normalise = "id"`` in the identifier normal form, the normaliser step ``id``), and on
   the ``when_key_missing`` columns for a record that has no key; the same columns raise a
   possible duplicate for a person when both records have keys that differ (a candidate rule):
   the model's evidence that they identify a record is a reason to ask, never to merge;
@@ -26,7 +29,8 @@ How a hub becomes a type:
 How a link becomes a type: its records are its source's rows; the record id column is its key
 (each row its own entity); its payload are its attributes (``most_recent``); and each of its
 columns refers to the hub it points to, by record id when ``refers_to`` names record id columns
-of that hub's sources, by business key otherwise. Its ``<type>__references`` view then says, for
+of that hub's sources (in the identifier normal form when the link's ``normalise`` says so), by
+business key otherwise (the column compared as the hub's key is). Its ``<type>__references`` view then says, for
 each row, which entity of the hub it points to, or why it points to none.
 
 Every type has one view, ``current``.
@@ -41,7 +45,7 @@ from typing import Any
 
 from .backend import DuckDBBackend, quote_ident, quote_literal
 from .config import ConfigError, EntityType
-from .model import Hub, Link, Model, _toml_key, _toml_value
+from .model import KEY_NORMALISERS, Hub, Link, Model, _toml_key, _toml_value
 
 FIELDS = {"record_id": "record_id", "source": "source", "observed_at": "observed_at"}
 HEADER = (
@@ -62,6 +66,23 @@ def _one_record_id(model: Model, source: str, what: str) -> str:
             "entity type needs one"
         )
     return s.record_id[0]
+
+
+def _normalisers(fields: dict[str, str]) -> dict[str, Any]:
+    """The ``[normalisers]`` and ``[normalise.fields]`` of a definition whose fields are
+    compared in a normal form the model names (``KEY_NORMALISERS``); none for the defaults."""
+    if not fields:
+        return {}
+    unknown = sorted(set(fields.values()) - set(KEY_NORMALISERS))
+    if unknown:
+        raise ConfigError(
+            f"normalise: {', '.join(map(repr, unknown))}; the model knows "
+            f"{', '.join(KEY_NORMALISERS)}"
+        )
+    return {
+        "normalisers": {n: list(KEY_NORMALISERS[n]) for n in sorted(set(fields.values()))},
+        "normalise": {"fields": dict(fields)},
+    }
 
 
 def _hub_definition(model: Model, hub: Hub) -> dict[str, Any]:
@@ -93,6 +114,7 @@ def _hub_definition(model: Model, hub: Hub) -> dict[str, Any]:
         "fields": dict(FIELDS),
         "key": {"fields": key},
         "sources": {"precedence": list(hub.sources)},
+        **_normalisers({k: hub.normalise[k] for k in key if k in hub.normalise}),
         "match_rules": [{"name": "-".join(key), "kind": "normalised", "fields": key}],
     }
     if hub.when_key_missing:
@@ -139,15 +161,21 @@ def _link_definition(model: Model, link: Link) -> dict[str, Any]:
         attrs[a] = spec
     if not attrs:
         attrs = {rid: {"survivorship": ["most_recent"]}}
-    refs = {
-        col: {"type": hub, "by": _reference_by(model, link, col, hubs[hub])}
-        for col, hub in zip(link.columns, link.hubs, strict=True)
-    }
+    refs: dict[str, dict[str, Any]] = {}
+    fields: dict[str, str] = {}  # a column that holds a hub's key: compared as that key is
+    for col, hub in zip(link.columns, link.hubs, strict=True):
+        by = _reference_by(model, link, col, hubs[hub])
+        refs[col] = {"type": hub, "by": by}
+        if by == "key" and hubs[hub].normalise.get(hubs[hub].business_key[0]):
+            fields[col] = hubs[hub].normalise[hubs[hub].business_key[0]]
+        elif by == "record_id" and link.normalise.get(col):
+            refs[col]["normalise"] = link.normalise[col]
     d: dict[str, Any] = {
         "entity": {"name": link.name},
         "fields": dict(FIELDS),
         "key": {"fields": [rid]},
         "sources": {"precedence": [link.source]},
+        **_normalisers(fields),
         "match_rules": [{"name": rid, "kind": "exact", "fields": [rid]}],
         "attributes": attrs,
         "references": refs,
@@ -211,9 +239,24 @@ def dump_entity(d: dict[str, Any], header: Iterable[str] = ()) -> str:
 # ---------------------------------------------------------------------------- loading
 
 
+def transaction_source(model: Model, hub: Hub, source: str) -> bool:
+    """A source of the hub that is not its master file: the source of a transaction link that
+    joins the hub, whose rows are events (each names a key, many rows one key), its key not
+    the source's record id."""
+    s = _source(model, source)
+    if hub.columns_in(source) == s.record_id:
+        return False
+    return any(
+        lk.kind == "transaction" and lk.source == source and hub.name in lk.hubs
+        for lk in model.links
+    )
+
+
 def _select(model: Model, t: str, et: EntityType, source: str, relation: str, have: set[str]):
     """One source's rows in the type's layout (each column once; NULL where the source does
-    not give it)."""
+    not give it). A hub's transaction source (``transaction_source``) gives one record per
+    distinct key instead: record id ``<source>:<key>``, its latest observed_at, and each other
+    column as on its latest row."""
     s = _source(model, source)
     hubs = {h.name: h for h in model.hubs}
 
@@ -243,8 +286,40 @@ def _select(model: Model, t: str, et: EntityType, source: str, relation: str, ha
     for c in et.input_columns():
         if c not in out:
             out[c] = col(c) if c in own else "CAST(NULL AS VARCHAR)"
+    if t in hubs and transaction_source(model, hubs[t], source):
+        return _distinct_keys(source, hubs[t].business_key, out, relation)
     cols = ", ".join(f"{v} AS {quote_ident(k)}" for k, v in out.items())
     return f"SELECT {cols} FROM {relation}"
+
+
+def _distinct_keys(source: str, key: tuple[str, ...], out: dict[str, str], relation: str) -> str:
+    """One record per distinct key of a transaction source (rows without the key name no
+    record of the hub): its record id ``<source>:<key>``, its latest observed_at, each other
+    column from its latest row (then the greatest record id)."""
+    clean = {k: f"NULLIF(TRIM({out[k]}), '')" for k in key}
+    rows = ", ".join(
+        [f"{v} AS {quote_ident(k)}" for k, v in out.items() if k not in clean]
+        + [f"{v} AS {quote_ident(k)}" for k, v in clean.items()]
+    )
+    keys = ", ".join(quote_ident(k) for k in key)
+    rid = f"{quote_literal(source + ':')} || CONCAT_WS('|', {keys})"
+    order = "[r.observed_at, r.record_id]"
+    cols = [f"{rid} AS record_id", f"{quote_literal(source)} AS source"]
+    cols.append("MAX(r.observed_at) AS observed_at")
+    for k in out:
+        if k in ("record_id", "source", "observed_at"):
+            continue
+        q = f"r.{quote_ident(k)}"
+        cols.append(
+            f"{q} AS {quote_ident(k)}"
+            if k in clean
+            else f"ARG_MAX({q}, {order}) AS {quote_ident(k)}"
+        )
+    present = " AND ".join(f"{quote_ident(k)} IS NOT NULL" for k in key)
+    return (
+        f"SELECT {', '.join(cols)} FROM (SELECT {rows} FROM {relation}) r WHERE {present} "
+        f"GROUP BY {keys}"
+    )
 
 
 def load(

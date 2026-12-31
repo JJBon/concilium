@@ -68,7 +68,8 @@ class Tables:
 
 class OversizedBlockWarning(UserWarning):
     """Some records share values with more than ``max_block_size`` others: a rule does not
-    compare them pairwise (see ``Engine.oversized_blocks``)."""
+    compare them pairwise (see ``Engine.oversized_blocks``); a rule on the business key alone
+    still links them, each to the block's first record."""
 
 
 class IntakeWarning(UserWarning):
@@ -1463,7 +1464,8 @@ class Engine:
 
     def oversized_blocks(self) -> list[dict[str, Any]]:
         """Blocks with more than ``max_block_size`` records, which no rule compares pairwise:
-        the columns, the shared value, the number of records and the rules that skip it. A
+        the columns, the shared value, the number of records and the rules that skip it (a rule
+        on the business key alone is named too: it links each record to the block's first). A
         person decides whether the rule is too loose or the value is noise (a switchboard
         phone, a placeholder name)."""
         return self.db.query(
@@ -2446,6 +2448,7 @@ def definition_sections(et: EntityType, norm_keys: Mapping[str, str]) -> dict[st
             r.field: {
                 "type": r.type,
                 "by": r.by,
+                **({"normalise": r.normalise} if r.normalise else {}),
                 **(
                     {
                         "normal form": {
@@ -2500,7 +2503,9 @@ def _reference_states(db: Backend, section: Mapping[str, Any]) -> list[dict[str,
             if same and form["normaliser"] == "builtin:text":
                 same = (norms.get("word replacements") or []) == form["word replacements"]
             state = "ok" if same else "incomparable"
-        out.append({"field": field, "type": t, "by": by, "state": state})
+        out.append(
+            {"field": field, "type": t, "by": by, "state": state, "normalise": r.get("normalise")}
+        )
     return out
 
 

@@ -1,0 +1,29 @@
+{
+  "about": "Answer key for the made-up invoices example (customers.csv, invoices.csv, invoice_lines.csv, credit_notes.csv, accruals.csv, questions.md; written by generate.py). Every company name, tax id, number and amount is invented; tax ids are in the 999 range. It gives the model `concilium model suggest` must draft and the evidence its elements must cite (checked by the facts they contain), and what loading it must show. Issues #16, #17 and #18.",
+  "files": {
+    "customers.csv": "The customer master: 60 rows, customer_no unique; tax_id written as digits.",
+    "invoices.csv": "400 invoices, invoice_no unique; customer_tax_id is a customer's tax id written with dots, with spaces or as digits.",
+    "invoice_lines.csv": "1500 lines, line_id unique; invoice_no names an invoice; item_code repeats (150 items), SKU-4242 on 500 lines.",
+    "credit_notes.csv": "40 credit notes, each naming the invoice it credits by invoice_no (3 in lower case, 1 that no invoice has) and the customer by tax id.",
+    "accruals.csv": "120 month-end accruals per customer (tax id); invoice_no once invoiced, empty otherwise."
+  },
+  "hazards": [
+    {"what": "One tax id written three ways outside the master file (999.000.013, 999 000 013, 999000013).", "expect": "The hub customer is keyed by tax_id with normalise = id; its why counts the values found only once separators are removed. Every invoice, credit note and accrual finds its customer (#16)."},
+    {"what": "Two customers with one name and two tax ids (C0012 and C0041).", "expect": "Not merged: the key is the tax id."},
+    {"what": "SKU-4242 on 500 invoice lines.", "expect": "The hub item, fed by invoice_lines, has one record per item code: SKU-4242 is one record and one entity in the store, one row of hub_item in the vault (#17)."},
+    {"what": "Credit notes and accruals name an invoice by its number: transactions that name another transaction.", "expect": "invoices.invoice_no keys a hub invoice that the lines, credit notes and accruals point to; the credit notes and accruals carry an ask about matching transactions by amount and date (issue #22, not built), never a link type that does not exist (#18)."},
+    {"what": "Three credit notes write the invoice number in lower case; one names FV-09999, which no invoice has.", "expect": "Found in the engine's text normal form; the one is not found (its reference is counted, never guessed)."},
+    {"what": "Accruals not invoiced yet have no invoice number.", "expect": "Their reference to invoice is empty, not a failure."}
+  ],
+  "MQ01": [
+    {"hub": "customer", "key": "tax_id", "sources": ["customers.tax_id"], "normalise": "id", "evidence": ["customers.tax_id is a code", "once separators are removed", "identifier normal form"]},
+    {"hub": "invoice", "key": "invoice", "sources": ["invoices.invoice_no"], "evidence": ["invoices.invoice_no is unique on every row (400 of 400)", "1500 of 1500 rows of invoice_lines.invoice_no", "39 of 40 rows of credit_notes.invoice_no"]},
+    {"hub": "item", "key": "item_code", "sources": ["invoice_lines.item_code"], "evidence": ["150 values on 1500 rows", "found in no other file"]}
+  ],
+  "MQ02": [
+    {"link": "invoice_customer", "file": "invoices.csv", "hubs": ["invoice", "customer"]},
+    {"link": "invoice_line", "file": "invoice_lines.csv", "hubs": ["invoice", "item"]},
+    {"link": "credit_note", "file": "credit_notes.csv", "hubs": ["invoice", "customer"], "ask": "#22"},
+    {"link": "accrual", "file": "accruals.csv", "hubs": ["customer", "invoice"], "ask": "#22"}
+  ]
+}

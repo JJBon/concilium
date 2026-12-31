@@ -12,9 +12,11 @@ it holds, per element of the model (docs/modelling.md, "Generating the dbt proje
   then pointing at the seeded table: for sample data, so the project holds what it builds from;
 - ``models/staging``: per source a ``prep_<source>`` view that casts every typed column with
   the one strict cast (``datatypes.strict_sql``), puts each hub's business key in the engine's
-  normal form, resolves a missing key by the hub's ``when_key_missing`` columns (the one key
+  normal form (or, with ``normalise = "id"``, the identifier normal form: ``sql.ident_sql`` as
+  the macro ``concilium_ident``), resolves a missing key by the hub's ``when_key_missing`` columns (the one key
   that the same columns carry in the hub's sources, never a guess between two) and each link
-  column through ``refers_to`` (``ref_<link>__<column>``), all **before** staging, since rows
+  column through ``refers_to`` (``ref_<link>__<column>``), or, naming a hub by key from a source
+  that does not feed the hub, through the hub's keys (``keys_<hub>``), all **before** staging, since rows
   without a key would all hash to datavault4dbt's unknown key; then datavault4dbt's stage
   (``stg_<source>``: hash keys, hash diffs, load time, record source). A row of a hub's own
   source whose key stays missing is held back (``held_<source>``) and counted, never staged;
@@ -58,7 +60,7 @@ from typing import Any
 from .config import ConfigError
 from .datatypes import parse_datatype, sql_type, strict_sql
 from .model import Hub, Link, Model, Satellite, _Iris, check_model
-from .sql import text_normal_form
+from .sql import ident_sql, text_normal_form
 
 DATAVAULT4DBT = "2.4.0"  # the version the shim was ported to and tested on (phase 0 rerun)
 SHIM = "datavault4dbt_duckdb_shim"
@@ -241,6 +243,16 @@ def _norm(expr: str) -> str:
     return "{{ concilium_normal_form(" + _jinja_str(expr) + ") }}"
 
 
+def _ident(expr: str) -> str:
+    """The identifier normal form of a source value (``normalise = "id"``; ``sql.ident_sql``)."""
+    return "{{ concilium_ident(" + _jinja_str(expr) + ") }}"
+
+
+def _key_norm(expr: str, h: Hub, part: str) -> str:
+    """A value of a hub's key part in the normal form the hub compares it in."""
+    return _ident(expr) if h.normalise.get(part) == "id" else _norm(expr)
+
+
 def _cast(expr: str, datatype: str) -> str:
     """The one strict cast of a source value (``datatypes.strict_sql``), as a macro call."""
     return (
@@ -250,6 +262,16 @@ def _cast(expr: str, datatype: str) -> str:
         + _jinja_str(parse_datatype(datatype))
         + ") }}"
     )
+
+
+def ident_macro() -> str:
+    """The dbt macro of the identifier normal form (``normalise = "id"``), written from the
+    engine's own SQL (``sql.ident_sql``)."""
+    return "{%- macro concilium_ident(x) -%}\n    " + ident_sql("{{ x }}") + "\n{%- endmacro -%}\n"
+
+
+def _uses_ident(m: Model) -> bool:
+    return any("id" in e.normalise.values() for e in (*m.hubs, *m.links, *m.sources))
 
 
 def _macros(m: Model) -> str:
@@ -274,7 +296,8 @@ def _macros(m: Model) -> str:
         "{%- macro concilium_normal_form(x) -%}\n    NULLIF(TRIM("
         + text_normal_form(text)
         + "), '')\n{%- endmacro -%}\n\n"
-        "{%- macro concilium_cast(x, datatype) -%}\n"
+        + (ident_macro() + "\n" if _uses_ident(m) else "")
+        + "{%- macro concilium_cast(x, datatype) -%}\n"
         + "\n".join(branches)
         + "\n    {%- else -%}\n    {{ exceptions.raise_compiler_error('concilium_cast: no cast for ' ~ "
         "datatype ~ '; generate the project again') }}\n    {%- endif -%}\n{%- endmacro -%}\n"
@@ -737,7 +760,7 @@ def _key_model(w: _Writer, m: Model, h: Hub, iri: _Iris) -> None:
     for src in h.sources:
         s = next(x for x in m.sources if x.name == src)
         keys = ", ".join(
-            f"{_norm(_real(s, c))} AS {_qi('k_' + k)}"
+            f"{_key_norm(_real(s, c), h, k)} AS {_qi('k_' + k)}"
             for k, c in zip(h.business_key, h.columns_in(src), strict=True)
         )
         miss = ", ".join(f"{_norm(_real(s, c))} AS {_qi('m_' + c)}" for c in h.when_key_missing)
@@ -761,6 +784,33 @@ def _key_model(w: _Writer, m: Model, h: Hub, iri: _Iris) -> None:
     w.add(f"models/staging/key_{h.name}.sql", sql, "--")
 
 
+def _keys_model(w: _Writer, m: Model, h: Hub) -> None:
+    """keys_<hub>: the hub's keys, in its normal form, from its sources: what a link column that
+    names the hub by key, from a source that does not feed the hub, is looked up in (a key the
+    hub does not have keeps the unknown key, counted, as an unresolved reference does)."""
+    k = h.business_key[0]
+    parts = []
+    for src in h.sources:
+        s = next(x for x in m.sources if x.name == src)
+        c = h.columns_in(src)[0]
+        parts.append(
+            f"SELECT {_key_norm(_real(s, c), h, k)} AS k FROM "
+            f"{{{{ source({_q(m.name)}, {_q(src)}) }}}} AS s"
+        )
+    w.add(
+        f"models/staging/keys_{h.name}.sql",
+        f"-- hub {h.name}: its keys, from its sources, for the links that name it by key\n"
+        "SELECT DISTINCT k FROM (\n    " + "\n    UNION ALL\n    ".join(parts) + "\n) AS x\n"
+        "WHERE k IS NOT NULL",
+        "--",
+    )
+
+
+def _looked_up(m: Model, lk: Link, hub: Hub, col: str) -> bool:
+    """A link column that names the hub by key, from a source that does not feed the hub."""
+    return not lk.refers_to.get(col) and lk.source not in hub.sources
+
+
 def _staging(w: _Writer, m: Model, iri: _Iris) -> None:
     hubs = {h.name: h for h in m.hubs}
     docs: list[dict] = []
@@ -769,6 +819,14 @@ def _staging(w: _Writer, m: Model, iri: _Iris) -> None:
             _key_model(w, m, h, iri)
             cfg = {"materialized": "table", **_meta(iri.hub(h.name), "key_rule")}  # reads files
             docs.append({"name": f"key_{h.name}", "config": cfg})
+    looked_up = sorted(
+        {hub for lk in m.links for col, hub in zip(lk.columns, lk.hubs, strict=True)
+         if _looked_up(m, lk, hubs[hub], col) and len(hubs[hub].business_key) == 1}
+    )  # fmt: skip
+    for h in looked_up:
+        _keys_model(w, m, hubs[h])
+        cfg = {"materialized": "table", **_meta(iri.hub(h), "hub_keys")}  # reads files
+        docs.append({"name": f"keys_{h}", "config": cfg})
     for lk in m.links:
         for col, hub in zip(lk.columns, lk.hubs, strict=True):
             if lk.refers_to.get(col):
@@ -803,8 +861,11 @@ def _ref_model(w: _Writer, m: Model, lk: Link, col: str, hub: Hub, iri: _Iris) -
     for t in lk.refers_to[col]:
         src, c = t.split(".")  # prep_<src> names it by its plain name
         keys = ", ".join(_qi(k) for k in hub.business_key)
+        ref = f"s.{_qi(c)}"
+        if lk.normalise.get(col) == "id":  # compared in the identifier normal form
+            ref = _ident(ref)
         parts.append(
-            f"SELECT {_q(src)} AS source, s.{_qi(c)} AS ref, {keys}, ldts "
+            f"SELECT {_q(src)} AS source, {ref} AS ref, {keys}, ldts "
             f"FROM {{{{ ref('prep_{src}') }}}} AS s"
         )
     ks = [_qi(k) for k in hub.business_key]
@@ -860,7 +921,7 @@ def _prep(w: _Writer, m: Model, s, iri: _Iris) -> list[dict]:
     held: list[str] = []
     for h in _hub_sources(m, s.name):
         k_cols = h.columns_in(s.name)
-        given = [_norm(_real(s, c)) for c in k_cols]
+        given = [_key_norm(_real(s, c), h, k) for k, c in zip(h.business_key, k_cols, strict=True)]
         if h.when_key_missing:
             alias = f"key_{h.name}"
             missing = " OR ".join(f"{g} IS NULL" for g in given)
@@ -892,17 +953,33 @@ def _prep(w: _Writer, m: Model, s, iri: _Iris) -> list[dict]:
             r_iri = iri("link", lk.name, "reference", str(i))
             if lk.refers_to.get(col):
                 alias = f"ref_{lk.name}__{col}"
+                value = (
+                    _ident(_real(s, col))
+                    if lk.normalise.get(col) == "id"
+                    else _clean(_real(s, col))
+                )
                 joins.append(
-                    f"LEFT JOIN {{{{ ref('{alias}') }}}} AS {alias} ON {alias}.ref = "
-                    f"{_clean(_real(s, col))}"
+                    f"LEFT JOIN {{{{ ref('{alias}') }}}} AS {alias} ON {alias}.ref = {value}"
                 )
                 for k, t in zip(h.business_key, targets, strict=True):
                     what = f"link {lk.name!r}'s reference"
                     add(t, f"{alias}.{_qi(k)}", what, _col(t, r_iri, "reference_key"))
+            elif _looked_up(m, lk, h, col):  # the hub's key, when the hub has it
+                alias = f"keys_{lk.name}__{col}"
+                value = _key_norm(_real(s, col), h, h.business_key[0])
+                joins.append(
+                    f"LEFT JOIN {{{{ ref('keys_{hub}') }}}} AS {alias} ON {alias}.k = {value}"
+                )
+                add(
+                    targets[0],
+                    f"{alias}.k",
+                    f"link {lk.name!r}'s reference",
+                    _col(targets[0], r_iri, "reference_key"),
+                )
             else:
                 add(
                     targets[0],
-                    _norm(_real(s, col)),
+                    _key_norm(_real(s, col), h, h.business_key[0]),
                     f"link {lk.name!r}'s reference",
                     _col(targets[0], r_iri, "reference_key"),
                 )

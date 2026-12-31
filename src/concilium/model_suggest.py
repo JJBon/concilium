@@ -9,16 +9,31 @@ instead of a silent choice. The rules (docs/design/modelling.md, section 6):
 
 - **transaction file**: a unique row id, a date, numbers, and code columns that repeat (many
   rows per value): its rows are events, never updated; it becomes a **transaction link**, its
-  other columns the link's payload;
+  other columns (and its row id) the link's payload. A file with no date but two such columns
+  is lines of something (invoice lines), a transaction file too;
+- **hub of a transaction file's id**: a transaction file whose row id other files point to (an
+  invoice number named by lines, credit notes and accruals) keys a hub of that id, which its own
+  link and theirs join; a transaction file that names another one so carries an ``ask`` about
+  matching the two by amount and date as well (issue #22: a link between two transactions is
+  not built), never an element of a kind that does not exist;
+- **hub of a transaction's own id**: a transaction file that would point to one hub only (a
+  link joins two or more) gets a hub keyed by its row id, with an ``ask`` whether it is one;
 - **hub** of the other files: a code or email column, unique per record and mostly filled in
   each file, whose normalised values are found in two or more files; the file with the most
-  records names the hub. Where the key is missing on some rows, a name-like column and another
-  one found together in both files are suggested as the rule for a missing key;
+  records names the hub. A file whose key no other entity file shares is keyed by the column
+  other files point to (a customer's tax id), its record id when none is. Where the key is
+  missing on some rows, a name-like column and another one found together in both files are
+  suggested as the rule for a missing key;
 - **reference** of a transaction file: a repeating column whose values are found among a hub's
   columns (its key, or a record id of one of its sources: then ``refers_to`` names them), on
   all rows of both files. Found for 95% of rows or more is strong; between 5% and 95% the
   reference is kept with an ``ask``; a code column found nowhere (or for fewer than 5% of rows)
   is a **hub of its own** (the thing the events point to), asked about when found at all;
+- **key normal form**: code-shaped values found in another file only once separators are
+  removed (``999.000.013``, ``999 000 013``, ``999000013``; the cross-file profile counts both
+  forms): the hub's key is compared in the identifier normal form (``normalise = { key = "id" }``)
+  and its why gives the counts; a ``refers_to`` column found so, and the sources whose record ids
+  it names, say the same;
 - **satellite**: the descriptive columns of one hub from one source; versions of a record show
   which columns change, and columns that change apart are asked about;
 - **point-in-time table**: a hub with more than one satellite, or with versions;
@@ -110,6 +125,9 @@ class _Suggester:
         self.inclusions = cp["inclusions"]
         self.unanswered: list[str] = []
         self.referenced: dict[str, list[str]] = {}  # hub: the references that point to it
+        # hub: the inclusions in the identifier normal form that its key is found by
+        self.id_keys: dict[str, list[dict[str, Any]]] = {}
+        self.id_record_ids: set[str] = set()  # sources whose record ids are referred to so
 
     # ------------------------------------------------------------------ helpers
 
@@ -136,8 +154,10 @@ class _Suggester:
     # ------------------------------------------------------------------ files
 
     def is_transaction(self, f: dict[str, Any]) -> tuple[bool, list[str]]:
+        """Events: a unique row id, numbers, columns that point to things, and a date (or, for
+        lines of something, such as invoice lines, two columns that point to things)."""
         rid = f["record_key"] or []
-        if len(rid) != 1 or f["version_time"] or not f["dates"] or not f["numbers"]:
+        if len(rid) != 1 or f["version_time"] or not f["numbers"]:
             return False, []
         found = {
             i["from"]["column"]
@@ -152,6 +172,8 @@ class _Suggester:
             and _comparable(c, i)
             and (i["records_per_value"] >= REPEATS or c in found)
         ]
+        if not f["dates"] and len(refs) < 2:
+            return False, []
         return bool(refs), refs
 
     def key_candidates(self, f: dict[str, Any]) -> list[str]:
@@ -182,11 +204,25 @@ class _Suggester:
             hubs.append(h)
             for fname in g["files"]:
                 hub_of_file[fname] = h
+        # a transaction file whose record id other files point to (invoices, from their lines
+        # and credit notes): its record id is also the key of a hub, the thing they name
+        headers: dict[str, dict[str, Any]] = {}
+        for t in tx:
+            h = self.header_hub(t, hubs)
+            if h:
+                headers[t] = h
+                hubs.append(h)
         links = []
         for t, refs in tx.items():
-            link, new_hubs = self.transaction_link(t, refs, hubs, groups)
+            link, new_hubs = self.transaction_link(t, refs, hubs, groups, headers)
             hubs += new_hubs
             links.append(link)
+        taken = {h["name"] for h in hubs}
+        for lk in links:  # a link and a hub cannot share a name
+            if lk["name"] in taken:
+                base = "_".join([lk["name"], *(h for h in lk["hubs"] if h != lk["name"])])
+                lk["name"] = base if base not in taken else f"{base}_link"
+            taken.add(lk["name"])
         for h in hubs:
             outside = h.pop("_outside", None)
             if outside and h["name"] in self.referenced:
@@ -201,6 +237,8 @@ class _Suggester:
                     + ", ".join(self.referenced[h["name"]])
                     + " point to it",
                 )
+        for h in hubs:
+            self.id_key(h)
         for g, h in zip(groups, hubs, strict=False):
             for fname in g["files"]:
                 sats.append(self.satellite(h, g, fname))
@@ -210,6 +248,7 @@ class _Suggester:
         checks = self.checks(sats, links)
         for h in hubs:
             h.pop("_group", None)
+            h.pop("_header", None)
         model: dict[str, Any] = {"name": name}
         if questions_file:
             model["questions"] = questions_file
@@ -231,8 +270,15 @@ class _Suggester:
     @staticmethod
     def order(e: dict[str, Any], kind: str) -> dict[str, Any]:
         keys = {
-            "hub": ["name", "business_key", "sources", "key_columns", "when_key_missing"],
-            "link": ["name", "hubs", "kind", "from", "refers_to", "payload"],
+            "hub": [
+                "name",
+                "business_key",
+                "sources",
+                "key_columns",
+                "when_key_missing",
+                "normalise",
+            ],
+            "link": ["name", "hubs", "kind", "from", "refers_to", "normalise", "payload"],
         }[kind]
         tail = ["answers", "why", "ask"]
         out = {k: e[k] for k in keys if k in e}
@@ -307,12 +353,27 @@ class _Suggester:
         return out
 
     def own_key(self, f: str) -> str | None:
+        """The file's key: of its record id and key candidates, the one other files point to
+        for the most rows; the record id when none is pointed to."""
         rid = self.files[f]["record_key"] or []
         cands = self.key_candidates(self.files[f])
-        for c in rid + cands:
-            if c in self.files[f]["columns"]:
-                return c
-        return None
+        order = [c for c in dict.fromkeys(rid + cands) if c in self.files[f]["columns"]]
+        if not order:
+            return None
+        pointed = {
+            c: max(
+                (
+                    i["rows_share"]
+                    for i in self.inclusions
+                    if i["to"] == {"file": f, "column": c}
+                    and i["from"]["file"] != f
+                    and i["found"] >= MIN_SHARED
+                ),
+                default=0.0,
+            )
+            for c in order
+        }
+        return max(order, key=lambda c: (pointed[c], -order.index(c)))
 
     def hub(self, g: dict[str, Any]) -> dict[str, Any]:
         main = g["files"][0]
@@ -350,7 +411,9 @@ class _Suggester:
         if g["edges"]:
             e = max(g["edges"], key=lambda e: e["found"])
             why += f"; {e['found']} values found in both {e['from']['file']} and {e['to']['file']}"
-            if e["found_only_normalised"]:
+            if e.get("form") == "id":
+                self.id_keys.setdefault(name, []).append(e)
+            elif e["found_only_normalised"]:
                 why += (
                     f" ({e['found_only_normalised']} of them only in the engine's normal form: "
                     "compare it normalised)"
@@ -381,6 +444,23 @@ class _Suggester:
             h["ask"] = " ".join(asks)
         h["_group"] = g
         return h
+
+    def id_key(self, h: dict[str, Any]) -> None:
+        """A hub whose key is found, by another file, only once separators are removed (codes
+        written with and without them): its key is compared in the identifier normal form,
+        with the counts in its why."""
+        found = [i for i in self.id_keys.get(h["name"], []) if i["found_only_id"] > 0]
+        if not found or len(h["business_key"]) != 1:
+            return
+        i = max(found, key=lambda i: (i["rows_found"], i["found_only_id"]))
+        h["normalise"] = {h["business_key"][0]: "id"}
+        h["why"] += (
+            f"; the {i['distinct_as_text']} values of {i['from']['file']}.{i['from']['column']} "
+            f"are {i['distinct']} once separators are removed, and {i['found']} of those are "
+            f"found in {i['to']['file']}.{i['to']['column']} ({i['found_as_text']} before): "
+            "codes written with and without separators, so the key is compared in the identifier "
+            "normal form (normalise = id: letters and digits only, upper case)"
+        )
 
     def not_keys(self, g: dict[str, Any], key: dict[str, str]) -> str:
         """Why the other columns found in both files are not the key."""
@@ -441,17 +521,78 @@ class _Suggester:
 
     # ------------------------------------------------------------------ links
 
-    def transaction_link(self, t, refs, hubs, groups):
+    def header_hub(self, t: str, hubs: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """The hub of a transaction file whose record id other files point to (an invoice
+        number named by invoice lines, credit notes and accruals): keyed by that record id."""
+        f = self.files[t]
+        rid = f["record_key"][0]
+        pointing = [
+            i
+            for i in self.inclusions
+            if i["to"] == {"file": t, "column": rid}
+            and i["from"]["file"] != t
+            and i["found"] >= MIN_SHARED
+            and i["rows_share"] >= FLOOR
+        ]
+        if not pointing:
+            return None
+        hname = self.free_name(_hub_name(rid) if _hub_name(rid) != rid else singular(t), hubs)
+        part = hname if hname not in f["columns"] else f"{hname}_key"
+        pointing.sort(key=lambda i: (-i["rows_share"], i["from"]["file"], i["from"]["column"]))
+        why = (
+            f"{t}.{rid} is unique on every row ({f['rows']} of {f['rows']}) and other files point "
+            "to it: "
+            + ", ".join(
+                f"{i['rows_found']} of {i['rows']} rows of {i['from']['file']}.{i['from']['column']}"
+                f" ({_pct(i['rows_share'])})"
+                for i in pointing
+            )
+            + f" are found in it: the {hname} they name, a hub keyed by {t}.{rid} (named {part} "
+            f"in the hub); no file describes {_plural(hname)} apart, so it has no satellite"
+        )
+        return {
+            "name": hname,
+            "business_key": [part],
+            "sources": [t],
+            "key_columns": {t: [rid]},
+            "why": why,
+            "_header": t,
+        }
+
+    @staticmethod
+    def free_name(name: str, hubs: list[dict[str, Any]]) -> str:
+        taken = {h["name"] for h in hubs}
+        out, n = name, 2
+        while out in taken:
+            out, n = f"{name}_{n}", n + 1
+        return out
+
+    def transaction_link(self, t, refs, hubs, groups, headers=None):
         f = self.files[t]
         name = singular(t)
         hub_names, cols, refers, notes, asks, new_hubs = [], [], {}, [], [], []
+        normalise: dict[str, str] = {}
+        headers = headers or {}
         by_hub = {}
         for h, g in zip(hubs, groups, strict=False):
             for fname in g["files"]:
                 by_hub[fname] = h
+        for src, h in headers.items():
+            if src != t:
+                by_hub[src] = h
+        rid = f["record_key"][0]
+        own = headers.get(t)
+        if own:  # its rows are the hub's records: its record id is the hub's key
+            hub_names.append(own["name"])
+            cols.append(rid)
+            notes.append(f"{rid} is the key of the hub {own['name']} (other files point to it)")
         for c in refs:
             info = self.col(t, c)
-            found = [i for i in self.inc(t, c) if i["to"]["file"] in by_hub]
+            found = [
+                i
+                for i in self.inc(t, c)
+                if i["to"]["file"] in by_hub and self.can_refer(by_hub[i["to"]["file"]], i)
+            ]
             per_hub: dict[str, list[dict[str, Any]]] = {}
             for i in found:
                 per_hub.setdefault(by_hub[i["to"]["file"]]["name"], []).append(i)
@@ -484,6 +625,13 @@ class _Suggester:
                 ]
                 if not set(targets) <= keyed:
                     refers[c] = [f"{fn}.{k}" for fn, k in targets]
+                    if any(i.get("form") == "id" for i in best):
+                        normalise[c] = "id"
+                        self.id_record_ids |= {fn for fn, _ in targets}
+                else:
+                    self.id_keys.setdefault(best_hub, []).extend(
+                        i for i in best if i.get("form") == "id"
+                    )
                 text = f"{c} points to {best_hub}: " + ", ".join(parts)
                 if len(best) > 1:
                     text += f", {_pct(best_share)} in any of them"
@@ -493,6 +641,17 @@ class _Suggester:
                 if best_share >= STRONG:
                     self.referenced.setdefault(best_hub, []).append(
                         f"{_pct(best_share)} of the rows of {t}.{c}"
+                    )
+                other = h.get("_header")
+                # a transaction that names another transaction (lines without a date are the
+                # other's lines, not a transaction to match to it)
+                if other and other != t and f["dates"]:
+                    asks.append(
+                        f"{t}.{c} names rows of {other}, another transaction file, by "
+                        f"{self.files[other]['record_key'][0]}: the draft links them by that "
+                        f"number alone, through the hub {best_hub}. Matching {t} to {other} by "
+                        "amount and date as well (a link between two transactions, issue #22) is "
+                        "not modelled yet: is the number enough for now?"
                     )
                 weakest = min(i["rows_share"] for i in best)
                 if best_share < STRONG:
@@ -543,14 +702,46 @@ class _Suggester:
             hub_names.append(hname)
             cols.append(c)
             notes.append(f"{c} points to {hname} (a code that repeats)")
-        rid = f["record_key"][0]
-        payload = {c: i["datatype"] for c, i in f["columns"].items() if c not in cols}
+        if len(hub_names) < 2:  # a link joins two or more hubs: the events' own id is a key
+            hname = self.free_name(
+                _hub_name(rid) if _hub_name(rid) != rid else name, hubs + new_hubs
+            )
+            part = hname if hname not in f["columns"] else f"{hname}_key"
+            new_hubs.append(
+                {
+                    "name": hname,
+                    "business_key": [part],
+                    "sources": [t],
+                    "key_columns": {t: [rid]},
+                    "why": (
+                        f"{t} points to {_n(len(hub_names), 'hub')} only, and a link joins two or "
+                        f"more: {t}.{rid} is unique on every row ({f['rows']} of {f['rows']}), so "
+                        f"each row is a {hname} of its own, keyed by it (named {part} in the hub)"
+                    ),
+                    "ask": (
+                        f"Is {t}.{rid} a business key of its own (the hub {hname}), or are the "
+                        f"rows of {t} events of "
+                        + (" and ".join(hub_names) or "nothing else")
+                        + " alone (then they describe it, and the draft should not keep this "
+                        "hub)?"
+                    ),
+                }
+            )
+            hub_names.insert(0, hname)
+            cols.insert(0, rid)
+        # its record id stays in the payload: the row's own id, also when it keys a hub
+        payload = {c: i["datatype"] for c, i in f["columns"].items() if c not in cols or c == rid}
         nums = [c for c in f["numbers"] if c in payload]
         dates = [c for c in f["dates"] if c in payload]
+        dated = f"with a date ({', '.join(dates)})" if dates else "with no date"
+        what = (
+            "events that are never updated"
+            if dates
+            else "lines of something, never updated (no date, two columns that point to things)"
+        )
         why = (
-            f"{t}: {rid} is unique on every row ({f['rows']} of {f['rows']}), with a date "
-            f"({', '.join(dates)}), numbers ({', '.join(nums)}) and columns that repeat: "
-            f"events that are never updated; " + "; ".join(notes)
+            f"{t}: {rid} is unique on every row ({f['rows']} of {f['rows']}), {dated}, numbers "
+            f"({', '.join(nums)}) and columns that repeat: {what}; " + "; ".join(notes)
         )
         link: dict[str, Any] = {
             "name": name,
@@ -560,13 +751,22 @@ class _Suggester:
         }
         if refers:
             link["refers_to"] = refers
+        if normalise:
+            link["normalise"] = normalise
         link["payload"] = payload
         link["why"] = why
-        if len(hub_names) < 2:
-            asks.append(f"{t} points to {_n(len(hub_names), 'hub')} only; a link joins two or more")
         if asks:
             link["ask"] = " ".join(asks)
         return link, new_hubs
+
+    def can_refer(self, h: dict[str, Any], i: dict[str, Any]) -> bool:
+        """A column can point to a hub through a column of one of its sources that is the
+        hub's key there, or that source's record id (``refers_to``); any other column is no
+        reference to the hub."""
+        fn, col = i["to"]["file"], i["to"]["column"]
+        if col in self.key_of(h, fn):
+            return True
+        return (self.files[fn]["record_key"] or []) == [col]
 
     def key_of(self, h: dict[str, Any], f: str) -> list[str]:
         return (h.get("key_columns") or {}).get(f, h["business_key"])
@@ -667,6 +867,12 @@ class _Suggester:
             s["versions"] = f["version_time"]
         if renamed:
             s["columns"] = dict(renamed)
+        if f["name"] in self.id_record_ids and len(key) == 1:
+            s["normalise"] = {key[0]: "id"}
+            why += (
+                f"; other files refer to its {key[0]} written with and without separators: "
+                "compared in the identifier normal form (normalise = id)"
+            )
         s["why"] = why
         if not key:
             s["ask"] = f"Which column identifies a row of {f['name']}? None is unique."

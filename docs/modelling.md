@@ -16,7 +16,10 @@ concilium model check model.toml --dbt dbt --parse        # the dbt project agai
 
 The worked example is a made-up library in [`examples/library/`](../examples/library/): its
 three files, its questions, the draft `model.toml` that `suggest` writes for them, and the
-answer key (`answers.json`).
+answer key (`answers.json`). A second one, [`examples/invoices/`](../examples/invoices/), is a
+made-up wholesaler: a customer master keyed by a tax id that other systems write with dots,
+spaces or neither, invoices with lines (one item on 500 of them), credit notes and accruals that
+name an invoice by its number.
 
 ## 1. Questions first
 
@@ -63,10 +66,13 @@ applies deterministic rules to that profile (no model call, no network):
 
 | Suggests | When |
 |---|---|
-| a **transaction link** | a file with a unique row id, a date, numbers, and columns that repeat: rows that are events, never updated; its other columns are the payload |
+| a **transaction link** | a file with a unique row id, a date, numbers, and columns that repeat: rows that are events, never updated (or, with no date, lines of something: two columns that point to things); its other columns, and its row id, are the payload |
+| a hub of a **transaction file's id** | a transaction file whose row id other files point to (invoices, from their lines, credit notes and accruals): the hub of the thing they name, keyed by that id; a transaction file that names another one by it carries an `ask` about matching the two by amount and date (issue #22, not built), never a link type that does not exist |
+| a hub of a transaction's **own id** | a transaction file that points to one hub only (a link joins two or more): its row id keys a hub of its own, with an `ask` whether it is one |
 | a **hub** and its business key | a code or email column, unique per record and mostly filled, found in two or more files; with a rule for rows missing the key (a name and another column found together in both files) |
 | a **reference** of a link | a repeating column whose values are found among a hub's key, or a record id of one of the hub's sources (`refers_to`) |
-| a hub of its own | a repeating code in a transaction file found in no other file (the thing the events point to) |
+| a key's **normal form** | code-shaped values found in another file only once separators are removed (`999.000.013`, `999 000 013`, `999000013`): `normalise = { key = "id" }` on the hub (or on a `refers_to` column and the sources whose record ids it names), the counts in its `why` |
+| a hub of its own | a repeating code in a transaction file found in no other file (the thing the events point to); a hub's key is, of the master file's columns, the one other files point to |
 | a **satellite** | the descriptive columns of one hub from one source |
 | a **point-in-time** table | a hub with two or more satellites, or with versions |
 | a **metric** (a draft) | a question asking "how many", "how much", "total" or "average", matched by its words to a measure of a transaction link, its date and grain ("each month") and its hub ("by member") |
@@ -86,6 +92,9 @@ payload = { loan_id = "text", loaned_on = "date", days = "integer", late_fee = "
 why = "... member_ref points to member: 284 of 300 rows of loans (95%) found in members.member_no, 16 of 300 rows of loans (5%) found in events.attendee_id, 100% in any of them ..."
 ask = "16 rows of loans (5%) point to events.attendee_id, not to members.member_no: are those members too ...?"
 ```
+
+A draft passes its own `concilium model check` (open questions aside): a test runs `suggest`
+then `check` on the library, the invoices example and seeded variants of both.
 
 Metrics are marked `draft = true`: a question's meaning cannot be measured. A question that asks
 for a rate (two measures) or matches no one measure is listed for the person instead.
@@ -140,17 +149,22 @@ to no entity, by status. No values. The Python form is `concilium.model_store.lo
 
 How the model becomes entity types (`concilium.model_store` has the details):
 
-- **A hub**: its records are the rows of each of its sources, with the record id, the source's
-  name and its `observed_at`, the business key (each source's key columns, under the key's
+- **A hub**: its records are the rows of each of its sources (of a transaction source, one
+  whose transaction link joins the hub, such as invoice lines naming an item: one record per
+  distinct key, record id `<source>:<key>`, with its latest `observed_at`; an item on 500 lines
+  is one record), with the record id, the source's name and its `observed_at`, the business key (each source's key columns, under the key's
   names), the `when_key_missing` columns and the satellite attributes. It matches on the key in
-  the engine's normal form, and on the `when_key_missing` columns for a record with no key. The
+  the engine's normal form (the identifier normal form for a key part with `normalise = "id"`),
+  and on the `when_key_missing` columns for a record with no key. The
   same columns, for two records whose keys differ, make a possible duplicate **for a person**
   (a candidate rule), never a merge. Its attributes are its satellites', with their datatypes
   (the hub's order of sources first, then the most recent); a hub with no satellite shows its
   key. It keeps versions when one of its sources declares `versions`.
 - **A link**: each row is its own entity (its record id is the key), its payload are its
   attributes, and each of its columns refers to the hub it points to: by record id when
-  `refers_to` names the record ids of that hub's sources, by business key otherwise. Its
+  `refers_to` names the record ids of that hub's sources (compared in the identifier normal form
+  when the link's `normalise` says `id` for the column), by business key otherwise (compared as
+  the hub compares its key). Its
   `<link>__references` view says, for each row, which entity it points to or why none.
 - A record id used by two sources of one type is refused, before anything is written.
 
@@ -223,7 +237,9 @@ What the project holds (`concilium.model_dbt` has the details):
   `--seed`) after the files change, and `dbt seed` replaces the tables; the vault is
   insert-only, so only the new rows arrive in it.
 - `models/staging/`: per source, `prep_<source>` normalises the business keys (the engine's
-  normal form) and resolves a missing key by the hub's `when_key_missing` columns
+  normal form, or with `normalise = "id"` the identifier normal form: the macro
+  `concilium_ident`, written from the engine's own SQL, which tests/fixtures/ident-cases.csv
+  checks against the Python normaliser) and resolves a missing key by the hub's `when_key_missing` columns
   (`key_<hub>`: only a combination that names one key), and each link column through its
   `refers_to` record ids (`ref_<link>__<column>`), **before** datavault4dbt hashes anything;
   rows of a hub's own source that still have no key are held back (`held_<source>`, a count
@@ -287,9 +303,9 @@ broke each at the last run (from `target/run_results.json`; MQ06). The Python fo
 | Section | Keys |
 |---|---|
 | `[model]` | `name`; `questions` (the questions file, relative to the model file; at most 64 kB); `base` (the absolute IRI the RDF form uses; default `urn:concilium:model:<name>/`) |
-| `[[sources]]` | `name`, `file`, `record_id` (a column or a list), `observed_at`, `versions` (for a source with one row per version of a record: the column that orders them, which is `observed_at`; `model suggest` sets it when the record id repeats), `columns` (`plain_name = "the file's column name"`, for columns whose name is not plain) |
-| `[[hubs]]` | `name`, `business_key` (columns), `sources` (those whose rows carry the key), `key_columns` (per source, when named otherwise: one column per part of the key, in its order), `when_key_missing`, `entity` |
-| `[[links]]` | `name`, `hubs`, `kind` (`relationship` or `transaction`), `from = { source, columns }` (one column per hub, in order), `refers_to` (per column, the `source.column` record ids it holds), `payload` (`column = "datatype"`) |
+| `[[sources]]` | `name`, `file`, `record_id` (a column or a list), `observed_at`, `versions` (for a source with one row per version of a record: the column that orders them, which is `observed_at`; `model suggest` sets it when the record id repeats), `columns` (`plain_name = "the file's column name"`, for columns whose name is not plain), `normalise` (`record_id_column = "id"`: references to its record ids compare them in the identifier normal form) |
+| `[[hubs]]` | `name`, `business_key` (columns), `sources` (those whose rows carry the key), `key_columns` (per source, when named otherwise: one column per part of the key, in its order), `when_key_missing`, `entity`, `normalise` (`key_part = "id"`: the key is compared in the identifier normal form, letters and digits only, upper case; the engine's text normal form otherwise) |
+| `[[links]]` | `name`, `hubs`, `kind` (`relationship` or `transaction`), `from = { source, columns }` (one column per hub, in order), `refers_to` (per column, the `source.column` record ids it holds), `normalise` (per `refers_to` column, `"id"`: as the sources of those record ids say; a column that holds a hub's key is compared as the hub's key is), `payload` (`column = "datatype"`) |
 | `[[satellites]]` | `name`, `parent` (a hub or link), `source`, `attributes` (`column = "datatype"`) |
 | `[[business_vault]]` | `pit` (hubs), `bridges` (`{ name, links }`) |
 | `[[metrics]]` | `name`, `question`, `measure = { link or satellite, column, agg }`, `time`, `grain`, `by` |

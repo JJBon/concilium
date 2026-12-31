@@ -431,7 +431,11 @@ alone need no matcher and never import Splink.
   listed by `oversized_blocks()` and announced with an `OversizedBlockWarning`. Records are never
   removed, so a block that grew too big stays too big: when it grows past the limit, its old
   records (at most `max_block_size`) are recomputed without its pairs, as a batch run would
-  have them. Records that merged through that block alone split apart.
+  have them. Records that merged through that block alone split apart. The exception is a
+  match rule on the business key alone (no rule for a missing key, no guard): an exact key
+  match is never dropped for block size, so in an oversized block it links each record to the
+  block's first record (n - 1 pairs, one entity), in batch and incremental runs alike; the
+  block is still listed, the rule named as linking it (issue #17).
 - **Splink's blocking.** Before Splink predicts (a batch, or records added), the adapter counts
   each of the model's blocking rules with Splink's own block counts
   (`splink.blocking_analysis.n_largest_blocks`, a group-by on the rule's columns that makes no

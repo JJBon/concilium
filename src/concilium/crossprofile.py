@@ -13,8 +13,11 @@ the files:
 - **inclusion dependencies**: of the distinct values of column X in file A, how many are found
   among the values of column Y in file B, compared in the engine's text normal form (lower case,
   punctuation as spaces), with how many were found only in that form and not as typed; and the
-  share of A's rows whose value is found. Where a column's values are found in several files,
-  the share found in any of them;
+  share of A's rows whose value is found. Two id-like columns (codes, whole numbers) are also
+  compared in the identifier normal form (letters and digits only, upper case:
+  ``sql.ident_sql``); where it finds more values, the inclusion is counted in it
+  (``form = "id"``, with how many were found only so). Where a column's values are found in
+  several files, the share found in any of them;
 - **pairs found together**: a name-like column and another column whose combination, normalised,
   is found in two files (a rule for rows without a key).
 
@@ -49,6 +52,7 @@ from .profile import (
     format_profile,
     profile_table,
 )
+from .sql import ASCII_RE, ident_ascii_sql, ident_sql
 
 MAX_FILES = 20
 MIN_FOUND = 2  # an inclusion is reported when at least this many values are found
@@ -93,10 +97,24 @@ def _extras(db: DuckDBBackend, table: str, col: str) -> dict[str, Any]:
         f"count(v) FILTER (WHERE {strict_sql('v', 'timestamp')} IS NOT NULL) AS timestamps, "
         "max(length(ltrim(regexp_extract(v, '^[+-]?([0-9]*)', 1), '0'))) FILTER "
         f"(WHERE {number}) AS int_digits, "
-        f"max(length(regexp_extract(v, '\\.([0-9]*)$', 1))) FILTER (WHERE {number}) AS scale "
-        f"FROM (SELECT {v} AS v FROM {quote_ident(table)})"
+        f"max(length(regexp_extract(v, '\\.([0-9]*)$', 1))) FILTER (WHERE {number}) AS scale, "
+        f"min(length(i)) FILTER (WHERE a) AS id_min, max(length(i)) FILTER (WHERE a) AS id_max, "
+        "count(v) FILTER (WHERE NOT a) AS other "
+        f"FROM (SELECT v, a, CASE WHEN a THEN {ident_ascii_sql('v')} END AS i FROM "
+        f"(SELECT v, regexp_full_match(v, {quote_literal(ASCII_RE)}) AS a FROM "
+        f"(SELECT {v} AS v FROM {quote_ident(table)})))"
     )[0]
     f = r["filled"]
+    if r["other"]:
+        # the full identifier form only for a column with text other than ASCII: it costs some
+        # 60 ms to plan, and a wide file has many columns
+        o = db.query(
+            f"SELECT min(length(i)) AS id_min, max(length(i)) AS id_max FROM (SELECT "
+            f"{ident_sql('v')} AS i FROM (SELECT {v} AS v FROM {quote_ident(table)}) WHERE NOT "
+            f"regexp_full_match(v, {quote_literal(ASCII_RE)}))"
+        )[0]
+        for k, pick in (("id_min", min), ("id_max", max)):
+            r[k] = pick((x for x in (r[k], o[k]) if x is not None), default=None)
 
     def share(n):
         return round(n / f, 3) if f else 0.0
@@ -110,6 +128,9 @@ def _extras(db: DuckDBBackend, table: str, col: str) -> dict[str, Any]:
         "iso_timestamp_share": share(r["timestamps"]),
         "integer_digits": int(r["int_digits"] or 0),
         "scale": int(r["scale"] or 0),
+        # the length of the values in the identifier normal form (letters and digits only)
+        "id_min_length": int(r["id_min"] or 0),
+        "id_max_length": int(r["id_max"] or 0),
     }
 
 
@@ -131,10 +152,17 @@ def _shape(c: dict[str, Any], x: dict[str, Any]) -> tuple[str, str]:
         fits = x["scale"] <= ENGINE_SCALE and x["integer_digits"] <= ENGINE_DIGITS
         dt = decimal_for(x["integer_digits"], x["scale"]) if fits else None
         return "decimal", (dt if dt and x["number_share"] == 1 else "text")
+    # a code: mostly digits, mostly one word, and letters too or one length (as written, or
+    # without its separators: 999.000.013, 999 000 013 and 999000013 are one code written three
+    # ways)
     code = (
         c["digit_share"] >= CODE_DIGITS
         and c["space_share"] <= CODE_SPACES
-        and (c["letter_share"] >= 0.5 or (c["min_length"] == c["max_length"] >= 5))
+        and (
+            c["letter_share"] >= 0.5
+            or (c["min_length"] == c["max_length"] >= 5)
+            or (x["id_min_length"] == x["id_max_length"] >= 5)
+        )
     )
     if code:
         return "code", "text"
@@ -268,6 +296,28 @@ def _candidates(f: dict[str, Any]) -> list[str]:
     return [c for c, i in f["columns"].items() if _comparable(c, i)]
 
 
+def _id_values(db: DuckDBBackend, i: int, cols: list[str]) -> dict[str, dict]:
+    """The distinct values of the id-like ``cols`` (codes and whole numbers) in the identifier
+    normal form (``w``{i}: column, identifier form, rows), from the values as written in
+    ``r``{i}; per column, its distinct identifier forms and filled rows."""
+    keep = ", ".join(quote_literal(c) for c in cols) or "NULL"
+    other = db.query(
+        f"SELECT count(*) AS n FROM r{i} WHERE c IN ({keep}) AND NOT "
+        f"regexp_full_match(raw, {quote_literal(ASCII_RE)})"
+    )[0]["n"]
+    # the full identifier form only if some value is not ASCII (see _extras)
+    form = ident_sql("raw") if other else ident_ascii_sql("raw")
+    db.con.execute(
+        f"CREATE TABLE w{i} AS SELECT c, v, sum(n) AS n FROM (SELECT c, {form} AS v, "
+        f"n FROM r{i} WHERE c IN ({keep})) WHERE v IS NOT NULL GROUP BY c, v"
+    )
+    rows = db.query(f"SELECT c, count(*) AS d, sum(n) AS n FROM w{i} GROUP BY c")
+    out = {c: {"distinct": 0, "rows": 0} for c in cols}
+    for r in rows:
+        out[r["c"]] = {"distinct": int(r["d"]), "rows": int(r["n"] or 0)}
+    return out
+
+
 def _values(db: DuckDBBackend, i: int, table: str, cols: list[str]) -> dict[str, dict]:
     """The distinct values of ``cols`` over all of a file's rows, normalised (``v``{i}: column,
     normal form, rows) and as written (``r``{i}: column, normal form, raw value); per column,
@@ -318,10 +368,13 @@ def _pairs(files: list[dict[str, Any]], cands: dict[str, list[str]]) -> list[tup
     return [p[1:] for p in out]
 
 
-def _inclusions(db, files, pairs, totals) -> tuple[list[dict[str, Any]], int]:
+def _inclusions(db, files, pairs, totals, id_totals) -> tuple[list[dict[str, Any]], int]:
     """For each pair, the distinct values of x found among those of y, on all rows of both
     files: one query for the found values and one for those found as written, per pair of
-    files."""
+    files, and for two id-like columns (codes, whole numbers) one more in the identifier normal
+    form. Where that form finds more values (they collide only once separators are removed),
+    the inclusion is counted in it (``form``: ``id``, else ``text``), with ``found_as_text``
+    and ``found_only_id``."""
     index = {f["name"]: k for k, f in enumerate(files)}
     db.con.execute("CREATE TABLE pairs (fa VARCHAR, x VARCHAR, fb VARCHAR, y VARCHAR)")
     db.insert_rows("pairs", ["fa", "x", "fb", "y"], pairs)
@@ -341,45 +394,80 @@ def _inclusions(db, files, pairs, totals) -> tuple[list[dict[str, Any]], int]:
         )
         queries += 2
         same = {(r["x"], r["y"]): int(r["exact"]) for r in exact}
-        for r in found:
-            n = int(r["found"])
-            if n < MIN_FOUND:
+        text = {(r["x"], r["y"]): r for r in found}
+        ids = {}
+        if any(p[1] in id_totals[fa] and p[3] in id_totals[fb] for p in pairs if p[0] == fa
+               and p[2] == fb):  # fmt: skip
+            ids = {
+                (r["x"], r["y"]): r
+                for r in db.query(
+                    f"SELECT p.x, p.y, count(*) AS found, sum(a.n) AS rows_found FROM w{ia} a "
+                    f"JOIN w{ib} b ON a.v = b.v JOIN pairs p ON {on} AND p.x = a.c AND "
+                    "p.y = b.c GROUP BY p.x, p.y"
+                )
+            }
+            queries += 1
+        for xy in sorted(set(text) | set(ids)):
+            n = int(text[xy]["found"]) if xy in text else 0
+            m = int(ids[xy]["found"]) if xy in ids else 0
+            x, y = xy
+            if max(n, m) < MIN_FOUND:
                 continue
-            t = totals[fa][r["x"]]
+            form = "id" if m > n else "text"
+            t = (id_totals if form == "id" else totals)[fa][x]
+            r = ids[xy] if form == "id" else text[xy]
+            found_n = m if form == "id" else n
             rows_found = int(r["rows_found"])
-            out.append(
-                {
-                    "from": {"file": fa, "column": r["x"]},
-                    "to": {"file": fb, "column": r["y"]},
-                    "distinct": t["distinct"],
-                    "found": n,
-                    "share": round(n / t["distinct"], 3) if t["distinct"] else 0.0,
-                    "rows": t["rows"],
-                    "rows_found": rows_found,
-                    "rows_share": round(rows_found / t["rows"], 3) if t["rows"] else 0.0,
-                    "found_only_normalised": n - same.get((r["x"], r["y"]), 0),
-                }
-            )
+            inc = {
+                "from": {"file": fa, "column": x},
+                "to": {"file": fb, "column": y},
+                "distinct": t["distinct"],
+                "found": found_n,
+                "share": round(found_n / t["distinct"], 3) if t["distinct"] else 0.0,
+                "rows": t["rows"],
+                "rows_found": rows_found,
+                "rows_share": round(rows_found / t["rows"], 3) if t["rows"] else 0.0,
+                "found_only_normalised": max(found_n - same.get(xy, 0), 0),
+                "form": form,
+            }
+            if form == "id":
+                inc["found_as_text"] = n
+                inc["distinct_as_text"] = totals[fa][x]["distinct"]
+                inc["found_only_id"] = m - n
+            out.append(inc)
     return out, queries
 
 
-def _found_in_any(db, files, groups, totals) -> tuple[list[dict[str, Any]], int]:
+def _found_in_any(db, files, groups, totals, forms=None) -> tuple[list[dict[str, Any]], int]:
     """For each column found in several files, its values found in any of them: one query per
-    file the columns are in."""
+    file the columns are in, and per normal form (``forms``: a column whose inclusions are
+    counted in the identifier form is compared in it)."""
+    forms = forms or {}
+    text = {k: v for k, v in groups.items() if forms.get(k) != "id"}
+    ident = {k: v for k, v in groups.items() if forms.get(k) == "id"}
+    out, queries = _found_in_any_form(db, files, text, totals, "v")
+    more, n = _found_in_any_form(db, files, ident, forms.get("_id_totals", {}), "w")
+    return out + more, queries + n
+
+
+def _found_in_any_form(db, files, groups, totals, prefix) -> tuple[list[dict[str, Any]], int]:
     index = {f["name"]: k for k, f in enumerate(files)}
+    if not groups:
+        return [], 0
+    table = f"anyof_{prefix}"
     rows = [(fa, x, fb, y) for (fa, x), targets in groups.items() for fb, y in targets]
-    db.con.execute("CREATE TABLE anyof (fa VARCHAR, x VARCHAR, fb VARCHAR, y VARCHAR)")
-    db.insert_rows("anyof", ["fa", "x", "fb", "y"], rows)
+    db.con.execute(f"CREATE TABLE {table} (fa VARCHAR, x VARCHAR, fb VARCHAR, y VARCHAR)")
+    db.insert_rows(table, ["fa", "x", "fb", "y"], rows)
     out, queries = [], 0
     for fa in sorted({fa for fa, _ in groups}):
         lit = quote_literal(fa)
         union = " UNION ".join(
-            f"SELECT g.x, b.v FROM anyof g JOIN v{index[fb]} b ON g.fa = {lit} AND "
+            f"SELECT g.x, b.v FROM {table} g JOIN {prefix}{index[fb]} b ON g.fa = {lit} AND "
             f"g.fb = {quote_literal(fb)} AND b.c = g.y"
             for fb in sorted({fb for (a, _), ts in groups.items() if a == fa for fb, _ in ts})
         )
         found = db.query(
-            f"SELECT a.c AS x, count(*) AS found, sum(a.n) AS rows_found FROM v{index[fa]} a "
+            f"SELECT a.c AS x, count(*) AS found, sum(a.n) AS rows_found FROM {prefix}{index[fa]} a "
             f"JOIN ({union}) u ON a.c = u.x AND a.v = u.v GROUP BY a.c"
         )
         queries += 1
@@ -510,7 +598,7 @@ def profile_files(
 
         # the values compared across files: all rows, the candidate columns only
         cands = {f["name"]: _candidates(f) for f in files}
-        totals = {}
+        totals, id_totals = {}, {}
         for i, (f, path) in enumerate(zip(files, paths, strict=True)):
             full = f["table"]
             if f["profiled_rows"] < f["rows"]:
@@ -518,6 +606,8 @@ def profile_files(
                 _read(path, f["rows"], within, max_rows, into=db, table=full, renames={})
             f["full_table"] = full
             totals[f["name"]] = _values(db, i, full, cands[f["name"]])
+            id_like = [c for c in cands[f["name"]] if _COMPARABLE[f["columns"][c]["shape"]] == "id"]
+            id_totals[f["name"]] = _id_values(db, i, id_like)
         pairs = _pairs(files, cands)
         skipped_pairs = pairs[MAX_COLUMN_PAIRS:]
         pairs = pairs[:MAX_COLUMN_PAIRS]
@@ -535,7 +625,7 @@ def profile_files(
                     for k, n in sorted(kinds.items(), key=lambda kv: _KINDS.index(kv[0]))
                 )
             )
-        inclusions, queries = _inclusions(db, files, pairs, totals)
+        inclusions, queries = _inclusions(db, files, pairs, totals, id_totals)
         inclusions.sort(
             key=lambda i: (
                 i["from"]["file"],
@@ -551,7 +641,11 @@ def profile_files(
                 (i["to"]["file"], i["to"]["column"])
             )
         groups = {k: ts for k, ts in groups.items() if len({t[0] for t in ts}) > 1}
-        any_found, n = _found_in_any(db, files, groups, totals)
+        forms: dict[Any, Any] = {
+            (i["from"]["file"], i["from"]["column"]): "id" for i in inclusions if i["form"] == "id"
+        }
+        forms["_id_totals"] = id_totals
+        any_found, n = _found_in_any(db, files, groups, totals, forms)
         queries += n
 
         together = []
@@ -660,7 +754,12 @@ def format_profiles(p: dict[str, Any]) -> str:
                 f"values ({_pct(i['share'])}), {i['rows_found']} of {i['rows']} rows "
                 f"({_pct(i['rows_share'])})"
             )
-            if i["found_only_normalised"]:
+            if i.get("form") == "id":
+                line += (
+                    f"; {i['found_only_id']} only once separators are removed (the identifier "
+                    "normal form)"
+                )
+            elif i["found_only_normalised"]:
                 line += f"; {i['found_only_normalised']} only in the normal form"
             out.append(line)
     for a in p["found_in_any"]:

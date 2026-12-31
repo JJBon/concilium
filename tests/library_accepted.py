@@ -17,14 +17,16 @@ LIBRARY = Path(__file__).resolve().parents[1] / "examples" / "library"
 PERSON = "Test Person"
 
 
-def accept(to: Path, *, leave: dict[str, set[str]] | None = None) -> Path:
-    """Copy the example to ``to`` and accept every element (but the names in ``leave``,
-    by section). Returns the model's path."""
+def accept(to: Path, *, leave: dict[str, set[str]] | None = None, example: Path = LIBRARY) -> Path:
+    """Copy the example (the library, or ``example``: examples/invoices, whose asks are about
+    transactions that name other transactions, issue #22, answered "the number is enough") to
+    ``to`` and accept every element (but the names in ``leave``, by section). Returns the
+    model's path."""
     to.mkdir(parents=True, exist_ok=True)
-    for f in LIBRARY.iterdir():
+    for f in example.iterdir():
         if f.suffix in (".csv", ".md"):
             shutil.copy(f, to / f.name)
-    data = tomllib.loads((LIBRARY / "model.toml").read_text(encoding="utf-8"))
+    data = tomllib.loads((example / "model.toml").read_text(encoding="utf-8"))
     leave = leave or {}
     for section, items in data.items():
         if section == "model":

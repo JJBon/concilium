@@ -110,3 +110,11 @@ def read_records(path=ORG_RECORDS) -> list[dict]:
 
     with open(path, newline="", encoding="utf-8") as f:
         return [{k: (v or None) for k, v in row.items()} for row in csv.DictReader(f)]
+
+
+@pytest.fixture(scope="session")
+def packages(request, tmp_path_factory):
+    """datavault4dbt, fetched once (dbt deps) and kept in pytest's cache (tests/dbt_run.py)."""
+    from dbt_run import fetch_packages
+
+    return fetch_packages(request, tmp_path_factory)
