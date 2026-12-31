@@ -157,7 +157,8 @@ def run_dbt(argv: list[str]) -> tuple[int, str]:
 
 
 def run_command(cmd: str, state: Path) -> tuple[int, str]:
-    argv = shlex.split(cmd.replace(".mdm-tutor/", f"{state}/"))
+    # forward slashes: shlex reads a backslash as an escape, so a Windows path would break
+    argv = shlex.split(cmd.replace(".mdm-tutor/", f"{Path(state).as_posix()}/"))
     stdin = sys.stdin
     if argv[0] == "cat" and "|" in argv:  # cat FILE | concilium ...: the file on standard input
         cut = argv.index("|")

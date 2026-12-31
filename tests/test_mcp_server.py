@@ -279,7 +279,8 @@ def test_without_elicitation_resolve_refuses_and_gives_the_cli_command(tmp_path,
     msg = text(out)
     assert "does not support MCP elicitation" in msg and "Nothing was recorded" in msg
     db = settings(tmp_path).db
-    assert f"concilium decide {tmp_path}/data/entity.toml --db {db} --item {item['item_id']}" in msg
+    toml = (tmp_path / "data" / "entity.toml").as_posix()
+    assert f"concilium decide {toml} --db {Path(db).as_posix()} --item {item['item_id']}" in msg
     assert "--choice <choice> --person 'Sam Steward'" in msg
     assert engine(server).decisions() == []
 
@@ -402,7 +403,8 @@ def test_strict_resolve_records_nothing_even_with_elicitation(tmp_path, mode, ki
     assert out["question"] == q.text and out["options"] == list(q.options)
     db = settings(tmp_path).db
     assert out["command"] == (
-        f"concilium decide {tmp_path}/data/entity.toml --db {db} --item {item['item_id']} "
+        f"concilium decide {(tmp_path / 'data' / 'entity.toml').as_posix()} --db "
+        f"{Path(db).as_posix()} --item {item['item_id']} "
         "--choice <choice> --person 'Sam Steward'"
     )
     assert stats["strict"] is True

@@ -35,3 +35,18 @@ def test_the_dbt_project_reads_its_data_with_forward_slashes(tmp_path):
     generate(load_model(LIBRARY / "model.toml"), out, allow_drafts=True, data_dir=LIBRARY)
     data = yaml.safe_load((out / "dbt_project.yml").read_text(encoding="utf-8"))
     assert data["vars"]["concilium_data"] == LIBRARY.as_posix()
+
+
+def test_the_persons_command_names_windows_paths_with_forward_slashes(monkeypatch):
+    """The concilium decide command handed to a person: a Windows path with backslashes was
+    quoted, and is awkward to paste; with forward slashes it needs no quoting."""
+    import shlex
+
+    import concilium.steward as steward
+
+    monkeypatch.setattr(steward.os, "name", "nt")
+    typed = steward._typed_path(r"C:\Users\ana\lib\entity.toml")
+    monkeypatch.undo()
+    assert typed == "C:/Users/ana/lib/entity.toml"
+    assert shlex.quote(typed) == typed
+    assert steward._typed_path(None) is None
