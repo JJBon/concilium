@@ -117,7 +117,7 @@ def definition_file(args) -> str:
         f"# Written by tutorial/tour.py: {shown_path(args.entity)} with "
         f"{', '.join(args.add)} laid over it. Do not edit: it is written again each time.\n"
     )
-    out.write_text(head + toml_text(d) + "\n")
+    out.write_text(head + toml_text(d) + "\n", encoding="utf-8")
     return shown_path(out)
 
 
@@ -1188,7 +1188,7 @@ def score_data(engine: Engine, answers: dict, overlays=()) -> dict:
 
 def cmd_score(args) -> int:
     engine = load(args)
-    answers = json.loads(Path(args.answers).read_text())
+    answers = json.loads(Path(args.answers).read_text(encoding="utf-8"))
     s = score_data(engine, answers, args.add or [])
     print("Matching: pairs of records that belong to the same entity")
     print(f"  pairs in the answer key:         {s['true_pairs']}")

@@ -92,5 +92,5 @@ def engine(org_type) -> Engine:
 def read_records(path=ORG_RECORDS) -> list[dict]:
     import csv
 
-    with open(path, newline="") as f:
+    with open(path, newline="", encoding="utf-8") as f:
         return [{k: (v or None) for k, v in row.items()} for row in csv.DictReader(f)]

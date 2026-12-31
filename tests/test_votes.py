@@ -179,7 +179,7 @@ def test_the_ranking_must_be_the_pinned_file(tmp_path):
     with pytest.raises(ConfigError, match="needs sources.ranking"):
         et(["ranked_sources"])
     bad = tmp_path / "bad.json"
-    bad.write_text(json.dumps({"format": "other"}))
+    bad.write_text(json.dumps({"format": "other"}), encoding="utf-8")
     with pytest.raises(ConfigError, match="not a"):
         et(["ranked_sources"], {"ranking": "bad.json", "ranking_sha256": T.sha256(bad)}, tmp_path)
 
@@ -188,18 +188,18 @@ def test_rank_sources_command(tmp_path, capsys):
     import tomllib
 
     path = tmp_path / "listings.csv"
-    with open(path, "w", newline="") as f:
+    with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(AGREE[0]))
         w.writeheader()
         w.writerows(AGREE)
     d = definition(["most_sources", "ranked_sources"], {"ranking": "r.json", "ranking_sha256": ""})
     toml = tmp_path / "book.toml"
-    toml.write_text(_toml(d))
+    toml.write_text(_toml(d), encoding="utf-8")
     assert main(["rank-sources", str(toml), str(path), "--out", str(tmp_path / "r.json")]) == 0
     printed = tomllib.loads(capsys.readouterr().out)
     assert printed["ranking_sha256"] == T.sha256(tmp_path / "r.json")
     d["sources"]["ranking_sha256"] = printed["ranking_sha256"]
-    toml.write_text(_toml(d))
+    toml.write_text(_toml(d), encoding="utf-8")
     assert EntityType.from_toml(toml).source_ranking[0][:2] == ("s1", 1)
 
 
@@ -242,7 +242,7 @@ def test_incremental_equals_batch_with_votes(tmp_path, seed):
     entity_type = et(["most_sources", "ranked_sources"], src, tmp_path)
     records = AGREE + BOOK
     data = tmp_path / "all.csv"
-    with open(data, "w", newline="") as f:
+    with open(data, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(records[0]))
         w.writeheader()
         w.writerows(records)

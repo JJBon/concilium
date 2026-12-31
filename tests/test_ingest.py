@@ -21,7 +21,7 @@ ENTITY = DATA / "entity.toml"
 
 
 def rows():
-    with open(DATA / "records.csv", newline="") as f:
+    with open(DATA / "records.csv", newline="", encoding="utf-8") as f:
         return list(csv.DictReader(f))
 
 
@@ -32,7 +32,7 @@ def jsonl(records) -> str:
 def start(tmp_path, records) -> Path:
     """A database holding ``records``, loaded in batch mode."""
     src = tmp_path / "first.csv"
-    with open(src, "w", newline="") as f:
+    with open(src, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(records[0]))
         w.writeheader()
         w.writerows(records)
@@ -216,11 +216,11 @@ def test_another_process_holding_the_file_stops_ingest(tmp_path):
 
 
 def test_a_matcher_whose_pairs_are_passed_in_is_refused(tmp_path):
-    text = ENTITY.read_text() + (
+    text = ENTITY.read_text(encoding="utf-8") + (
         '\n[probabilistic]\nname = "acme"\nmatcher = "acme-matcher"\nmatcher_version = "1"\n'
     )
     entity = tmp_path / "e.toml"
-    entity.write_text(text)
+    entity.write_text(text, encoding="utf-8")
     err = io.StringIO()
     code = ingest(entity, tmp_path / "s.duckdb", io.StringIO(""), out=io.StringIO(), err=err)
     assert code == 2 and "ingest takes no pairs" in err.getvalue()
@@ -239,9 +239,11 @@ def test_the_cli(tmp_path, monkeypatch, capsys, how):
     rs = rows()
     db = start(tmp_path, rs[:30])
     f = tmp_path / "new.jsonl"
-    f.write_text(jsonl(rs[30:]))
+    f.write_text(jsonl(rs[30:]), encoding="utf-8")
     if how == "stdin":
-        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(f.read_bytes())))
+        monkeypatch.setattr(
+            sys, "stdin", io.TextIOWrapper(io.BytesIO(f.read_bytes()), encoding="utf-8")
+        )
     args = ["ingest", "--entity", str(ENTITY), "--db", str(db), "--batch-size", "7"]
     args += ["--jsonl", "-" if how == "stdin" else str(f)]
     assert cli.main(args) == 0

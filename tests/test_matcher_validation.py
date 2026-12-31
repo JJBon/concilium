@@ -31,7 +31,7 @@ TRAINING = [
 
 
 def write_csv(path, rows):
-    with open(path, "w", newline="") as f:
+    with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)
@@ -133,9 +133,9 @@ def test_an_unpinned_or_changed_record_is_refused(files, tmp_path):
     with pytest.raises(ConfigError, match="must pin it"):
         EntityType.from_dict(definition(validation="acme-validation.json"), base_dir=tmp_path)
     path = tmp_path / "acme-validation.json"
-    d = json.loads(path.read_text())
+    d = json.loads(path.read_text(encoding="utf-8"))
     d["precision"] = 0.5
-    path.write_text(json.dumps(d))
+    path.write_text(json.dumps(d), encoding="utf-8")
     with pytest.raises(ConfigError, match="has SHA-256"):
         pinned(tmp_path, done)
 
@@ -154,12 +154,12 @@ def test_a_record_of_another_matcher_version_or_model_is_refused(files, tmp_path
 def test_a_malformed_record_is_refused(files, tmp_path):
     path = tmp_path / "acme-validation.json"
     validate(files, tmp_path)
-    d = json.loads(path.read_text())
+    d = json.loads(path.read_text(encoding="utf-8"))
     d["pairs_sha256"] = "nope"
-    path.write_text(json.dumps(d))
+    path.write_text(json.dumps(d), encoding="utf-8")
     with pytest.raises(ConfigError, match="pairs_sha256 must be a SHA-256"):
         pinned(tmp_path, {"sha256": P.sha256(path)})
-    path.write_text(json.dumps({"format": "something-else"}))
+    path.write_text(json.dumps({"format": "something-else"}), encoding="utf-8")
     with pytest.raises(ConfigError, match="not a validation record"):
         pinned(tmp_path, {"sha256": P.sha256(path)})
 

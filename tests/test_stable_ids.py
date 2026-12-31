@@ -36,7 +36,7 @@ def rec(rid, key, name, postcode=None, src="crm", when="2026-01-01", **kw):
 
 
 def write(path, et, records):
-    with open(path, "w", newline="") as f:
+    with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=et.input_columns(), extrasaction="ignore")
         w.writeheader()
         w.writerows(records)

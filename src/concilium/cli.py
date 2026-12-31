@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import sys
 from pathlib import Path
 
@@ -18,11 +17,30 @@ def main(argv: list[str] | None = None) -> int:
     plain message (which file, what to do) and exit 3, never a traceback."""
     from .backend import WriterBusy
 
+    _utf8_when_redirected()
     try:
         return _main(argv)
     except WriterBusy as e:
         print(f"error: {e}", file=sys.stderr)
         return 3
+
+
+def _utf8_when_redirected() -> None:
+    """Output that goes to a pipe or a file is UTF-8 on every system. On Windows it would be the
+    locale's code page (cp1252, say), which cannot write most names (Cyrillic, Greek, CJK): the
+    command stopped with a UnicodeEncodeError, and a TOML or JSON file written with ``>`` must
+    be UTF-8 anyway. A terminal is left as it is (Python already writes Unicode to a Windows
+    console)."""
+    for stream in (sys.stdout, sys.stderr):
+        enc = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
+        if enc == "utf8" or not hasattr(stream, "reconfigure"):
+            continue
+        try:
+            if stream.isatty():
+                continue
+            stream.reconfigure(encoding="utf-8")
+        except (OSError, ValueError):
+            pass
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -637,11 +655,13 @@ def _model_check_dbt(m, args) -> int:
     from . import dbt_check
 
     if args.parse:
-        dbt = shutil.which("dbt") or str(Path(sys.executable).with_name("dbt"))
+        from .model_dbt import dbt_env, dbt_executable
+
         try:
             done = subprocess.run(
-                [dbt, "parse"], cwd=args.dbt, capture_output=True, text=True, timeout=600,
-                env={**os.environ, "DBT_PROFILES_DIR": str(Path(args.dbt).resolve())},
+                [dbt_executable(), "parse"], cwd=args.dbt, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=600,
+                env=dbt_env(DBT_PROFILES_DIR=str(Path(args.dbt).resolve())),
             )  # fmt: skip
         except OSError as e:
             print(

@@ -516,7 +516,7 @@ def test_the_sdk_contracts_the_server_relies_on(tmp_path):
     from concilium import mcp_server as ms
 
     # no private SDK attribute anywhere in the server
-    source = Path(ms.__file__).read_text()
+    source = Path(ms.__file__).read_text(encoding="utf-8")
     assert "_tool_manager" not in source and "_lowlevel_server" not in source
     # 1. public: MCPServer.list_tools() gives each tool's input schema
     assert inspect.iscoroutinefunction(MCPServer.list_tools)
@@ -968,7 +968,7 @@ def test_model_suggest_drafts_a_model_and_writes_nothing(tmp_path):
 
     out = call(server, steps)
     assert out["written"] is False
-    assert out["toml"] == (LIBRARY / "model.toml").read_text().replace(
+    assert out["toml"] == (LIBRARY / "model.toml").read_text(encoding="utf-8").replace(
         'file = "', 'file = "data/library/'
     ).replace('questions = "', 'questions = "data/library/')
     assert "hub member: key email" in out["summary"]
@@ -996,7 +996,9 @@ def test_model_suggest_reads_only_allowed_files(tmp_path, args, message):
     outside = tmp_path / "outside"
     outside.mkdir()
     shutil.copy(LIBRARY / "members.csv", outside / "x.csv")
-    (tmp_path / "data" / "library" / "big.md").write_text("Q1: x\n" + "y" * 70_000)
+    (tmp_path / "data" / "library" / "big.md").write_text(
+        "Q1: x\n" + "y" * 70_000, encoding="utf-8"
+    )
     args = {
         k: ([p.format(outside=outside) for p in v] if isinstance(v, list) else v)
         for k, v in args.items()

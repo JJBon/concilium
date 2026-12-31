@@ -82,16 +82,16 @@ MANIFEST = {
 
 @pytest.fixture
 def project(tmp_path):
-    (tmp_path / "model.toml").write_text(MODEL)
+    (tmp_path / "model.toml").write_text(MODEL, encoding="utf-8")
     (tmp_path / "dbt" / "target").mkdir(parents=True)
     return tmp_path
 
 
 def write(project, manifest, results=None):
     t = project / "dbt" / "target"
-    (t / "manifest.json").write_text(json.dumps(manifest))
+    (t / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     if results is not None:
-        (t / "run_results.json").write_text(json.dumps(results))
+        (t / "run_results.json").write_text(json.dumps(results), encoding="utf-8")
 
 
 def check(project):

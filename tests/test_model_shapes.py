@@ -11,7 +11,7 @@ from concilium import cli
 from concilium.model import check_model, dump_model, parse_model
 
 LIBRARY = Path(__file__).resolve().parents[1] / "examples" / "library"
-DRAFT = tomllib.loads((LIBRARY / "model.toml").read_text())
+DRAFT = tomllib.loads((LIBRARY / "model.toml").read_text(encoding="utf-8"))
 
 
 def violations(fn):
@@ -127,12 +127,12 @@ def test_cli_check_refuses_with_plain_words(tmp_path, capsys):
     for s in d["sources"]:
         s["file"] = str(LIBRARY / s["file"])
     p = tmp_path / "model.toml"
-    p.write_text(dump_model(d))
+    p.write_text(dump_model(d), encoding="utf-8")
     assert cli.main(["model", "check", str(p)]) == 1
     out = capsys.readouterr().out
     assert "is not well formed (1)" in out
     assert "joins a hub that is not in the model ('itme')" in out
-    p.write_text("[model]\nname = 'x'\n[[hubs]]\nname = 'h'\n")
+    p.write_text("[model]\nname = 'x'\n[[hubs]]\nname = 'h'\n", encoding="utf-8")
     assert cli.main(["model", "check", str(p)]) == 2
     assert "missing business_key" in capsys.readouterr().err
 

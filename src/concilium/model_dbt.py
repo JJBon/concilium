@@ -48,7 +48,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import shutil
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -1491,3 +1493,21 @@ def _unresolved_entity_test(r_iri, col: str) -> dict:
     t = _test("concilium_none", r_iri, {"condition": f"{col} IS NULL"})
     t["concilium_none"]["config"]["severity"] = "warn"
     return t
+
+
+# ---------------------------------------------------------------------------- running dbt
+
+
+def dbt_executable() -> str:
+    """The dbt command: the one installed next to this Python (its virtual environment's
+    ``bin`` or, on Windows, ``Scripts`` folder, as ``dbt.exe``), else the first on PATH."""
+    return (
+        shutil.which("dbt", path=str(Path(sys.executable).parent)) or shutil.which("dbt") or "dbt"
+    )
+
+
+def dbt_env(**extra: str) -> dict[str, str]:
+    """The environment to run dbt in: this one, with Python's UTF-8 mode, so that dbt's output
+    through a pipe is UTF-8 on every system (on Windows it would be the locale's code page,
+    which cannot write every name); read it with ``encoding="utf-8"``."""
+    return {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", **extra}

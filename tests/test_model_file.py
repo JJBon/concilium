@@ -19,7 +19,7 @@ from concilium.model import (
 from concilium.ontology import MDL, MDM
 
 LIBRARY = Path(__file__).resolve().parents[1] / "examples" / "library"
-DRAFT = tomllib.loads((LIBRARY / "model.toml").read_text())
+DRAFT = tomllib.loads((LIBRARY / "model.toml").read_text(encoding="utf-8"))
 
 
 def parse(d):
@@ -102,7 +102,7 @@ def test_form_errors_are_clear(change, message):
 
 def test_not_toml(tmp_path):
     p = tmp_path / "m.toml"
-    p.write_text("[model\nname=")
+    p.write_text("[model\nname=", encoding="utf-8")
     with pytest.raises(ConfigError, match="not valid TOML"):
         load_model(p)
     with pytest.raises(ConfigError, match="cannot read the model file"):

@@ -38,11 +38,15 @@ def trap(tmp_path):
     allowed.mkdir()
     outside = tmp_path / "outside" / "deep"
     outside.mkdir(parents=True)
-    (outside / "private.csv").write_text(f"{HEAD}\nSECRET1,hr,K-1,Outside File,2026-01-01\n")
+    (outside / "private.csv").write_text(
+        f"{HEAD}\nSECRET1,hr,K-1,Outside File,2026-01-01\n", encoding="utf-8"
+    )
     (allowed / "*").mkdir()
-    (allowed / "*" / "*.csv").write_text(HEAD + "\n")
+    (allowed / "*" / "*.csv").write_text(HEAD + "\n", encoding="utf-8")
     os.symlink(outside, allowed / "link")
-    (allowed / "ok.csv").write_text(f"{HEAD}\nr1,crm,K-2,Alder Bakery,2026-01-01\n")
+    (allowed / "ok.csv").write_text(
+        f"{HEAD}\nr1,crm,K-2,Alder Bakery,2026-01-01\n", encoding="utf-8"
+    )
     return tmp_path, allowed
 
 
@@ -99,7 +103,9 @@ def test_the_mcp_server_refuses_the_glob_escape(trap):
 
     tmp, allowed = trap
     entity = tmp / "entity.toml"
-    entity.write_text((ROOT / "tutorial" / "data" / "entity.toml").read_text(encoding="utf-8"))
+    entity.write_text(
+        (ROOT / "tutorial" / "data" / "entity.toml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
     s = Concilium(
         Settings(
             entity=entity, db=tmp / "st" / "x.duckdb", person="p", allow_dirs=(allowed,), cwd=tmp

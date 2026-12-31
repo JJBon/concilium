@@ -95,7 +95,7 @@ def test_pairs_found_together(cp):
 def test_no_values_unless_asked(cp):
     values = set()
     for f in FILES:
-        with open(f, newline="") as fh:
+        with open(f, newline="", encoding="utf-8") as fh:
             values |= {v for r in csv.DictReader(fh) for v in r.values() if v and len(v) > 3}
     names = {c for f in cp["files"] for c in f["columns"]} | {f["name"] for f in cp["files"]}
     text = json.dumps(cp) + format_profiles(cp)

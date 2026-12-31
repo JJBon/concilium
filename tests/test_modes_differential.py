@@ -70,7 +70,7 @@ def records(rng: random.Random, n: int) -> list[dict]:
 
 def batch(et, recs, tmp_path) -> Engine:
     f = tmp_path / "r.csv"
-    with open(f, "w", newline="") as fh:
+    with open(f, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, FIELDS)
         w.writeheader()
         w.writerows({k: r.get(k) for k in FIELDS} for r in recs)

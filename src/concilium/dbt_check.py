@@ -246,7 +246,7 @@ def data_tests(g: Graph) -> list[dict[str, Any]]:
     rows broke each at the last run (``ontology/queries/mq06.rq``)."""
     from .ontology import ontology_dir
 
-    q = (ontology_dir() / "queries" / "mq06.rq").read_text()
+    q = (ontology_dir() / "queries" / "mq06.rq").read_text(encoding="utf-8")
     out = []
     for r in g.query(q):
         out.append(
