@@ -35,6 +35,7 @@ def test_the_pins_are_what_is_installed():
     except metadata.PackageNotFoundError:
         pytest.skip("the dbt extra is not installed")
     from packaging.requirements import Requirement  # a dependency of dbt-core
+
     assert core == PINS["dbt-core"]
     for name, v in PINS.items():
         assert metadata.version(name) == v, name

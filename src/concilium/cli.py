@@ -624,7 +624,7 @@ def _model(args) -> int:
     elif not out:
         print(s["toml"], end="")
     if out:
-        out.write_text(s["toml"], encoding="utf-8")
+        out.write_text(s["toml"], encoding="utf-8", newline="\n")
         print(f"# wrote {out}", file=sys.stderr)
     print(format_suggestion(s), file=sys.stderr)
     return 0
@@ -694,7 +694,9 @@ def _model_store(args) -> int:
             return 1 if bad else 0
         out.mkdir(parents=True, exist_ok=True)
         for f, text in files.items():
-            _write_whole(out / f, lambda tmp, text=text: tmp.write_text(text, encoding="utf-8"))
+            _write_whole(
+                out / f, lambda tmp, text=text: tmp.write_text(text, encoding="utf-8", newline="\n")
+            )
             print(f"# wrote {out / f}", file=sys.stderr)
         return 0
     try:

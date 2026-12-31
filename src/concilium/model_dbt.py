@@ -417,14 +417,14 @@ def generate(
     for rel, text in w.files.items():
         f = out / rel
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(text, encoding="utf-8")
+        f.write_text(text, encoding="utf-8", newline="\n")
     shim_out = out / "shim" / SHIM
     if shim_out.exists():
         shutil.rmtree(shim_out)
     shutil.copytree(
         shim_dir(), shim_out, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "tools")
     )
-    (out / MARKER).write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8")
+    (out / MARKER).write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8", newline="\n")
     return {
         "out": str(out),
         "files": len(marker["files"]) + 1,

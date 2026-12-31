@@ -102,7 +102,7 @@ def without_ranking(definition: dict) -> dict:
 def write(ranking: dict, path: str | Path) -> str:
     """Write a ranking as canonical JSON; returns its SHA-256 (to pin in the definition)."""
     text = json.dumps(ranking, indent=1, sort_keys=True, ensure_ascii=False) + "\n"
-    Path(path).write_text(text, encoding="utf-8")
+    Path(path).write_text(text, encoding="utf-8", newline="\n")
     return sha256(path)
 
 
