@@ -24,6 +24,9 @@ permissions:
 #   runs end to end. Made-up data only.
 # - minimum: the lowest versions pyproject allows (duckdb 1.1, sqlglot 25, rdflib 7.0,
 #   pyshacl 0.26), the whole suite. When it fails, raise the floor in pyproject.
+# Not yet required, and not in `ci-passed` until they are green (issues #19 and #20):
+# - windows: the whole suite on Windows, `.[dev]` (paths, line endings, file locks).
+# - windows-dbt: `.[dev,dbt]` on Windows and CONCILIUM_REQUIRE=dbt, the dbt tests and lesson 14.
 # One more job is NOT required, and not in `ci-passed`:
 # - mcp-latest: the newest mcp below 3 (pyproject allows >=2.4,<3), the same tests. It warns
 #   (continue-on-error) when a new SDK release breaks the server, without blocking; see
@@ -94,6 +97,40 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install with dbt (dbt-core, dbt-duckdb, dbt-metricflow)
+        run: pip install -e '.[dev,dbt]'
+      - name: Generate, build and check the dbt project; tutorial lesson 14 (synthetic data only)
+        run: >-
+          pytest -q -rs tests/test_model_generate.py tests/test_model_dbt.py
+          tests/test_dbt_check.py tests/test_tutorial.py
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (no optional extras)
+        run: pip install -e '.[dev]'
+      - name: Tests on Windows (synthetic data only)
+        run: pytest -q -rs
+
+  windows-dbt:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      CONCILIUM_REQUIRE: dbt
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install with dbt on Windows
         run: pip install -e '.[dev,dbt]'
       - name: Generate, build and check the dbt project; tutorial lesson 14 (synthetic data only)
         run: >-
