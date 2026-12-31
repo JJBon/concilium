@@ -66,6 +66,16 @@ def _ident_table() -> tuple[tuple[str, str], ...]:
     return tuple((v, "".join(cs)) for v, cs in sorted(groups.items()))
 
 
+# text that is all ASCII (where the identifier normal form is a plain regular expression)
+ASCII_RE = "[\\x00-\\x7F]*"
+
+
+def ident_ascii_sql(expr: str) -> str:
+    """The identifier normal form of ASCII text (``ident_sql`` without its other-text part,
+    which costs some 60 ms to plan in each query that holds it): for text known to be ASCII."""
+    return f"NULLIF(regexp_replace(upper(CAST({expr} AS VARCHAR)), '[^0-9A-Z]', '', 'g'), '')"
+
+
 def ident_sql(expr: str) -> str:
     """The identifier normal form (normaliser step ``id``: letters and digits only, upper
     case, accents folded, compatibility forms such as fullwidth or circled digits to their
@@ -91,7 +101,7 @@ def ident_sql(expr: str) -> str:
         f"{nfc} END, '[^0-9A-Za-z]', '', 'g'))"
     )
     return (
-        f"NULLIF(CASE WHEN {x} IS NULL THEN NULL WHEN regexp_full_match({x}, '[\\x00-\\x7F]*') "
+        f"NULLIF(CASE WHEN {x} IS NULL THEN NULL WHEN regexp_full_match({x}, {q(ASCII_RE)}) "
         f"THEN {ascii_} ELSE {rest} END, '')"
     )
 

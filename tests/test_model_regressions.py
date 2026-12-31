@@ -63,6 +63,42 @@ def test_s4_wide_files_are_compared_in_bounded_time(tmp_path):
     assert c["queries"] <= 3 * 6 + 6
 
 
+def test_s4_the_full_identifier_form_is_planned_only_for_text_other_than_ascii(
+    tmp_path, monkeypatch
+):
+    """The full identifier form (``sql.ident_sql``) takes some 60 ms to plan in each query
+    that holds it; once per column made the wide files 7 times slower (18.9 s against 2.6 s).
+    ASCII values take the plain form: the full one is planned once per column with other text
+    and once per file whose id-like values have some, whatever the width."""
+    from concilium import crossprofile
+
+    calls = []
+    full = crossprofile.ident_sql
+    monkeypatch.setattr(crossprofile, "ident_sql", lambda e: calls.append(e) or full(e))
+    rng = random.Random(1)
+    files = [_wide(tmp_path, f"f{k}.csv", 40, 100, rng) for k in range(3)]
+    profile_files(files)
+    assert calls == []
+    rows = [[f"R{r:05d}", f"ÅB-{r:04d}", f"AB{r:04d}X"] for r in range(100)]
+    profile_files([*files, write(tmp_path / "other.csv", ["id", "c0", "c1"], rows)])
+    assert len(calls) == 2  # c0's lengths, and other.csv's identifier forms
+
+
+def test_s4_identifier_lengths_count_ascii_and_other_text_alike():
+    from concilium.backend import DuckDBBackend
+    from concilium.crossprofile import _extras
+
+    db = DuckDBBackend(None)
+    db.con.execute(
+        "CREATE TABLE t AS SELECT * FROM (VALUES ('AB-1'), ('ＡＢ１２３'), ('-'), (NULL)) v(c)"
+    )
+    x = _extras(db, "t", "c")
+    assert (x["id_min_length"], x["id_max_length"]) == (3, 5)
+    db.con.execute("CREATE TABLE u AS SELECT * FROM (VALUES ('ÅB-12'), ('Ø')) v(c)")
+    x = _extras(db, "u", "c")
+    assert (x["id_min_length"], x["id_max_length"]) == (1, 4)
+
+
 def test_s4_the_cap_is_reported(tmp_path, monkeypatch):
     from concilium import crossprofile
 

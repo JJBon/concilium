@@ -52,7 +52,7 @@ from .profile import (
     format_profile,
     profile_table,
 )
-from .sql import ident_sql
+from .sql import ASCII_RE, ident_ascii_sql, ident_sql
 
 MAX_FILES = 20
 MIN_FOUND = 2  # an inclusion is reported when at least this many values are found
@@ -98,10 +98,23 @@ def _extras(db: DuckDBBackend, table: str, col: str) -> dict[str, Any]:
         "max(length(ltrim(regexp_extract(v, '^[+-]?([0-9]*)', 1), '0'))) FILTER "
         f"(WHERE {number}) AS int_digits, "
         f"max(length(regexp_extract(v, '\\.([0-9]*)$', 1))) FILTER (WHERE {number}) AS scale, "
-        f"min(length({ident_sql('v')})) AS id_min, max(length({ident_sql('v')})) AS id_max "
-        f"FROM (SELECT {v} AS v FROM {quote_ident(table)})"
+        f"min(length(i)) FILTER (WHERE a) AS id_min, max(length(i)) FILTER (WHERE a) AS id_max, "
+        "count(v) FILTER (WHERE NOT a) AS other "
+        f"FROM (SELECT v, a, CASE WHEN a THEN {ident_ascii_sql('v')} END AS i FROM "
+        f"(SELECT v, regexp_full_match(v, {quote_literal(ASCII_RE)}) AS a FROM "
+        f"(SELECT {v} AS v FROM {quote_ident(table)})))"
     )[0]
     f = r["filled"]
+    if r["other"]:
+        # the full identifier form only for a column with text other than ASCII: it costs some
+        # 60 ms to plan, and a wide file has many columns
+        o = db.query(
+            f"SELECT min(length(i)) AS id_min, max(length(i)) AS id_max FROM (SELECT "
+            f"{ident_sql('v')} AS i FROM (SELECT {v} AS v FROM {quote_ident(table)}) WHERE NOT "
+            f"regexp_full_match(v, {quote_literal(ASCII_RE)}))"
+        )[0]
+        for k, pick in (("id_min", min), ("id_max", max)):
+            r[k] = pick((x for x in (r[k], o[k]) if x is not None), default=None)
 
     def share(n):
         return round(n / f, 3) if f else 0.0
@@ -288,8 +301,14 @@ def _id_values(db: DuckDBBackend, i: int, cols: list[str]) -> dict[str, dict]:
     normal form (``w``{i}: column, identifier form, rows), from the values as written in
     ``r``{i}; per column, its distinct identifier forms and filled rows."""
     keep = ", ".join(quote_literal(c) for c in cols) or "NULL"
+    other = db.query(
+        f"SELECT count(*) AS n FROM r{i} WHERE c IN ({keep}) AND NOT "
+        f"regexp_full_match(raw, {quote_literal(ASCII_RE)})"
+    )[0]["n"]
+    # the full identifier form only if some value is not ASCII (see _extras)
+    form = ident_sql("raw") if other else ident_ascii_sql("raw")
     db.con.execute(
-        f"CREATE TABLE w{i} AS SELECT c, v, sum(n) AS n FROM (SELECT c, {ident_sql('raw')} AS v, "
+        f"CREATE TABLE w{i} AS SELECT c, v, sum(n) AS n FROM (SELECT c, {form} AS v, "
         f"n FROM r{i} WHERE c IN ({keep})) WHERE v IS NOT NULL GROUP BY c, v"
     )
     rows = db.query(f"SELECT c, count(*) AS d, sum(n) AS n FROM w{i} GROUP BY c")
