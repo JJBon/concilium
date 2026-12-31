@@ -25,6 +25,19 @@ def main(argv: list[str] | None = None) -> int:
         return 3
 
 
+def _toml_path(path: str, windows: bool | None = None) -> str:
+    """A path as a TOML string to paste into a definition. A Windows path is written with
+    forward slashes, which Windows reads too, so that its backslashes are not TOML escapes
+    (``"C:\\models\\m.json"`` is not valid TOML); the string is escaped in any case."""
+    import json
+    import os
+    from pathlib import PureWindowsPath
+
+    if os.name == "nt" if windows is None else windows:
+        path = PureWindowsPath(path).as_posix()
+    return json.dumps(path, ensure_ascii=False)
+
+
 def _utf8_when_redirected() -> None:
     """Output that goes to a pipe or a file is UTF-8 on every system. On Windows it would be the
     locale's code page (cp1252, say), which cannot write most names (Cyrillic, Greek, CJK): the
@@ -437,7 +450,7 @@ def _main(argv: list[str] | None = None) -> int:
             )
         default = min(v["merge_at"], 0.99) if v else 0.99
         print(f"# merge_at defaults to {default}", file=sys.stderr)
-        print(f'model = "{args.out}"\nmodel_sha256 = "{done["sha256"]}"')
+        print(f'model = {_toml_path(args.out)}\nmodel_sha256 = "{done["sha256"]}"')
         if done["term_frequencies"]:
             t = done["term_frequencies"]
             print(f"# term-frequency table {t['path']} (recorded in the model, used by default)")
@@ -470,7 +483,7 @@ def _main(argv: list[str] | None = None) -> int:
             f"{v['overlap']} records equal to training records)",
             file=sys.stderr,
         )
-        print(f'validation = "{args.out}"\nvalidation_sha256 = "{done["sha256"]}"')
+        print(f'validation = {_toml_path(args.out)}\nvalidation_sha256 = "{done["sha256"]}"')
         return 0
 
     if args.cmd == "reload":
@@ -498,7 +511,7 @@ def _main(argv: list[str] | None = None) -> int:
         engine = Engine(et, DuckDBBackend(None))
         engine.load_batch(args.source)
         digest = trust.write(trust.estimate(engine, args.attribute), args.out)
-        print(f'ranking = "{args.out}"\nranking_sha256 = "{digest}"')
+        print(f'ranking = {_toml_path(args.out)}\nranking_sha256 = "{digest}"')
         return 0
 
     # a batch load replaces every record and rebuilds every entity: a store built with another

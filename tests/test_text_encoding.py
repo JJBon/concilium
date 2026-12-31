@@ -74,3 +74,22 @@ def test_dbt_is_found_next_to_this_python():
     assert Path(exe).is_file()
     if os.name == "nt":
         assert exe.lower().endswith(".exe")
+
+
+@pytest.mark.parametrize(
+    "path, windows, read",
+    [
+        (r"C:\Users\ana\models\m.json", True, "C:/Users/ana/models/m.json"),
+        (r"models\nhl\m.json", True, "models/nhl/m.json"),
+        ("models/m.json", False, "models/m.json"),
+        ('odd "name".json', False, 'odd "name".json'),
+    ],
+)
+def test_a_printed_path_is_valid_toml(path, windows, read):
+    """splink-train, validate-matcher and rank-sources print a line to paste into the
+    definition; a Windows path's backslashes made it invalid TOML."""
+    import tomllib
+
+    from concilium.cli import _toml_path
+
+    assert tomllib.loads(f"model = {_toml_path(path, windows)}")["model"] == read
