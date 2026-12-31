@@ -10,6 +10,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+import pytest
+
 INVOICES = Path(__file__).resolve().parents[1] / "examples" / "invoices"
 FILES = ("customers.csv", "invoices.csv", "invoice_lines.csv", "credit_notes.csv", "accruals.csv")
 
@@ -54,3 +56,92 @@ def test_the_planted_hazards():
     # accruals not invoiced yet have no invoice number
     accruals = rows("accruals.csv")
     assert 0 < sum(1 for a in accruals if not a["invoice_no"]) < len(accruals)
+
+
+# ------------------------------------------------------------------ the draft and the store
+
+
+def test_the_committed_draft_is_the_suggestion():
+    import json
+
+    from concilium.model_suggest import suggest_model
+
+    s = suggest_model(
+        [INVOICES / f for f in FILES], questions=INVOICES / "questions.md", relative_to=INVOICES
+    )
+    assert (INVOICES / "model.toml").read_text() == s["toml"]
+    answers = json.loads((INVOICES / "answers.json").read_text())
+    hubs = {h["name"]: h for h in s["model"]["hubs"]}
+    for a in answers["MQ01"]:
+        h = hubs[a["hub"]]
+        assert h["business_key"] == [a["key"]]
+        assert [f"{x}.{(h.get('key_columns') or {}).get(x, h['business_key'])[0]}"
+                for x in h["sources"]] == a["sources"]  # fmt: skip
+        assert (h.get("normalise") or {}).get(a["key"]) == a.get("normalise")
+        missing = [e for e in a["evidence"] if e not in h["why"]]
+        assert not missing, (a["hub"], missing)
+    links = {lk["name"]: lk for lk in s["model"]["links"]}
+    for a in answers["MQ02"]:
+        lk = links[a["link"]]
+        assert lk["hubs"] == a["hubs"] and lk["from"]["source"] + ".csv" == a["file"]
+        assert (
+            (a.get("ask", "") in lk.get("ask", ""))
+            if "ask" in a
+            else "#22" not in lk.get("ask", "")
+        )
+
+
+def test_the_accepted_model_loads_as_the_answer_key_says(tmp_path):
+    import warnings
+
+    from library_accepted import accept
+
+    from concilium.backend import DuckDBBackend
+    from concilium.model import load_model
+    from concilium.model_store import load, summary
+
+    warnings.simplefilter("ignore")
+    m = load_model(accept(tmp_path / "invoices", example=INVOICES))
+    db = DuckDBBackend(tmp_path / "s.duckdb")
+    e = load(m, db)
+    s = summary(e)
+    customers = rows("customers.csv")
+    assert s["customer"]["entities"] == len(customers)  # one name, two tax ids: two
+    for link in ("invoice_customer", "credit_note", "accrual"):
+        refs = [r for r in e[link].references() if r["field"] == "customer_tax_id"]
+        assert refs and {r["status"] for r in refs} == {"resolved"}, link
+    items = Counter(r["item_code"] for r in rows("invoice_lines.csv"))
+    assert s["item"]["records"] == s["item"]["entities"] == len(items)
+    credit = [r for r in e["credit_note"].references() if r["field"] == "invoice_no"]
+    assert sorted(r["status"] for r in credit).count("not_found") == 1
+    accrued = [r for r in e["accrual"].references() if r["field"] == "invoice_no"]
+    assert {r["status"] for r in accrued} == {"resolved"}
+    assert len(accrued) == sum(1 for a in rows("accruals.csv") if a["invoice_no"])
+
+
+@pytest.mark.dbt
+def test_the_accepted_model_builds_its_vault(packages, tmp_path):
+    import duckdb
+    from dbt_run import dbt, place_packages
+    from library_accepted import accept
+
+    from concilium.model import load_model
+    from concilium.model_dbt import ERROR_KEY, UNKNOWN_KEY, generate
+
+    out = tmp_path / "dbt"
+    generate(load_model(accept(tmp_path / "invoices", example=INVOICES)), out)
+    place_packages(out, packages)
+    done = dbt(out, "build")
+    assert done.returncode == 0, done.stdout[-3000:]
+    con = duckdb.connect(str(out / "warehouse.duckdb"), read_only=True)
+    ghosts = f"('{UNKNOWN_KEY}', '{ERROR_KEY}')"
+
+    def n(sql):
+        return con.execute(sql).fetchone()[0]
+
+    items = {r["item_code"] for r in rows("invoice_lines.csv")}
+    assert n(f"SELECT count(*) FROM hub_item WHERE hk_item_h NOT IN {ghosts}") == len(items)
+    assert n(f"SELECT count(*) FROM hub_customer WHERE hk_customer_h NOT IN {ghosts}") == 60
+    real = f"FROM nhl_invoice_customer WHERE hk_invoice_customer_l NOT IN {ghosts}"
+    assert n(f"SELECT count(*) {real}") == 400
+    assert n(f"SELECT count(*) {real} AND hk_customer_h = '{UNKNOWN_KEY}'") == 0

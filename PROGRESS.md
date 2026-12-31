@@ -128,7 +128,11 @@ Phase 1 of [docs/design/modelling.md](docs/design/modelling.md); user guide in
   by a seeded `generate.py`), its questions (Q1-Q4) and an answer key for MQ01-MQ05 with the
   planted hazards: two members named alike, an email in capitals, phone changes as new versions,
   attendees without email, a household phone, loans by attendee id for people only in the events
-  system, and a possible duplicate that borrowed under its attendee id.
+  system, and a possible duplicate that borrowed under its attendee id. A second, made-up
+  invoices example (`examples/invoices/`, from a field test's shape: issues #16, #17, #18) has a
+  tax id written three ways, an item on 500 invoice lines, and credit notes and accruals that
+  name an invoice: keys compared in the identifier normal form (`normalise = "id"`), hubs fed by
+  transaction files with one record per key, and a draft that passes its own check.
 - **Cross-file profiling**: `concilium profile FILE FILE...` adds shapes and datatypes, unique
   row ids (pairs too, and versions with the columns that changed), inclusion dependencies in the
   engine's normal form, and name pairs found in two files. Counts only.

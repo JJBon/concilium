@@ -16,7 +16,10 @@ concilium model check model.toml --dbt dbt --parse        # the dbt project agai
 
 The worked example is a made-up library in [`examples/library/`](../examples/library/): its
 three files, its questions, the draft `model.toml` that `suggest` writes for them, and the
-answer key (`answers.json`).
+answer key (`answers.json`). A second one, [`examples/invoices/`](../examples/invoices/), is a
+made-up wholesaler: a customer master keyed by a tax id that other systems write with dots,
+spaces or neither, invoices with lines (one item on 500 of them), credit notes and accruals that
+name an invoice by its number.
 
 ## 1. Questions first
 
@@ -63,11 +66,13 @@ applies deterministic rules to that profile (no model call, no network):
 
 | Suggests | When |
 |---|---|
-| a **transaction link** | a file with a unique row id, a date, numbers, and columns that repeat: rows that are events, never updated; its other columns are the payload |
+| a **transaction link** | a file with a unique row id, a date, numbers, and columns that repeat: rows that are events, never updated (or, with no date, lines of something: two columns that point to things); its other columns, and its row id, are the payload |
+| a hub of a **transaction file's id** | a transaction file whose row id other files point to (invoices, from their lines, credit notes and accruals): the hub of the thing they name, keyed by that id; a transaction file that names another one by it carries an `ask` about matching the two by amount and date (issue #22, not built), never a link type that does not exist |
+| a hub of a transaction's **own id** | a transaction file that points to one hub only (a link joins two or more): its row id keys a hub of its own, with an `ask` whether it is one |
 | a **hub** and its business key | a code or email column, unique per record and mostly filled, found in two or more files; with a rule for rows missing the key (a name and another column found together in both files) |
 | a **reference** of a link | a repeating column whose values are found among a hub's key, or a record id of one of the hub's sources (`refers_to`) |
 | a key's **normal form** | code-shaped values found in another file only once separators are removed (`999.000.013`, `999 000 013`, `999000013`): `normalise = { key = "id" }` on the hub (or on a `refers_to` column and the sources whose record ids it names), the counts in its `why` |
-| a hub of its own | a repeating code in a transaction file found in no other file (the thing the events point to) |
+| a hub of its own | a repeating code in a transaction file found in no other file (the thing the events point to); a hub's key is, of the master file's columns, the one other files point to |
 | a **satellite** | the descriptive columns of one hub from one source |
 | a **point-in-time** table | a hub with two or more satellites, or with versions |
 | a **metric** (a draft) | a question asking "how many", "how much", "total" or "average", matched by its words to a measure of a transaction link, its date and grain ("each month") and its hub ("by member") |
@@ -87,6 +92,9 @@ payload = { loan_id = "text", loaned_on = "date", days = "integer", late_fee = "
 why = "... member_ref points to member: 284 of 300 rows of loans (95%) found in members.member_no, 16 of 300 rows of loans (5%) found in events.attendee_id, 100% in any of them ..."
 ask = "16 rows of loans (5%) point to events.attendee_id, not to members.member_no: are those members too ...?"
 ```
+
+A draft passes its own `concilium model check` (open questions aside): a test runs `suggest`
+then `check` on the library, the invoices example and seeded variants of both.
 
 Metrics are marked `draft = true`: a question's meaning cannot be measured. A question that asks
 for a rate (two measures) or matches no one measure is listed for the person instead.

@@ -15,7 +15,8 @@ it holds, per element of the model (docs/modelling.md, "Generating the dbt proje
   normal form (or, with ``normalise = "id"``, the identifier normal form: ``sql.ident_sql`` as
   the macro ``concilium_ident``), resolves a missing key by the hub's ``when_key_missing`` columns (the one key
   that the same columns carry in the hub's sources, never a guess between two) and each link
-  column through ``refers_to`` (``ref_<link>__<column>``), all **before** staging, since rows
+  column through ``refers_to`` (``ref_<link>__<column>``), or, naming a hub by key from a source
+  that does not feed the hub, through the hub's keys (``keys_<hub>``), all **before** staging, since rows
   without a key would all hash to datavault4dbt's unknown key; then datavault4dbt's stage
   (``stg_<source>``: hash keys, hash diffs, load time, record source). A row of a hub's own
   source whose key stays missing is held back (``held_<source>``) and counted, never staged;
@@ -780,6 +781,33 @@ def _key_model(w: _Writer, m: Model, h: Hub, iri: _Iris) -> None:
     w.add(f"models/staging/key_{h.name}.sql", sql, "--")
 
 
+def _keys_model(w: _Writer, m: Model, h: Hub) -> None:
+    """keys_<hub>: the hub's keys, in its normal form, from its sources: what a link column that
+    names the hub by key, from a source that does not feed the hub, is looked up in (a key the
+    hub does not have keeps the unknown key, counted, as an unresolved reference does)."""
+    k = h.business_key[0]
+    parts = []
+    for src in h.sources:
+        s = next(x for x in m.sources if x.name == src)
+        c = h.columns_in(src)[0]
+        parts.append(
+            f"SELECT {_key_norm(_real(s, c), h, k)} AS k FROM "
+            f"{{{{ source({_q(m.name)}, {_q(src)}) }}}} AS s"
+        )
+    w.add(
+        f"models/staging/keys_{h.name}.sql",
+        f"-- hub {h.name}: its keys, from its sources, for the links that name it by key\n"
+        "SELECT DISTINCT k FROM (\n    " + "\n    UNION ALL\n    ".join(parts) + "\n) AS x\n"
+        "WHERE k IS NOT NULL",
+        "--",
+    )
+
+
+def _looked_up(m: Model, lk: Link, hub: Hub, col: str) -> bool:
+    """A link column that names the hub by key, from a source that does not feed the hub."""
+    return not lk.refers_to.get(col) and lk.source not in hub.sources
+
+
 def _staging(w: _Writer, m: Model, iri: _Iris) -> None:
     hubs = {h.name: h for h in m.hubs}
     docs: list[dict] = []
@@ -788,6 +816,14 @@ def _staging(w: _Writer, m: Model, iri: _Iris) -> None:
             _key_model(w, m, h, iri)
             cfg = {"materialized": "table", **_meta(iri.hub(h.name), "key_rule")}  # reads files
             docs.append({"name": f"key_{h.name}", "config": cfg})
+    looked_up = sorted(
+        {hub for lk in m.links for col, hub in zip(lk.columns, lk.hubs, strict=True)
+         if _looked_up(m, lk, hubs[hub], col) and len(hubs[hub].business_key) == 1}
+    )  # fmt: skip
+    for h in looked_up:
+        _keys_model(w, m, hubs[h])
+        cfg = {"materialized": "table", **_meta(iri.hub(h), "hub_keys")}  # reads files
+        docs.append({"name": f"keys_{h}", "config": cfg})
     for lk in m.links:
         for col, hub in zip(lk.columns, lk.hubs, strict=True):
             if lk.refers_to.get(col):
@@ -925,6 +961,18 @@ def _prep(w: _Writer, m: Model, s, iri: _Iris) -> list[dict]:
                 for k, t in zip(h.business_key, targets, strict=True):
                     what = f"link {lk.name!r}'s reference"
                     add(t, f"{alias}.{_qi(k)}", what, _col(t, r_iri, "reference_key"))
+            elif _looked_up(m, lk, h, col):  # the hub's key, when the hub has it
+                alias = f"keys_{lk.name}__{col}"
+                value = _key_norm(_real(s, col), h, h.business_key[0])
+                joins.append(
+                    f"LEFT JOIN {{{{ ref('keys_{hub}') }}}} AS {alias} ON {alias}.k = {value}"
+                )
+                add(
+                    targets[0],
+                    f"{alias}.k",
+                    f"link {lk.name!r}'s reference",
+                    _col(targets[0], r_iri, "reference_key"),
+                )
             else:
                 add(
                     targets[0],
