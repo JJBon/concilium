@@ -19,6 +19,11 @@ instead of a silent choice. The rules (docs/design/modelling.md, section 6):
   all rows of both files. Found for 95% of rows or more is strong; between 5% and 95% the
   reference is kept with an ``ask``; a code column found nowhere (or for fewer than 5% of rows)
   is a **hub of its own** (the thing the events point to), asked about when found at all;
+- **key normal form**: code-shaped values found in another file only once separators are
+  removed (``999.000.013``, ``999 000 013``, ``999000013``; the cross-file profile counts both
+  forms): the hub's key is compared in the identifier normal form (``normalise = { key = "id" }``)
+  and its why gives the counts; a ``refers_to`` column found so, and the sources whose record ids
+  it names, say the same;
 - **satellite**: the descriptive columns of one hub from one source; versions of a record show
   which columns change, and columns that change apart are asked about;
 - **point-in-time table**: a hub with more than one satellite, or with versions;
@@ -110,6 +115,9 @@ class _Suggester:
         self.inclusions = cp["inclusions"]
         self.unanswered: list[str] = []
         self.referenced: dict[str, list[str]] = {}  # hub: the references that point to it
+        # hub: the inclusions in the identifier normal form that its key is found by
+        self.id_keys: dict[str, list[dict[str, Any]]] = {}
+        self.id_record_ids: set[str] = set()  # sources whose record ids are referred to so
 
     # ------------------------------------------------------------------ helpers
 
@@ -201,6 +209,8 @@ class _Suggester:
                     + ", ".join(self.referenced[h["name"]])
                     + " point to it",
                 )
+        for h in hubs:
+            self.id_key(h)
         for g, h in zip(groups, hubs, strict=False):
             for fname in g["files"]:
                 sats.append(self.satellite(h, g, fname))
@@ -231,8 +241,15 @@ class _Suggester:
     @staticmethod
     def order(e: dict[str, Any], kind: str) -> dict[str, Any]:
         keys = {
-            "hub": ["name", "business_key", "sources", "key_columns", "when_key_missing"],
-            "link": ["name", "hubs", "kind", "from", "refers_to", "payload"],
+            "hub": [
+                "name",
+                "business_key",
+                "sources",
+                "key_columns",
+                "when_key_missing",
+                "normalise",
+            ],
+            "link": ["name", "hubs", "kind", "from", "refers_to", "normalise", "payload"],
         }[kind]
         tail = ["answers", "why", "ask"]
         out = {k: e[k] for k in keys if k in e}
@@ -307,12 +324,27 @@ class _Suggester:
         return out
 
     def own_key(self, f: str) -> str | None:
+        """The file's key: of its record id and key candidates, the one other files point to
+        for the most rows; the record id when none is pointed to."""
         rid = self.files[f]["record_key"] or []
         cands = self.key_candidates(self.files[f])
-        for c in rid + cands:
-            if c in self.files[f]["columns"]:
-                return c
-        return None
+        order = [c for c in dict.fromkeys(rid + cands) if c in self.files[f]["columns"]]
+        if not order:
+            return None
+        pointed = {
+            c: max(
+                (
+                    i["rows_share"]
+                    for i in self.inclusions
+                    if i["to"] == {"file": f, "column": c}
+                    and i["from"]["file"] != f
+                    and i["found"] >= MIN_SHARED
+                ),
+                default=0.0,
+            )
+            for c in order
+        }
+        return max(order, key=lambda c: (pointed[c], -order.index(c)))
 
     def hub(self, g: dict[str, Any]) -> dict[str, Any]:
         main = g["files"][0]
@@ -350,7 +382,9 @@ class _Suggester:
         if g["edges"]:
             e = max(g["edges"], key=lambda e: e["found"])
             why += f"; {e['found']} values found in both {e['from']['file']} and {e['to']['file']}"
-            if e["found_only_normalised"]:
+            if e.get("form") == "id":
+                self.id_keys.setdefault(name, []).append(e)
+            elif e["found_only_normalised"]:
                 why += (
                     f" ({e['found_only_normalised']} of them only in the engine's normal form: "
                     "compare it normalised)"
@@ -381,6 +415,23 @@ class _Suggester:
             h["ask"] = " ".join(asks)
         h["_group"] = g
         return h
+
+    def id_key(self, h: dict[str, Any]) -> None:
+        """A hub whose key is found, by another file, only once separators are removed (codes
+        written with and without them): its key is compared in the identifier normal form,
+        with the counts in its why."""
+        found = [i for i in self.id_keys.get(h["name"], []) if i["found_only_id"] > 0]
+        if not found or len(h["business_key"]) != 1:
+            return
+        i = max(found, key=lambda i: (i["found_only_id"], i["rows_found"]))
+        h["normalise"] = {h["business_key"][0]: "id"}
+        h["why"] += (
+            f"; the {i['distinct_as_text']} values of {i['from']['file']}.{i['from']['column']} "
+            f"are {i['distinct']} once separators are removed, and {i['found']} of those are "
+            f"found in {i['to']['file']}.{i['to']['column']} ({i['found_as_text']} before): "
+            "codes written with and without separators, so the key is compared in the identifier "
+            "normal form (normalise = id: letters and digits only, upper case)"
+        )
 
     def not_keys(self, g: dict[str, Any], key: dict[str, str]) -> str:
         """Why the other columns found in both files are not the key."""
@@ -445,6 +496,7 @@ class _Suggester:
         f = self.files[t]
         name = singular(t)
         hub_names, cols, refers, notes, asks, new_hubs = [], [], {}, [], [], []
+        normalise: dict[str, str] = {}
         by_hub = {}
         for h, g in zip(hubs, groups, strict=False):
             for fname in g["files"]:
@@ -484,6 +536,13 @@ class _Suggester:
                 ]
                 if not set(targets) <= keyed:
                     refers[c] = [f"{fn}.{k}" for fn, k in targets]
+                    if any(i.get("form") == "id" for i in best):
+                        normalise[c] = "id"
+                        self.id_record_ids |= {fn for fn, _ in targets}
+                else:
+                    self.id_keys.setdefault(best_hub, []).extend(
+                        i for i in best if i.get("form") == "id"
+                    )
                 text = f"{c} points to {best_hub}: " + ", ".join(parts)
                 if len(best) > 1:
                     text += f", {_pct(best_share)} in any of them"
@@ -560,6 +619,8 @@ class _Suggester:
         }
         if refers:
             link["refers_to"] = refers
+        if normalise:
+            link["normalise"] = normalise
         link["payload"] = payload
         link["why"] = why
         if len(hub_names) < 2:
@@ -667,6 +728,12 @@ class _Suggester:
             s["versions"] = f["version_time"]
         if renamed:
             s["columns"] = dict(renamed)
+        if f["name"] in self.id_record_ids and len(key) == 1:
+            s["normalise"] = {key[0]: "id"}
+            why += (
+                f"; other files refer to its {key[0]} written with and without separators: "
+                "compared in the identifier normal form (normalise = id)"
+            )
         s["why"] = why
         if not key:
             s["ask"] = f"Which column identifies a row of {f['name']}? None is unique."

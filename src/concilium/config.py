@@ -282,6 +282,8 @@ class Attribute:
 
 
 REFERENCE_BY = ("record_id", "key", "entity_id")
+# by record id: the normal form both sides are compared in (``normalise``); as written otherwise
+REFERENCE_NORMALISE = ("id",)
 
 
 @dataclass(frozen=True)
@@ -290,11 +292,14 @@ class Reference:
     one): by the referenced type's record id, by its business key (compared in normal form, so
     both types must normalise it the same way), or by a stable entity id it issued (an old id
     is followed through its aliases). The engine resolves it to the referenced type's stable
-    entity id (``<type>__references``)."""
+    entity id (``<type>__references``). By record id, ``normalise = "id"`` compares the two
+    in the identifier normal form (``sql.ident_sql``): a record id written ``FV-00017`` is
+    found from ``fv 00017``; two record ids of one normal form in two entities are ambiguous."""
 
     field: str
     type: str
     by: str = "record_id"
+    normalise: str | None = None
 
 
 @dataclass(frozen=True)
@@ -652,15 +657,15 @@ def _intake(spec) -> bool:
 
 
 def _references(spec) -> tuple[Reference, ...]:
-    """``[references.<field>]``: ``type`` (the referenced entity type) and ``by`` (record_id,
-    key or entity_id; record_id by default)."""
+    """``[references.<field>]``: ``type`` (the referenced entity type), ``by`` (record_id,
+    key or entity_id; record_id by default) and, by record id, ``normalise`` (``"id"``)."""
     if not isinstance(spec, dict):
         raise ConfigError("references: a table of field = {type, by}")
     out = []
     for f, r in sorted(spec.items()):
         _ident(f, "references field")
-        if not isinstance(r, dict) or set(r) - {"type", "by"} or "type" not in r:
-            raise ConfigError(f"references.{f}: a table with type and by")
+        if not isinstance(r, dict) or set(r) - {"type", "by", "normalise"} or "type" not in r:
+            raise ConfigError(f"references.{f}: a table with type, by and normalise")
         try:
             target = _entity_name(r["type"])
         except ConfigError:
@@ -668,7 +673,13 @@ def _references(spec) -> tuple[Reference, ...]:
         by = r.get("by", "record_id")
         if by not in REFERENCE_BY:
             raise ConfigError(f"references.{f}.by: one of {REFERENCE_BY}")
-        out.append(Reference(f, target, by))
+        norm = r.get("normalise")
+        if norm is not None and (by != "record_id" or norm not in REFERENCE_NORMALISE):
+            raise ConfigError(
+                f"references.{f}.normalise: {', '.join(REFERENCE_NORMALISE)}, for a reference by "
+                "record_id (a reference by key is compared in the key's normal form)"
+            )
+        out.append(Reference(f, target, by, norm))
     return tuple(out)
 
 

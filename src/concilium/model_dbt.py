@@ -12,7 +12,8 @@ it holds, per element of the model (docs/modelling.md, "Generating the dbt proje
   then pointing at the seeded table: for sample data, so the project holds what it builds from;
 - ``models/staging``: per source a ``prep_<source>`` view that casts every typed column with
   the one strict cast (``datatypes.strict_sql``), puts each hub's business key in the engine's
-  normal form, resolves a missing key by the hub's ``when_key_missing`` columns (the one key
+  normal form (or, with ``normalise = "id"``, the identifier normal form: ``sql.ident_sql`` as
+  the macro ``concilium_ident``), resolves a missing key by the hub's ``when_key_missing`` columns (the one key
   that the same columns carry in the hub's sources, never a guess between two) and each link
   column through ``refers_to`` (``ref_<link>__<column>``), all **before** staging, since rows
   without a key would all hash to datavault4dbt's unknown key; then datavault4dbt's stage
@@ -56,7 +57,7 @@ from typing import Any
 from .config import ConfigError
 from .datatypes import parse_datatype, sql_type, strict_sql
 from .model import Hub, Link, Model, Satellite, _Iris, check_model
-from .sql import text_normal_form
+from .sql import ident_sql, text_normal_form
 
 DATAVAULT4DBT = "2.4.0"  # the version the shim was ported to and tested on (phase 0 rerun)
 SHIM = "datavault4dbt_duckdb_shim"
@@ -239,6 +240,16 @@ def _norm(expr: str) -> str:
     return "{{ concilium_normal_form(" + _jinja_str(expr) + ") }}"
 
 
+def _ident(expr: str) -> str:
+    """The identifier normal form of a source value (``normalise = "id"``; ``sql.ident_sql``)."""
+    return "{{ concilium_ident(" + _jinja_str(expr) + ") }}"
+
+
+def _key_norm(expr: str, h: Hub, part: str) -> str:
+    """A value of a hub's key part in the normal form the hub compares it in."""
+    return _ident(expr) if h.normalise.get(part) == "id" else _norm(expr)
+
+
 def _cast(expr: str, datatype: str) -> str:
     """The one strict cast of a source value (``datatypes.strict_sql``), as a macro call."""
     return (
@@ -248,6 +259,16 @@ def _cast(expr: str, datatype: str) -> str:
         + _jinja_str(parse_datatype(datatype))
         + ") }}"
     )
+
+
+def ident_macro() -> str:
+    """The dbt macro of the identifier normal form (``normalise = "id"``), written from the
+    engine's own SQL (``sql.ident_sql``)."""
+    return "{%- macro concilium_ident(x) -%}\n    " + ident_sql("{{ x }}") + "\n{%- endmacro -%}\n"
+
+
+def _uses_ident(m: Model) -> bool:
+    return any("id" in e.normalise.values() for e in (*m.hubs, *m.links, *m.sources))
 
 
 def _macros(m: Model) -> str:
@@ -272,7 +293,8 @@ def _macros(m: Model) -> str:
         "{%- macro concilium_normal_form(x) -%}\n    NULLIF(TRIM("
         + text_normal_form(text)
         + "), '')\n{%- endmacro -%}\n\n"
-        "{%- macro concilium_cast(x, datatype) -%}\n"
+        + (ident_macro() + "\n" if _uses_ident(m) else "")
+        + "{%- macro concilium_cast(x, datatype) -%}\n"
         + "\n".join(branches)
         + "\n    {%- else -%}\n    {{ exceptions.raise_compiler_error('concilium_cast: no cast for ' ~ "
         "datatype ~ '; generate the project again') }}\n    {%- endif -%}\n{%- endmacro -%}\n"
@@ -734,7 +756,7 @@ def _key_model(w: _Writer, m: Model, h: Hub, iri: _Iris) -> None:
     for src in h.sources:
         s = next(x for x in m.sources if x.name == src)
         keys = ", ".join(
-            f"{_norm(_real(s, c))} AS {_qi('k_' + k)}"
+            f"{_key_norm(_real(s, c), h, k)} AS {_qi('k_' + k)}"
             for k, c in zip(h.business_key, h.columns_in(src), strict=True)
         )
         miss = ", ".join(f"{_norm(_real(s, c))} AS {_qi('m_' + c)}" for c in h.when_key_missing)
@@ -800,8 +822,11 @@ def _ref_model(w: _Writer, m: Model, lk: Link, col: str, hub: Hub, iri: _Iris) -
     for t in lk.refers_to[col]:
         src, c = t.split(".")  # prep_<src> names it by its plain name
         keys = ", ".join(_qi(k) for k in hub.business_key)
+        ref = f"s.{_qi(c)}"
+        if lk.normalise.get(col) == "id":  # compared in the identifier normal form
+            ref = _ident(ref)
         parts.append(
-            f"SELECT {_q(src)} AS source, s.{_qi(c)} AS ref, {keys}, ldts "
+            f"SELECT {_q(src)} AS source, {ref} AS ref, {keys}, ldts "
             f"FROM {{{{ ref('prep_{src}') }}}} AS s"
         )
     ks = [_qi(k) for k in hub.business_key]
@@ -857,7 +882,7 @@ def _prep(w: _Writer, m: Model, s, iri: _Iris) -> list[dict]:
     held: list[str] = []
     for h in _hub_sources(m, s.name):
         k_cols = h.columns_in(s.name)
-        given = [_norm(_real(s, c)) for c in k_cols]
+        given = [_key_norm(_real(s, c), h, k) for k, c in zip(h.business_key, k_cols, strict=True)]
         if h.when_key_missing:
             alias = f"key_{h.name}"
             missing = " OR ".join(f"{g} IS NULL" for g in given)
@@ -889,9 +914,13 @@ def _prep(w: _Writer, m: Model, s, iri: _Iris) -> list[dict]:
             r_iri = iri("link", lk.name, "reference", str(i))
             if lk.refers_to.get(col):
                 alias = f"ref_{lk.name}__{col}"
+                value = (
+                    _ident(_real(s, col))
+                    if lk.normalise.get(col) == "id"
+                    else _clean(_real(s, col))
+                )
                 joins.append(
-                    f"LEFT JOIN {{{{ ref('{alias}') }}}} AS {alias} ON {alias}.ref = "
-                    f"{_clean(_real(s, col))}"
+                    f"LEFT JOIN {{{{ ref('{alias}') }}}} AS {alias} ON {alias}.ref = {value}"
                 )
                 for k, t in zip(h.business_key, targets, strict=True):
                     what = f"link {lk.name!r}'s reference"
@@ -899,7 +928,7 @@ def _prep(w: _Writer, m: Model, s, iri: _Iris) -> list[dict]:
             else:
                 add(
                     targets[0],
-                    _norm(_real(s, col)),
+                    _key_norm(_real(s, col), h, h.business_key[0]),
                     f"link {lk.name!r}'s reference",
                     _col(targets[0], r_iri, "reference_key"),
                 )

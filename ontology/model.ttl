@@ -104,6 +104,19 @@ mdl:KeyPart
     rdfs:comment "One part of a hub's business key (a composite key has several), with the column that holds it in each of the hub's sources."@en ;
     mdm:answers "MQ01" .
 
+mdl:Normaliser
+    a owl:Class ;
+    rdfs:label "normaliser"@en ;
+    rdfs:comment "A normal form a business key, a record id or a reference is compared in, other than the defaults (a key in the engine's text normal form, a record id as written)."@en ;
+    mdm:answers "MQ01", "MQ02" .
+
+mdl:IdentifierNormalForm
+    a mdl:Normaliser ;
+    rdfs:label "identifier normal form"@en ;
+    skos:notation "id" ;
+    rdfs:comment "Letters and digits only, upper case, accents folded (the engine's normaliser step id): 999.000.013, 999 000 013 and 999000013 are one identifier. normalise = \"id\" in the model file."@en ;
+    mdm:answers "MQ01", "MQ02" .
+
 mdl:Question
     a owl:Class ;
     rdfs:label "question"@en ;
@@ -234,6 +247,13 @@ mdl:partColumn
     rdfs:label "part column"@en ;
     rdfs:comment "The column that holds this part of the key in one of the hub's sources."@en ;
     mdm:answers "MQ01" .
+
+mdl:normalisedBy
+    a owl:ObjectProperty ;
+    rdfs:range mdl:Normaliser ;
+    rdfs:label "normalised by"@en ;
+    rdfs:comment "The normal form a key part, a source's record id column or a reference that names record ids (refers_to) is compared in; without it, a key is compared in the engine's text normal form and a record id as written."@en ;
+    mdm:answers "MQ01", "MQ02" .
 
 mdl:hasReference
     a owl:ObjectProperty ;

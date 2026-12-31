@@ -14,7 +14,8 @@ How a hub becomes a type:
   business key (each source's key columns, named as the key), the columns of
   ``when_key_missing`` and every satellite attribute of the hub (empty for a source whose
   satellite does not have it);
-- it matches on the business key in the engine's normal form (``kind = "normalised"``), and on
+- it matches on the business key in the engine's normal form (``kind = "normalised"``; a key
+  part with ``normalise = "id"`` in the identifier normal form, the normaliser step ``id``), and on
   the ``when_key_missing`` columns for a record that has no key; the same columns raise a
   possible duplicate for a person when both records have keys that differ (a candidate rule):
   the model's evidence that they identify a record is a reason to ask, never to merge;
@@ -26,7 +27,8 @@ How a hub becomes a type:
 How a link becomes a type: its records are its source's rows; the record id column is its key
 (each row its own entity); its payload are its attributes (``most_recent``); and each of its
 columns refers to the hub it points to, by record id when ``refers_to`` names record id columns
-of that hub's sources, by business key otherwise. Its ``<type>__references`` view then says, for
+of that hub's sources (in the identifier normal form when the link's ``normalise`` says so), by
+business key otherwise (the column compared as the hub's key is). Its ``<type>__references`` view then says, for
 each row, which entity of the hub it points to, or why it points to none.
 
 Every type has one view, ``current``.
@@ -41,7 +43,7 @@ from typing import Any
 
 from .backend import DuckDBBackend, quote_ident, quote_literal
 from .config import ConfigError, EntityType
-from .model import Hub, Link, Model, _toml_key, _toml_value
+from .model import KEY_NORMALISERS, Hub, Link, Model, _toml_key, _toml_value
 
 FIELDS = {"record_id": "record_id", "source": "source", "observed_at": "observed_at"}
 HEADER = (
@@ -62,6 +64,23 @@ def _one_record_id(model: Model, source: str, what: str) -> str:
             "entity type needs one"
         )
     return s.record_id[0]
+
+
+def _normalisers(fields: dict[str, str]) -> dict[str, Any]:
+    """The ``[normalisers]`` and ``[normalise.fields]`` of a definition whose fields are
+    compared in a normal form the model names (``KEY_NORMALISERS``); none for the defaults."""
+    if not fields:
+        return {}
+    unknown = sorted(set(fields.values()) - set(KEY_NORMALISERS))
+    if unknown:
+        raise ConfigError(
+            f"normalise: {', '.join(map(repr, unknown))}; the model knows "
+            f"{', '.join(KEY_NORMALISERS)}"
+        )
+    return {
+        "normalisers": {n: list(KEY_NORMALISERS[n]) for n in sorted(set(fields.values()))},
+        "normalise": {"fields": dict(fields)},
+    }
 
 
 def _hub_definition(model: Model, hub: Hub) -> dict[str, Any]:
@@ -93,6 +112,7 @@ def _hub_definition(model: Model, hub: Hub) -> dict[str, Any]:
         "fields": dict(FIELDS),
         "key": {"fields": key},
         "sources": {"precedence": list(hub.sources)},
+        **_normalisers({k: hub.normalise[k] for k in key if k in hub.normalise}),
         "match_rules": [{"name": "-".join(key), "kind": "normalised", "fields": key}],
     }
     if hub.when_key_missing:
@@ -139,15 +159,21 @@ def _link_definition(model: Model, link: Link) -> dict[str, Any]:
         attrs[a] = spec
     if not attrs:
         attrs = {rid: {"survivorship": ["most_recent"]}}
-    refs = {
-        col: {"type": hub, "by": _reference_by(model, link, col, hubs[hub])}
-        for col, hub in zip(link.columns, link.hubs, strict=True)
-    }
+    refs: dict[str, dict[str, Any]] = {}
+    fields: dict[str, str] = {}  # a column that holds a hub's key: compared as that key is
+    for col, hub in zip(link.columns, link.hubs, strict=True):
+        by = _reference_by(model, link, col, hubs[hub])
+        refs[col] = {"type": hub, "by": by}
+        if by == "key" and hubs[hub].normalise.get(hubs[hub].business_key[0]):
+            fields[col] = hubs[hub].normalise[hubs[hub].business_key[0]]
+        elif by == "record_id" and link.normalise.get(col):
+            refs[col]["normalise"] = link.normalise[col]
     d: dict[str, Any] = {
         "entity": {"name": link.name},
         "fields": dict(FIELDS),
         "key": {"fields": [rid]},
         "sources": {"precedence": [link.source]},
+        **_normalisers(fields),
         "match_rules": [{"name": rid, "kind": "exact", "fields": [rid]}],
         "attributes": attrs,
         "references": refs,

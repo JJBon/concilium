@@ -9,52 +9,19 @@ runs copy it from there; without the network they skip. Made-up data; nothing pr
 
 import csv
 import json
-import os
 import shutil
-import subprocess
-import sys
 from pathlib import Path
 
 import duckdb
 import pytest
+from dbt_run import dbt
 from library_accepted import accept
 
 from concilium.model import load_model
-from concilium.model_dbt import DATAVAULT4DBT, ERROR_KEY, SHIM, UNKNOWN_KEY, generate
+from concilium.model_dbt import ERROR_KEY, SHIM, UNKNOWN_KEY, generate
 
 pytestmark = pytest.mark.dbt
-DBT = str(Path(sys.executable).with_name("dbt"))
 GHOSTS = (UNKNOWN_KEY, ERROR_KEY)
-
-
-def dbt(project: Path, *args: str) -> subprocess.CompletedProcess:
-    """dbt in the project's directory (its own profile), as a person runs it."""
-    env = {
-        **os.environ,
-        "DBT_PROFILES_DIR": str(project),
-        "DBT_SEND_ANONYMOUS_USAGE_STATS": "false",
-        "DBT_USE_COLORS": "false",
-    }
-    env.pop("DBT_PROJECT_DIR", None)
-    return subprocess.run(
-        [DBT, *args], cwd=project, env=env, capture_output=True, text=True, timeout=600
-    )
-
-
-@pytest.fixture(scope="session")
-def packages(request, tmp_path_factory):
-    """datavault4dbt, fetched once (dbt deps) and kept in pytest's cache."""
-    cache = Path(request.config.cache.mkdir(f"concilium-datavault4dbt-{DATAVAULT4DBT}"))
-    if not (cache / "datavault4dbt" / "dbt_project.yml").is_file():
-        lib = tmp_path_factory.mktemp("deps")
-        out = lib / "dbt"
-        generate(load_model(accept(lib / "library")), out)
-        done = dbt(out, "deps")
-        if done.returncode != 0:
-            pytest.skip("dbt deps could not fetch datavault4dbt from dbt Hub (no network?)")
-        shutil.rmtree(cache)
-        shutil.copytree(out / "dbt_packages" / "datavault4dbt", cache / "datavault4dbt")
-    return cache
 
 
 def project(tmp: Path, packages: Path, seed: bool = False, **kw) -> Path:

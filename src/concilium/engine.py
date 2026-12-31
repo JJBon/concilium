@@ -2446,6 +2446,7 @@ def definition_sections(et: EntityType, norm_keys: Mapping[str, str]) -> dict[st
             r.field: {
                 "type": r.type,
                 "by": r.by,
+                **({"normalise": r.normalise} if r.normalise else {}),
                 **(
                     {
                         "normal form": {
@@ -2500,7 +2501,9 @@ def _reference_states(db: Backend, section: Mapping[str, Any]) -> list[dict[str,
             if same and form["normaliser"] == "builtin:text":
                 same = (norms.get("word replacements") or []) == form["word replacements"]
             state = "ok" if same else "incomparable"
-        out.append({"field": field, "type": t, "by": by, "state": state})
+        out.append(
+            {"field": field, "type": t, "by": by, "state": state, "normalise": r.get("normalise")}
+        )
     return out
 
 

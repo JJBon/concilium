@@ -1,0 +1,35 @@
+case,value,id
+dots,999.000.013,999000013
+spaces,999 000 013,999000013
+digits,999000013,999000013
+dashes and padding,  999-000-013 ,999000013
+slash,999/000/013,999000013
+lower case code,fv-00017,FV00017
+mixed code,Sku_4242,SKU4242
+tab and newline,"AB	12
+",AB12
+only punctuation,--./,
+empty,,
+accents,Ñandú-7,NANDU7
+sharp s,Straße 5,STRASSE5
+o with stroke,Øster-9,OSTER9
+ae ligature,Æble 3,AEBLE3
+fi ligature,ﬁle-1,FILE1
+circled digits,①②③,123
+fullwidth,ＡＢ－１２,AB12
+superscript,x²,X2
+zero width space,​12​,12
+non-breaking space,999 000 013,999000013
+dotted capital I,İSTANBUL 1,ISTANBUL1
+dotless i,ıd-1,ID1
+decomposed accent,José 4,JOSE4
+Greek letters,ΑΒΓ-12,12
+Cyrillic,АБВ 77,77
+Arabic-Indic digits,٣٤٥,
+Devanagari digits,१२३,
+thorn and eth,Þór-ð 8,THORD8
+Roman numeral,Ⅻ-1,XII1
+emoji,🙂 42,42
+CJK,東京 99,99
+composed AE with acute,Ǽ1,1
+L with stroke,Łódź 3,LODZ3

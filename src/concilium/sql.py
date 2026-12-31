@@ -7,6 +7,8 @@ hands these to a backend. Identifiers come from a validated EntityType; values a
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from .backend import quote_ident as qi
 from .backend import quote_literal as q
 from .config import (
@@ -44,6 +46,44 @@ def text_normal_form(expr: str) -> str:
     return (
         f"REGEXP_REPLACE(LOWER(NFC_NORMALIZE(CAST({expr} AS VARCHAR))), '[^{WORD_CHARS}]+', ' ', "
         "'g')"
+    )
+
+
+@lru_cache(maxsize=1)
+def _ident_map() -> str:
+    """Every character outside ASCII whose identifier normal form is not empty, as a DuckDB
+    MAP literal (about 1,900 entries), from the Python normaliser itself."""
+    from .normalise import ident
+
+    pairs = []
+    for c in range(0x80, 0x110000):
+        if 0xD800 <= c <= 0xDFFF:
+            continue
+        v = ident(chr(c))
+        if v:
+            pairs.append(f"{q(chr(c))}: {q(v)}")
+    return "MAP {" + ", ".join(pairs) + "}"
+
+
+def ident_sql(expr: str) -> str:
+    """The identifier normal form (normaliser step ``id``: letters and digits only, upper
+    case, accents folded, compatibility forms such as fullwidth or circled digits to their
+    plain letter or digit) in SQL, empty as NULL. ASCII text takes a plain regular expression;
+    other text is put in NFC and mapped character by character through the Python normaliser's
+    own table (``_ident_map``), so the two agree (tests/fixtures/ident-cases.csv). They differ
+    only where NFKC composes a compatibility character with a combining mark that follows it,
+    which no identifier written by a system holds."""
+    x = f"CAST({expr} AS VARCHAR)"
+    ascii_ = f"regexp_replace(upper({x}), '[^0-9A-Z]', '', 'g')"
+    rest = (
+        f"array_to_string(list_transform(string_split(regexp_replace(nfc_normalize({x}), "
+        "'[\\x00-\\x2F\\x3A-\\x40\\x5B-\\x60\\x7B-\\x7F]', '', 'g'), ''), lambda c: CASE WHEN "
+        f"regexp_full_match(c, '[0-9A-Za-z]') THEN upper(c) ELSE coalesce({_ident_map()}[c], '') "
+        "END), '')"
+    )
+    return (
+        f"NULLIF(CASE WHEN {x} IS NULL THEN NULL WHEN regexp_full_match({x}, '[\\x00-\\x7F]*') "
+        f"THEN {ascii_} ELSE {rest} END, '')"
     )
 
 
@@ -1043,7 +1083,20 @@ def references(type_name: str, refs: list[dict]) -> str:
             )
             continue
         ents = f"{t}__entities"
-        if by == "record_id":
+        if by == "record_id" and r.get("normalise") == "id":  # both in the identifier form
+            m = (
+                f"(SELECT rid, MIN(entity_id) AS entity_id, COUNT(DISTINCT entity_id) AS n FROM "
+                f"(SELECT {ident_sql('record_id')} AS rid, entity_id FROM {ents}) x WHERE rid IS "
+                "NOT NULL GROUP BY rid)"
+            )
+            on = f"m.rid = {ident_sql(col)}"
+            eid = "CASE WHEN m.n = 1 THEN m.entity_id END"
+            how = "CASE WHEN m.n = 1 THEN 'record_id' END"
+            status = (
+                "CASE WHEN m.n IS NULL THEN 'not_found' WHEN m.n > 1 THEN 'ambiguous' "
+                "ELSE 'resolved' END"
+            )
+        elif by == "record_id":
             m = f"{ents}"
             on = f"m.record_id = {col}"
             eid, how = "m.entity_id", "CASE WHEN m.entity_id IS NOT NULL THEN 'record_id' END"

@@ -58,7 +58,9 @@ def test_s4_wide_files_are_compared_in_bounded_time(tmp_path):
     assert took < 20, took
     c = p["comparisons"]
     assert c["column_pairs"] <= c["max_column_pairs"]
-    assert c["queries"] <= 2 * 6 + 6  # a few per pair of files, not one per pair of columns
+    # a few per pair of files (normal form, as written, identifier form), not one per pair of
+    # columns
+    assert c["queries"] <= 3 * 6 + 6
 
 
 def test_s4_the_cap_is_reported(tmp_path, monkeypatch):
