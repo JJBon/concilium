@@ -57,11 +57,11 @@ def packages(request, tmp_path_factory):
     return cache
 
 
-def project(tmp: Path, packages: Path, **kw) -> Path:
+def project(tmp: Path, packages: Path, seed: bool = False, **kw) -> Path:
     """The accepted library model, its files in tmp/library, its project in tmp/dbt with the
     packages in place (as dbt deps would leave them)."""
     out = tmp / "dbt"
-    generate(load_model(accept(tmp / "library", **kw)), out)
+    generate(load_model(accept(tmp / "library", **kw)), out, seed=seed)
     shutil.copytree(packages / "datavault4dbt", out / "dbt_packages" / "datavault4dbt")
     shutil.copytree(out / "shim" / SHIM, out / "dbt_packages" / SHIM)
     return out
@@ -272,4 +272,44 @@ def test_a_hand_edit_is_refused_by_name(built, tmp_path):
         "model (it has no meta.concilium): drift; add the element to the model and generate "
         "again, or remove the node",
         "hub 'member': its hub model hub_member has no unique test on its hash key hk_member_h",
+    ]
+
+
+VAULT_COUNTS = (
+    "SELECT (SELECT COUNT(*) FROM hub_member), (SELECT COUNT(*) FROM hub_item), "
+    "(SELECT COUNT(*) FROM nhl_loan), (SELECT COUNT(*) FROM sat_member_members_v0), "
+    "(SELECT COUNT(*) FROM sat_member_events_v0), (SELECT COUNT(*) FROM pit_member), "
+    "(SELECT COUNT(*) FROM held_events), "
+    "(SELECT COUNT(*) FROM prep_events WHERE member__key_from = 'when_key_missing')"
+)
+
+
+def all_counts(out: Path) -> tuple:
+    con = duckdb.connect(str(out / "warehouse.duckdb"), read_only=True)
+    try:
+        return con.execute(VAULT_COUNTS).fetchone()
+    finally:
+        con.close()
+
+
+def test_a_seeded_project_builds_the_same_vault(built, packages, tmp_path):
+    from concilium.dbt_check import check_dbt
+
+    _, plain = built
+    out = project(tmp_path, packages, seed=True)
+    seeded = dbt(out, "seed")
+    assert seeded.returncode == 0, seeded.stdout[-3000:]
+    done = dbt(out, "build")
+    assert done.returncode == 0, done.stdout[-3000:]
+    assert all_counts(out) == all_counts(plain)
+    assert count(out, "SELECT COUNT(*) FROM members") == 60  # the seeded table, all text
+    m = load_model(tmp_path / "library" / "model.toml")
+    assert check_dbt(m, out).violations == []
+    # a seed nobody generated is drift, named
+    (out / "seeds" / "extra.csv").write_text("a,b\n1,2\n")
+    assert dbt(out, "parse").returncode == 0
+    assert check_dbt(m, out).violations == [
+        "dbt seed 'extra' (seeds/extra.csv): implements no element of the model (it has no "
+        "meta.concilium): drift; add the element to the model and generate again, or remove "
+        "the node"
     ]

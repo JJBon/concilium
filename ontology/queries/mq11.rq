@@ -17,14 +17,15 @@ SELECT DISTINCT ?kind ?element ?node ?nodeKind ?role WHERE {
     OPTIONAL {
       ?n dbt:implements ?e ; a ?nc ; dbt:name ?node .
       VALUES (?nc ?nodeKind) { (dbt:Model "model") (dbt:Test "test") (dbt:Source "source")
-                               (dbt:Column "column") }
+                               (dbt:Seed "seed") (dbt:Column "column") }
       OPTIONAL { ?n dbt:role ?role }
     }
   }
   UNION
   {
     ?n a ?nc ; dbt:name ?node .
-    VALUES (?nc ?nodeKind) { (dbt:Model "model") (dbt:Test "test") (dbt:Source "source") }
+    VALUES (?nc ?nodeKind) { (dbt:Model "model") (dbt:Test "test") (dbt:Source "source")
+                             (dbt:Seed "seed") }
     FILTER NOT EXISTS { ?n dbt:implements ?x . ?x a ?anything }
   }
 }

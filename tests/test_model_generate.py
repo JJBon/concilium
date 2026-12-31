@@ -200,3 +200,43 @@ def test_cli_generate(tmp_path, capsys):
     args = ["model", "generate", str(LIBRARY / "model.toml"), "--out", str(draft)]
     assert cli.main([*args, "--allow-drafts"]) == 0
     assert "a first look, from drafts" in capsys.readouterr().out
+
+
+def test_seed_copies_the_sources_into_the_project(accepted, tmp_path):
+    out = tmp_path / "dbt"
+    done = generate(accepted, out, seed=True)
+    assert done["seeds"] == 3
+    for name in ("members", "events", "loans"):
+        assert (out / "seeds" / f"{name}.csv").read_bytes() == (
+            LIBRARY / f"{name}.csv"
+        ).read_bytes()
+    _, w = render(accepted, out, seed=True)
+    seeds = {s["name"]: s["config"] for s in w.data["seeds/_seeds.yml"]["seeds"]}
+    assert set(seeds) == {"members", "events", "loans"}
+    for name, cfg in seeds.items():  # every column text, as read_csv's all_varchar
+        header = (LIBRARY / f"{name}.csv").read_text().splitlines()[0].split(",")
+        assert cfg["column_types"] == {c: "VARCHAR" for c in header}
+        assert cfg["meta"] == {
+            "concilium": f"urn:concilium:model:library/source/{name}",
+            "concilium_role": "seed",
+        }
+    (src,) = w.data["models/sources.yml"]["sources"]
+    assert src["schema"] == "{{ target.schema }}"
+    assert all("external_location" not in t.get("config", {}) for t in src["tables"])
+    # dbt seeds before the models that read the seeded tables
+    prep = (out / "models" / "staging" / "prep_members.sql").read_text()
+    assert "-- depends_on: {{ ref('members') }}" in prep
+    assert "read_csv" not in "".join(w.files[f] for f in w.files if f.startswith("models/"))
+    assert json.loads((out / MARKER).read_text())["seed"] is True
+    # generating again without --seed removes the seeds
+    generate(accepted, out)
+    assert not (out / "seeds").exists() or not any((out / "seeds").iterdir())
+
+
+def test_seed_needs_the_source_files(tmp_path):
+    path = accept(tmp_path / "lib")
+    (tmp_path / "lib" / "loans.csv").unlink()
+    with pytest.raises(GenerateRefused) as e:
+        generate(load_model(path), tmp_path / "dbt", seed=True)
+    assert e.value.reasons[0].startswith("source 'loans': cannot read")
+    assert not (tmp_path / "dbt").exists()
