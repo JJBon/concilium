@@ -13,6 +13,26 @@ A short log of what is done and what is next. Newest first.
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
 
+## 2026-12-30: tutorial lesson 14, from the model to a data vault with dbt (#12)
+
+The tutorial's last lesson, on the library example, with nothing written by hand: the learner
+copies the example (`tour.py library`), sees `model check` list the open questions and
+`model generate` refuse and name what blocks, reviews the elements (`tour.py review`, which
+records nothing) and accepts them (`tour.py accept`, the learner's step, like `concilium
+decide`), generates the project with `--seed`, and runs `dbt deps`, `dbt seed` and
+`dbt build`. Each planted hazard is shown in the warehouse with a read-only query (`tour.py
+sql`), a second load adds one satellite row, the store's export gives the 16 attendee loans
+their members' stable ids, the learner's decision on the possible duplicate moves 4 loans in
+the reconciled layer and not in the hubs, and the ontology check names a dropped test until the
+project is generated again. `tour.py reset .mdm-tutor/` removes every lesson's state.
+
+- **`concilium model generate --seed`**: the source files copied into `seeds/` for `dbt seed`
+  (every column text, `meta.concilium` on each seed), the sources pointing at the seeded
+  tables; same vault counts as without it. `model check --dbt` maps seeds and names an unknown
+  one as drift.
+- `tests/test_tutorial.py` runs lesson 14's commands with dbt installed (its `dbt deps` uses
+  the cached datavault4dbt) and skips them, with a reason, without it.
+
 ## 2026-12-30: modelling phase 3, the generated dbt project (#5)
 
 From docs/design/modelling.md, phase 3. Details in docs/modelling.md, section 6.

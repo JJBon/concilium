@@ -286,13 +286,16 @@ An alpha: these are known, and tracked for the next releases.
 
 ## Learn MDM with an agent
 
-New to master data management? [`tutorial/`](https://github.com/JJBon/concilium/tree/main/tutorial/) is a 13-lesson course on a small,
+New to master data management? [`tutorial/`](https://github.com/JJBon/concilium/tree/main/tutorial/) is a 14-lesson course on a small,
 made-up story dataset (40 records about the businesses of a fictional town, from three sources,
 with an answer key). Open [Claude Code](https://claude.com/claude-code) in this repository and
 say **"teach me MDM"**: the `mdm-tutor` skill teaches one step at a time, you run each command
 yourself, and it asks a question after each idea. Other skills in [`.claude/skills/`](https://github.com/JJBon/concilium/tree/main/.claude/skills/)
 explore your own (synthetic) data, walk the steward queue with you (the agent suggests, you
-decide), and change a rule and measure it. Without Claude, read
+decide), and change a rule and measure it. The last lesson goes from a model of three made-up
+library files to a data vault: you accept the model, Concilium generates the dbt project, dbt
+seeds the sample data and builds it, and one command resets the tutorial to its default.
+Without Claude, read
 [`tutorial/README.md`](https://github.com/JJBon/concilium/blob/main/tutorial/README.md) and follow the lessons in order.
 
 ## A library, not a service

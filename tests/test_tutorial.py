@@ -3,9 +3,14 @@
 Lesson commands are read from the ```bash blocks of tutorial/lessons/*.md and run in lesson order,
 with `.mdm-tutor/` redirected to a temporary folder. An `<!-- expect: text -->` comment after a
 block names text the output must contain; `<!-- exit: N -->` names the exit code (default 0).
-`<!-- person: ... -->` marks a block whose commands print a `concilium decide` command for the
-learner to type: the test stands in for the person and runs each printed command, with
-`--yes --person "Test Person"`, right after the command that printed it.
+`<!-- person: ... -->` marks a block whose commands print a `concilium decide` (or a
+`tour.py accept`) command for the learner to type: the test stands in for the person and runs
+each printed command, with `--yes --person "Test Person"`, right after the command that printed
+it.
+
+Lesson 14 runs dbt (concilium[dbt]) from its project folder (`cd DIR`, then `cd -`); without
+dbt its blocks are skipped. Its `dbt deps` fetches datavault4dbt from dbt Hub once (the only
+network use), kept in pytest's cache with test_model_dbt.py's copy.
 """
 
 from __future__ import annotations
@@ -14,9 +19,11 @@ import contextlib
 import csv
 import io
 import json
+import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tomllib
 from collections import Counter
@@ -110,8 +117,43 @@ TEST_PERSON = "Test Person"  # the test stands in for the learner who types the 
 
 
 def printed_decide_commands(output: str) -> list[str]:
-    """The ``concilium decide`` commands that tour.py printed for the person to type."""
-    return [m.group(1) for m in re.finditer(r"^ {4}(concilium decide .+)$", output, re.M)]
+    """The ``concilium decide`` (or ``tour.py accept``) commands that tour.py printed for the
+    person to type."""
+    pattern = r"^ {4}((?:concilium decide|python tutorial/tour\.py accept) .+)$"
+    return [m.group(1) for m in re.finditer(pattern, output, re.M)]
+
+
+DBT = str(Path(sys.executable).with_name("dbt"))
+DBT_CACHE: dict[str, Path] = {}  # "packages": pytest's cached copy of datavault4dbt
+_DIRS: list[Path] = []  # cd's earlier folders, for cd -
+
+
+def run_dbt(argv: list[str]) -> tuple[int, str]:
+    """dbt as the learner runs it: in the current folder, which holds the project and its
+    profiles.yml. ``dbt deps`` copies datavault4dbt from pytest's cache when it is there."""
+    from concilium.model_dbt import SHIM
+
+    if argv == ["dbt", "deps"] and (DBT_CACHE["packages"] / "datavault4dbt").is_dir():
+        for name, src in (
+            ("datavault4dbt", DBT_CACHE["packages"] / "datavault4dbt"),
+            (SHIM, Path("shim") / SHIM),
+        ):
+            shutil.rmtree(Path("dbt_packages") / name, ignore_errors=True)
+            shutil.copytree(src, Path("dbt_packages") / name)
+        return 0, "Installed datavault4dbt (the test's cached copy) and the shim\n"
+    env = {
+        **os.environ,
+        "DBT_SEND_ANONYMOUS_USAGE_STATS": "false",
+        "DBT_USE_COLORS": "false",
+    }
+    for k in ("DBT_PROFILES_DIR", "DBT_PROJECT_DIR", "CONCILIUM_WAREHOUSE"):
+        env.pop(k, None)
+    done = subprocess.run([DBT, *argv[1:]], env=env, capture_output=True, text=True, timeout=900)
+    if argv == ["dbt", "deps"] and done.returncode == 0:
+        cache = DBT_CACHE["packages"]
+        shutil.rmtree(cache / "datavault4dbt", ignore_errors=True)
+        shutil.copytree(Path("dbt_packages") / "datavault4dbt", cache / "datavault4dbt")
+    return done.returncode, done.stdout + done.stderr
 
 
 def run_command(cmd: str, state: Path) -> tuple[int, str]:
@@ -145,6 +187,17 @@ def run_command(cmd: str, state: Path) -> tuple[int, str]:
                 for p in argv[1:]:
                     Path(p).unlink(missing_ok=True)
                 code = 0
+            elif argv[0] == "cd":
+                assert len(argv) == 2, cmd
+                if argv[1] == "-":
+                    os.chdir(_DIRS.pop())
+                else:
+                    _DIRS.append(Path.cwd())
+                    os.chdir(argv[1])
+                code = 0
+            elif argv[0] == "dbt":
+                code, text = run_dbt(argv)
+                print(text)
             else:
                 raise AssertionError(f"the test does not know how to run {cmd!r}")
         except SystemExit as e:
@@ -163,8 +216,8 @@ def _stdin(stream):
         sys.stdin = old
 
 
-def test_thirteen_lessons_with_the_same_sections():
-    assert [p.name[:2] for p in LESSONS] == [f"{n:02d}" for n in range(1, 14)]
+def test_fourteen_lessons_with_the_same_sections():
+    assert [p.name[:2] for p in LESSONS] == [f"{n:02d}" for n in range(1, 15)]
     for p in LESSONS:
         text = p.read_text()
         for section in ("## The idea", "## Try it", "## What to look for", "## Check question"):
@@ -174,11 +227,21 @@ def test_thirteen_lessons_with_the_same_sections():
         assert lesson_blocks(p), f"{p.name} has no command"
 
 
-def test_every_lesson_command_runs_and_shows_what_it_promises(tmp_path, monkeypatch):
+def test_every_lesson_command_runs_and_shows_what_it_promises(tmp_path, monkeypatch, request):
+    from concilium.model_dbt import DATAVAULT4DBT
+
     monkeypatch.chdir(ROOT)
+    monkeypatch.delenv("CONCILIUM_PERSON", raising=False)
+    if HAVE["dbt"]:  # lesson 14's dbt deps: the copy test_model_dbt.py keeps too
+        DBT_CACHE["packages"] = Path(
+            request.config.cache.mkdir(f"concilium-datavault4dbt-{DATAVAULT4DBT}")
+        )
+    _DIRS.clear()
     state = tmp_path / "mdm-tutor"
     state.mkdir()
     for lesson in LESSONS:  # in order: lesson 8's decisions are used by lessons 9 to 11
+        if lesson.name.startswith("14-") and not HAVE["dbt"]:
+            continue  # lesson 14 runs dbt: pip install 'concilium[dbt]' (see the skip test)
         for block in lesson_blocks(lesson):
             if not HAVE["splink"] and any("fuzzy" in c for c in block["cmds"]):
                 continue  # lesson 5's model needs concilium[splink]; nothing later reads it
@@ -196,9 +259,18 @@ def test_every_lesson_command_runs_and_shows_what_it_promises(tmp_path, monkeypa
                     )
                     output += out
                     assert code == 0, f"{where}: the person's {typed!r} exited {code}\n{out}"
-                    assert f"decided by {TEST_PERSON}" in out, out
+                    assert re.search(f"(decided|accepted) by {TEST_PERSON}", out), out
             for text in block["expect"]:
                 assert text in output, f"{where}: expected {text!r} in the output of\n{output}"
+
+
+@pytest.mark.skipif(HAVE["dbt"], reason="dbt is installed: lesson 14 runs above")
+def test_lesson_14_is_skipped_without_dbt():
+    """Without concilium[dbt], lesson 14's commands are not run (the lesson says how to
+    install it); every other lesson still is."""
+    text = (TUTORIAL / "lessons" / "14-from-model-to-vault-with-dbt.md").read_text()
+    assert "pip install -e '.[dev,dbt]'" in text
+    pytest.skip("lesson 14's commands need concilium[dbt]")
 
 
 # ---------------------------------------------------------------------- the story data
@@ -709,3 +781,62 @@ def test_the_skills_tell_the_agent_never_to_record_a_decision():
         assert "--by " not in text, lesson.name
         if "tour.py decide" in text:
             assert "type" in text and "yourself" in text, lesson.name
+
+
+# ---------------------------------------------------------------------- lesson 14's tour commands
+
+
+def test_lesson_14_accept_is_the_person_s_step(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("CONCILIUM_PERSON", raising=False)
+    lib = tmp_path / "library"
+    assert tour.main(["library", str(lib)]) == 0
+    model = lib / "model.toml"
+    before = model.read_text()
+    assert tour.main(["review", str(model)]) == 0  # records nothing
+    assert model.read_text() == before
+    assert tour.main(["accept", str(model), "--yes"]) == 2  # who accepts?
+    assert "An agent never accepts for you" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    assert tour.main(["accept", str(model), "--person", TEST_PERSON]) == 2  # no terminal: --yes
+    assert model.read_text() == before
+    assert tour.main(["accept", str(model), "--person", TEST_PERSON, "--yes"]) == 0
+    data = tomllib.loads(model.read_text())
+    assert all(x.get("accepted_by") == TEST_PERSON for x in data["hubs"] + data["links"])
+    assert all(x.get("draft") and "accepted_by" not in x for x in data["metrics"])
+    assert not any("ask" in x for s, xs in data.items() if s != "model" for x in xs)
+
+
+def test_lesson_14_change_and_drop_test(tmp_path, capsys):
+    lib = tmp_path / "library"
+    tour.main(["library", str(lib)])
+    before = (lib / "members.csv").read_text().splitlines()
+    assert tour.main(["change", str(lib / "members.csv"), "M0012", "phone", "020 7946 0999"]) == 0
+    after = (lib / "members.csv").read_text().splitlines()
+    assert after[:-1] == before and after[-1].startswith("M0012,") and "020 7946 0999" in after[-1]
+    yml = tmp_path / "dbt" / "models" / "raw_vault" / "_raw_vault.yml"
+    yml.parent.mkdir(parents=True)
+    yml.write_text(
+        'models:\n  - name: "hub_member"\n    columns:\n      - name: "hk_member_h"\n'
+        "        data_tests:\n          - unique:\n              config:\n                x: 1\n"
+        "          - not_null\n"
+    )
+    assert tour.main(["drop-test", str(tmp_path / "dbt")]) == 0
+    assert "unique" not in yml.read_text() and "not_null" in yml.read_text()
+    assert tour.main(["drop-test", str(tmp_path / "dbt")]) == 1  # nothing left to drop
+
+
+def test_lesson_14_reset_removes_only_the_tutorial_folder(tmp_path, capsys):
+    other = tmp_path / "data"
+    other.mkdir()
+    assert tour.main(["reset", str(other)]) == 2 and other.exists()
+    state = tmp_path / ".mdm-tutor"
+    (state / "library" / "dbt" / "target").mkdir(parents=True)
+    (state / "town.duckdb").write_text("x")
+    (state / "progress.md").write_text("x")
+    capsys.readouterr()
+    assert tour.main(["reset", str(state)]) == 0
+    out = capsys.readouterr().out
+    assert not state.exists() and other.exists()
+    assert "Removed" in out and "3 entries" in out and "The tutorial is at its default" in out
+    assert tour.main(["reset", str(state)]) == 0  # nothing left: says so
+    assert "Nothing to remove" in capsys.readouterr().out
