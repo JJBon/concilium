@@ -127,7 +127,7 @@ why = "profile: these columns change together, about once a year per member"
 
 [[business_vault]]
 pit = ["member"]                    # point-in-time over the member satellites and its golden record
-bridges = []                        # pre-joined paths through many-to-many links, where needed
+bridges = []                        # Data Vault bridge tables (pre-joined paths for BI); not generated yet
 
 [[metrics]]
 name = "loans_per_month"
@@ -176,7 +176,7 @@ words, and the person accepts, edits or drops it, one at a time (as the `mdm-mod
 | transaction link | a file with many rows per key, a unique row id, a date, numeric columns, and columns that are links |
 | satellite | descriptive columns of one hub from one source; columns that change together go together |
 | point-in-time table | a hub with more than one satellite, or values that change over time |
-| bridge | a path through a many-to-many link that a metric needs |
+| bridge | a Data Vault bridge table: a pre-joined path across hubs and links, for performance and BI (a metric across a link at another hub's grain needs a rollup instead, #33) |
 | metric | a question in `questions.md` that asks for a count, sum, average or rate, matched to a measure; the agent drafts it and the person accepts it, since a question's meaning cannot be measured |
 | data tests | datatype and required-ness from the profile (with the share of rows that break them today) |
 | stewardship | see section 8 |
@@ -215,7 +215,7 @@ Core and `dbt-duckdb` until the packages above are known to work on v2. Versions
 | model **contracts** (`contract: {enforced: true}`) | attribute datatypes | dbt refuses to build a model whose columns or types differ from the contract |
 | data **tests** | `[[checks]]` and the SHACL constraints | `required` -> `not_null`; `unique` -> `unique`; allowed values -> `accepted_values`; a link -> `relationships`; datatype and pattern -> a small generic test shipped with the project; Concilium records counts of broken rows only, never their values |
 | golden satellites (`sat_*_golden`) | Concilium per hub | Concilium reads the raw vault, reconciles, and writes view values, decisions and aliases into the same DuckDB file; dbt declares them as sources |
-| point-in-time and bridge models | `[[business_vault]]` | datavault4dbt's PIT over the hub's satellites and its golden satellite; bridges where a metric crosses a many-to-many link |
+| point-in-time and bridge models | `[[business_vault]]` | datavault4dbt's PIT over the hub's satellites and its golden satellite; bridge tables for BI later; a link's semantic model is already MetricFlow's bridge (junction) model, and a metric at one hub's grain sliced by another hub's dimension needs a declared rollup (#33) |
 | semantic models and metrics (YAML) | hubs, links, `[[metrics]]` | an entity per hub, keyed by **stable entity id** (merges and splits follow the aliases: MQ08); measures from transaction links; dimensions from the golden satellite through the PIT (MQ07) |
 | `entity.toml` per hub | hubs | today's engine format |
 
