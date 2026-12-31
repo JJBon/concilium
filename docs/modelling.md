@@ -167,6 +167,35 @@ concilium model generate model.toml --out dbt [--allow-drafts] [--data DIR] [--s
 cd dbt && dbt deps && dbt build            # with --seed: dbt deps && dbt seed && dbt build
 ```
 
+### Installing the dbt extra
+
+dbt-core 1.12 depends on `dbt-core-experimental-parser` (pinned at 2.0.15), which PyPI has only
+as a source package: while pip installs it, it downloads the prebuilt wheel for the machine from
+dbt's GitHub releases and checks its sha256. That download is pip's only one outside PyPI, so it
+fails where pip works but github.com does not: a proxy or TLS inspection that pip is set up for
+and Python's own `urllib` is not, a network that allows only a PyPI mirror, or no network (the
+error is "failed to download https://github.com/dbt-labs/dbt/releases/..."). It also fails on a
+machine with no prebuilt wheel: there are wheels for Windows x64 (`win_amd64`), Linux (x86_64,
+aarch64) and macOS, none for Windows on ARM or 32-bit Python, so on Windows use 64-bit x64
+Python. Where the download fails, fetch the wheel by any means you trust, check it, and install
+it first:
+
+```
+# https://github.com/dbt-labs/dbt/releases/tag/v2.0.15
+#   dbt_core_experimental_parser-2.0.15-py3-none-win_amd64.whl
+#   sha256 f54b4f75a75a70ae1288197b377567030b2c72713c291543e18175add0bdcf79
+#   (Linux x86_64: dbt_core_experimental_parser-2.0.15-py3-none-manylinux_2_28_x86_64.whl,
+#    sha256 7a97a11b2c927e69daa7e563f3d60bf2336555c76e7f8fa95c9306ab8a1dae19)
+certutil -hashfile dbt_core_experimental_parser-2.0.15-py3-none-win_amd64.whl SHA256
+pip install dbt_core_experimental_parser-2.0.15-py3-none-win_amd64.whl
+pip install 'concilium[dbt]'
+```
+
+(`sha256sum FILE` on Linux, `shasum -a 256 FILE` on macOS.) In PowerShell and cmd, quote the
+extra with double quotes or none: `pip install concilium[dbt]`.
+
+### The project
+
 `model generate` writes a dbt project (dbt Core on DuckDB, through `dbt-duckdb`) for the
 **accepted** elements of the model, in the Data Vault form of
 [datavault4dbt](https://github.com/ScalefreeCOM/datavault4dbt) 2.4.0 (Scalefree, Apache-2.0),

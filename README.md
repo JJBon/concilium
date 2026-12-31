@@ -110,6 +110,11 @@ pip install 'concilium[splink]'    # optional: the Splink adapter (the probabili
 pip install 'concilium[dbt]'       # optional: dbt, dbt-duckdb, MetricFlow (concilium model generate)
 ```
 
+In PowerShell or cmd, drop the single quotes (`pip install concilium[dbt]`). The dbt extra
+downloads one wheel from dbt's GitHub releases while it installs (`dbt-core-experimental-parser`);
+where github.com cannot be reached, see "Installing the dbt extra" in
+[docs/modelling.md](https://github.com/JJBon/concilium/blob/main/docs/modelling.md).
+
 ```python
 from concilium import Engine, EntityType, Model, Person
 
