@@ -210,7 +210,10 @@ def _cmp(alias: str, field: str, rule: MatchRule, et: EntityType) -> str:
 # A block is the set of records with equal, non-null values on the columns a rule (or one of
 # the model's blocking rules) compares; a rule compares only pairs inside a block, so a block of
 # n records costs n(n-1)/2 comparisons. A block bigger than ``max_block_size`` is recorded in
-# <entity>__oversized_blocks and no rule compares pairs inside it (other rules still can).
+# <entity>__oversized_blocks and no rule compares pairs inside it (other rules still can),
+# except a rule on the business key alone (``key_rule``): an exact key match is never dropped
+# for block size, so it links each record of the block to the block's first record (n - 1
+# pairs, the same entity).
 # Records are never removed, so a block that was too big stays too big: batch and incremental
 # runs skip the same blocks.
 
@@ -251,11 +254,19 @@ def oversized_blocks(et: EntityType, records: str, new: str, known: str, now: st
     """Blocks of the records in ``new`` that, counted over all ``records``, have more than
     ``max_block_size`` records and are not in ``known`` yet."""
     parts = []
+    by_name = {r.name: r for r in et.match_rules}
     for bid, (cols, rules) in blocks(et).items():
         blk = _block("x", cols)
+        # a key rule still links the block's records, each to its first: said so by its name
+        named = [
+            f"{n} (on the key: each record linked to the block's first)"
+            if n in by_name and key_rule(by_name[n], et)
+            else n
+            for n in rules
+        ]
         parts.append(  # distinct records: the versions of one record count once
             f"SELECT {q(bid)} AS block_id, blk AS block, COUNT(DISTINCT record_id) AS size, "
-            f"{q(', '.join(rules))} AS rules, {now} AS first_seen FROM (SELECT x.record_id, "
+            f"{q(', '.join(named))} AS rules, {now} AS first_seen FROM (SELECT x.record_id, "
             f"{blk} AS blk FROM {records} x) b WHERE blk IS NOT NULL AND blk IN (SELECT "
             f"{_block('n', cols)} FROM {new} n) AND blk NOT IN (SELECT block FROM {known} WHERE "
             f"block_id = {q(bid)}) GROUP BY blk HAVING COUNT(DISTINCT record_id) > "
@@ -280,11 +291,31 @@ def in_blocks(et: EntityType, records: str, oversized: str) -> str:
     return " UNION ".join(parts) or "SELECT CAST(NULL AS VARCHAR) AS record_id WHERE FALSE"
 
 
+def key_rule(rule: MatchRule, et: EntityType) -> bool:
+    """A rule on the business key alone (no rule for a missing key, no guard): an exact key
+    match it makes is never dropped for block size; in an oversized block it links each record
+    to one record of the block (``match_pairs``)."""
+    return (
+        rule in et.match_rules
+        and not rule.when_key_missing
+        and set(rule.fields) == set(et.key_fields)
+        and not (et.key_guard and rule.name in et.key_guard.rules)
+        and not (et.lookalike_guard and rule.name in et.lookalike_guard.rules)
+    )
+
+
 def _rule_join(
-    rule: MatchRule, et: EntityType, a: str = "a", b: str = "b", *, guard: bool = True
+    rule: MatchRule,
+    et: EntityType,
+    a: str = "a",
+    b: str = "b",
+    *,
+    guard: bool = True,
+    capped: bool = True,
 ) -> str:
     conds = [f"{_cmp(a, f, rule, et)} = {_cmp(b, f, rule, et)}" for f in rule.fields]
-    conds.append(not_oversized(et, tuple(_col(f, rule, et) for f in rule.fields), a))
+    if capped:
+        conds.append(not_oversized(et, tuple(_col(f, rule, et) for f in rule.fields), a))
     if rule.when_key_missing:
         conds.append(f"({a}.key_raw IS NULL OR {b}.key_raw IS NULL)")
     if guard and et.key_guard and rule.name in et.key_guard.rules:
@@ -566,6 +597,19 @@ def match_pairs(
             "CAST(NULL AS DOUBLE) AS merge_at "
             f"FROM {scope} a JOIN {scope} b ON a.record_id < b.record_id AND {join}"
         )
+        if key_rule(r, et):  # an oversized block of one key: each record to its first one
+            cols = tuple(_col(f, r, et) for f in r.fields)
+            blk = _block("x", cols)
+            held = f" AND NOT {_held_correction('m', 'x', ambiguous)}" if ambiguous else ""
+            parts.append(
+                f"SELECT m.record_id AS a, x.record_id AS b, {q(r.name)} AS rule, {i} AS prio, "
+                "CAST(NULL AS DOUBLE) AS probability, CAST(NULL AS VARCHAR) AS model_sha256, "
+                "CAST(NULL AS DOUBLE) AS merge_at FROM (SELECT blk, MIN(record_id) AS record_id "
+                f"FROM (SELECT x.record_id, {blk} AS blk FROM {scope} x WHERE NOT "
+                f"{not_oversized(et, cols, 'x')}) GROUP BY blk) f JOIN {scope} m ON "
+                f"m.record_id = f.record_id JOIN {scope} x ON {blk} = f.blk AND x.record_id > "
+                f"f.record_id{held}"
+            )
     pr = et.probabilistic
     if pr:  # after every deterministic rule: a rule that already merges keeps the pair
         guard = ""
@@ -649,7 +693,8 @@ def touching_records(et: EntityType, new: str, records: str) -> str:
     for r in et.match_rules + et.candidate_rules:
         # ignore when_key_missing: a superset is safe
         loose = MatchRule(r.name, r.kind, r.fields, False, r.normalise)
-        join = _rule_join(loose, et, guard=False)
+        # a key rule links in an oversized block too: its records are touched
+        join = _rule_join(loose, et, guard=False, capped=not key_rule(r, et))
         parts.append(f"SELECT b.record_id FROM {new} a JOIN {records} b ON {join}")
     if et.probabilistic:  # the matcher's pairs with a new record (given before this runs)
         ev, n = et.table("evidence"), f"(SELECT record_id FROM {new})"

@@ -141,8 +141,10 @@ to no entity, by status. No values. The Python form is `concilium.model_store.lo
 
 How the model becomes entity types (`concilium.model_store` has the details):
 
-- **A hub**: its records are the rows of each of its sources, with the record id, the source's
-  name and its `observed_at`, the business key (each source's key columns, under the key's
+- **A hub**: its records are the rows of each of its sources (of a transaction source, one
+  whose transaction link joins the hub, such as invoice lines naming an item: one record per
+  distinct key, record id `<source>:<key>`, with its latest `observed_at`; an item on 500 lines
+  is one record), with the record id, the source's name and its `observed_at`, the business key (each source's key columns, under the key's
   names), the `when_key_missing` columns and the satellite attributes. It matches on the key in
   the engine's normal form (the identifier normal form for a key part with `normalise = "id"`),
   and on the `when_key_missing` columns for a record with no key. The

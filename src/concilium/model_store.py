@@ -9,7 +9,9 @@ checks that the files in ``examples/library`` are the derivation.
 
 How a hub becomes a type:
 
-- its records are the rows of each of its sources, under one layout: ``record_id`` (the
+- its records are the rows of each of its sources (of a transaction source, the source of a
+  transaction link that joins the hub: one record per distinct key, ``<source>:<key>``, so an
+  item on 500 invoice lines is one record), under one layout: ``record_id`` (the
   source's record id), ``source`` (the source's name), ``observed_at`` (the source's), the
   business key (each source's key columns, named as the key), the columns of
   ``when_key_missing`` and every satellite attribute of the hub (empty for a source whose
@@ -237,9 +239,24 @@ def dump_entity(d: dict[str, Any], header: Iterable[str] = ()) -> str:
 # ---------------------------------------------------------------------------- loading
 
 
+def transaction_source(model: Model, hub: Hub, source: str) -> bool:
+    """A source of the hub that is not its master file: the source of a transaction link that
+    joins the hub, whose rows are events (each names a key, many rows one key), its key not
+    the source's record id."""
+    s = _source(model, source)
+    if hub.columns_in(source) == s.record_id:
+        return False
+    return any(
+        lk.kind == "transaction" and lk.source == source and hub.name in lk.hubs
+        for lk in model.links
+    )
+
+
 def _select(model: Model, t: str, et: EntityType, source: str, relation: str, have: set[str]):
     """One source's rows in the type's layout (each column once; NULL where the source does
-    not give it)."""
+    not give it). A hub's transaction source (``transaction_source``) gives one record per
+    distinct key instead: record id ``<source>:<key>``, its latest observed_at, and each other
+    column as on its latest row."""
     s = _source(model, source)
     hubs = {h.name: h for h in model.hubs}
 
@@ -269,8 +286,40 @@ def _select(model: Model, t: str, et: EntityType, source: str, relation: str, ha
     for c in et.input_columns():
         if c not in out:
             out[c] = col(c) if c in own else "CAST(NULL AS VARCHAR)"
+    if t in hubs and transaction_source(model, hubs[t], source):
+        return _distinct_keys(source, hubs[t].business_key, out, relation)
     cols = ", ".join(f"{v} AS {quote_ident(k)}" for k, v in out.items())
     return f"SELECT {cols} FROM {relation}"
+
+
+def _distinct_keys(source: str, key: tuple[str, ...], out: dict[str, str], relation: str) -> str:
+    """One record per distinct key of a transaction source (rows without the key name no
+    record of the hub): its record id ``<source>:<key>``, its latest observed_at, each other
+    column from its latest row (then the greatest record id)."""
+    clean = {k: f"NULLIF(TRIM({out[k]}), '')" for k in key}
+    rows = ", ".join(
+        [f"{v} AS {quote_ident(k)}" for k, v in out.items() if k not in clean]
+        + [f"{v} AS {quote_ident(k)}" for k, v in clean.items()]
+    )
+    keys = ", ".join(quote_ident(k) for k in key)
+    rid = f"{quote_literal(source + ':')} || CONCAT_WS('|', {keys})"
+    order = "[r.observed_at, r.record_id]"
+    cols = [f"{rid} AS record_id", f"{quote_literal(source)} AS source"]
+    cols.append("MAX(r.observed_at) AS observed_at")
+    for k in out:
+        if k in ("record_id", "source", "observed_at"):
+            continue
+        q = f"r.{quote_ident(k)}"
+        cols.append(
+            f"{q} AS {quote_ident(k)}"
+            if k in clean
+            else f"ARG_MAX({q}, {order}) AS {quote_ident(k)}"
+        )
+    present = " AND ".join(f"{quote_ident(k)} IS NOT NULL" for k in key)
+    return (
+        f"SELECT {', '.join(cols)} FROM (SELECT {rows} FROM {relation}) r WHERE {present} "
+        f"GROUP BY {keys}"
+    )
 
 
 def load(
