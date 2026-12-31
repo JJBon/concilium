@@ -53,3 +53,22 @@ def test_the_persons_command_names_windows_paths_with_forward_slashes(monkeypatc
     assert shlex.quote(typed) == typed
     assert backend.typed_path(None) is None
 
+
+def test_a_folder_given_as_the_questions_file_is_named_so(monkeypatch, tmp_path):
+    """On Windows opening a folder fails with EACCES, so the message was "Permission denied"
+    instead of "not a regular file". Simulated by refusing the open as Windows does."""
+    import concilium.model as model
+
+    real_open = os.open
+
+    def windows_open(path, flags, *a, **k):
+        if os.path.isdir(path):
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, flags, *a, **k)
+
+    monkeypatch.setattr(model.os, "open", windows_open)
+    with pytest.raises(ValueError, match="is not a regular file"):
+        model.read_questions(tmp_path)
+    missing = tmp_path / "none.md"
+    with pytest.raises(ValueError, match="cannot read the questions file none.md"):
+        model.read_questions(missing)
