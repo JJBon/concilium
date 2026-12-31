@@ -288,6 +288,7 @@ def test_data_root_reads_the_old_cache_until_a_new_one_exists(tmp_path, monkeypa
     for var in ("CONCILIUM_DATA", "MEDMDM_DATA"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # the home folder on Windows
     new, old = tmp_path / ".cache" / "concilium-data", tmp_path / ".cache" / "med-mdm-data"
     assert datasets.data_root() == new  # nothing cached: the documented default
     old.mkdir(parents=True)
