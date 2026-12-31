@@ -4,11 +4,9 @@
 
 **Concilium** is an ontology-driven master data management (MDM) engine for Python: import it, point it at your own tables and run it on your own compute. It profiles your data, drafts a Data Vault model checked against an ontology, generates the dbt project, and reconciles records into stable entities with lineage and a queue for the decisions a person must make. It uses record-linkage libraries such as Splink rather than replacing them. Three independent reviews are in [docs/reviews/](docs/reviews/), with their findings and fixes in PROGRESS.md.
 
-**Status:** alpha. The API and file formats may still change. **Roadmap:** [open issues labelled `roadmap`](https://github.com/JJBon/concilium/issues?q=is%3Aissue+is%3Aopen+label%3Aroadmap).
-
-> **Status: alpha (0.1.0a1).** The core ontology, a DuckDB engine, a CLI and an MCP server
-> exist. APIs will change. Known issues are listed below.
-> See [PROGRESS.md](https://github.com/JJBon/concilium/blob/main/PROGRESS.md).
+**Status:** alpha. The API and file formats may still change; known issues are listed below, and
+what is done is in [PROGRESS.md](https://github.com/JJBon/concilium/blob/main/PROGRESS.md).
+**Roadmap:** [open issues labelled `roadmap`](https://github.com/JJBon/concilium/issues?q=is%3Aissue+is%3Aopen+label%3Aroadmap).
 
 ## What it does
 
