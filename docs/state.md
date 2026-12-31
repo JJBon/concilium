@@ -369,7 +369,13 @@ retried. Working tables are TEMP tables, private to the connection, dropped at t
   waits up to `lock_timeout` (60 s by default) and then gets `WriterBusy`. Use one
   `DuckDBBackend` per thread; reads do not wait.
 - Across processes, DuckDB allows one process to open a file for writing; a second one gets
-  `WriterBusy` at once, with a message saying so.
+  `WriterBusy` at once. Its message names the file (and, where DuckDB says, the program and its
+  process id) and what to do: close the other program, or, to only read a store that the other
+  program also only reads, open it read-only (`concilium mcp --read-only`, `concilium export`,
+  `DuckDBBackend(path, read_only=True)`). Every command prints it as one line and exits with 3,
+  no traceback. On Windows DuckDB locks the file for every other program and passes on the
+  system's message, in the system's language; the file is then tried directly, and a sharing
+  violation is read as busy.
 
 ## External access
 

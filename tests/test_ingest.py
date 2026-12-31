@@ -212,7 +212,7 @@ def test_another_process_holding_the_file_stops_ingest(tmp_path):
     finally:
         holder.kill()
         holder.wait()
-    assert code == 3 and "another process has this database open" in err
+    assert code == 3 and "is open in another program" in err
 
 
 def test_a_matcher_whose_pairs_are_passed_in_is_refused(tmp_path):

@@ -14,6 +14,18 @@ from .engine import DefinitionChanged, Engine
 
 
 def main(argv: list[str] | None = None) -> int:
+    """The concilium command. A store that another program holds stops any command with a
+    plain message (which file, what to do) and exit 3, never a traceback."""
+    from .backend import WriterBusy
+
+    try:
+        return _main(argv)
+    except WriterBusy as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 3
+
+
+def _main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="concilium", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
     run = sub.add_parser("run", help="load a table in batch mode and print a summary")
