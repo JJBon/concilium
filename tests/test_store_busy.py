@@ -85,71 +85,38 @@ def test_the_installed_command_prints_no_traceback(held):
     _plain(r.stderr, held)
 
 
-def test_the_windows_message_in_any_language_is_recognised(monkeypatch, tmp_path):
-    """On Windows DuckDB passes on the system's message, which may be in Spanish or any other
-    language; the file is then tried directly, and a sharing violation means it is held."""
-    import builtins
-
+def test_the_english_message_is_recognised_and_other_systems_need_it(monkeypatch, tmp_path):
+    """The English wording is recognised on every system; elsewhere than Windows a message
+    without it is not taken for a busy store (no Windows probe there)."""
     import concilium.backend as backend
 
     store = tmp_path / "s.duckdb"
     store.write_bytes(b"")
-    spanish = (
-        f'IO Error: Cannot open file "{store}": El proceso no tiene acceso al archivo porque '
-        "está siendo utilizado por otro proceso."
-    )
     english = (
         f'IO Error: Cannot open file "{store}": The process cannot access the file because it '
         "is being used by another process."
     )
     assert _locked_by_another_program(str(store), english)
     monkeypatch.setattr(backend.os, "name", "posix")
-    assert not _locked_by_another_program(str(store), spanish)
-    real_open = builtins.open
-
-    def sharing_violation(f, *a, **k):
-        if str(f).startswith(str(store)):
-            e = PermissionError(13, "Permission denied")
-            e.winerror = 32
-            raise e
-        return real_open(f, *a, **k)
-
-    monkeypatch.setattr(backend.os, "name", "nt")
-    monkeypatch.setattr(builtins, "open", sharing_violation)
-    assert _locked_by_another_program(str(store), spanish)
-    monkeypatch.setattr(builtins, "open", real_open)
-    assert not _locked_by_another_program(str(store), "IO Error: something else")
+    assert not _locked_by_another_program(str(store), "IO Error: (mensaje en otro idioma)")
 
 
-def test_a_lock_on_the_bytes_is_recognised_in_any_language(monkeypatch, tmp_path):
-    """A locked byte refuses a read with ERROR_LOCK_VIOLATION (33). A Spanish message gives no
-    English word to match, so the read must recognise it (simulated, so it runs on every
-    system)."""
-    import io
-
+def test_a_sharing_violation_is_recognised_in_any_language(monkeypatch, tmp_path):
+    """A Spanish message gives no English word to match, so the Windows probe must recognise the
+    held file (simulated, so it runs on every system)."""
     import concilium.backend as backend
 
     store = tmp_path / "s.duckdb"
     store.write_bytes(b"x")
     spanish = (
-        f'IO Error: Cannot open file "{store}": El proceso no tiene acceso al archivo porque otro '
-        "proceso tiene bloqueada una parte del archivo."
+        f'IO Error: Cannot open file "{store}": El proceso no tiene acceso al archivo porque '
+        "está siendo utilizado por otro proceso."
     )
-
-    class Locked(io.BytesIO):
-        def read(self, *a):
-            e = PermissionError(13, "Permission denied")
-            e.winerror = 33
-            raise e
-
-    real_open = open
-
-    def locked_bytes(f, *a, **k):
-        return Locked() if str(f) == str(store) else real_open(f, *a, **k)
-
     monkeypatch.setattr(backend.os, "name", "nt")
-    monkeypatch.setattr("builtins.open", locked_bytes)
+    monkeypatch.setattr(backend, "_held_on_windows", lambda f: f == str(store))
     assert _locked_by_another_program(str(store), spanish)
+    monkeypatch.setattr(backend, "_held_on_windows", lambda f: False)
+    assert not _locked_by_another_program(str(store), spanish)
 
 
 @pytest.mark.skipif(
@@ -161,13 +128,11 @@ def test_a_real_holder_is_recognised_without_the_message(held):
     assert _locked_by_another_program(str(held), "IO Error: (mensaje en otro idioma)")
 
 
-def test_the_probe_leaves_the_file_as_it_was(tmp_path, monkeypatch):
-    import concilium.backend as backend
-
+@pytest.mark.skipif(sys.platform != "win32", reason="the probe is the Windows API")
+def test_the_probe_leaves_a_free_file_as_it_was(tmp_path):
     store = tmp_path / "s.duckdb"
     store.write_bytes(b"abc")
     before = store.stat().st_mtime_ns
-    monkeypatch.setattr(backend.os, "name", "nt")
     assert not _locked_by_another_program(str(store), "IO Error: (mensaje en otro idioma)")
     assert store.read_bytes() == b"abc" and store.stat().st_mtime_ns == before
 

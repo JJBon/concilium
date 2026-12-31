@@ -120,19 +120,40 @@ def _locked_by_another_program(where: str, message: str) -> bool:
         return True
     if os.name != "nt":
         return False
-    # DuckDB shares its open file for reading only, so opening it here to read succeeds; opening
-    # it to write is refused (ERROR_SHARING_VIOLATION), and a locked byte would refuse a read
-    # (ERROR_LOCK_VIOLATION). The error numbers are the same in every language, unlike the
-    # message. "r+b" neither truncates nor writes: the file is left as it was.
     for f in (where, where + ".wal"):
-        try:
-            with open(f, "r+b") as fh:
-                fh.read(1)
-        except PermissionError as e:
-            if getattr(e, "winerror", None) in _SHARING_VIOLATION:
-                return True
-        except OSError:
-            pass
+        if os.path.exists(f) and _held_on_windows(f):
+            return True
+    return False
+
+
+def _held_on_windows(path: str) -> bool:
+    """Whether another program has ``path`` open for writing, on Windows.
+
+    DuckDB opens its file sharing it for both reading and writing, so Python's ``open`` (which
+    asks to share both too) succeeds on a held file. A second DuckDB asks to share it for reading
+    only, and that clash is what Windows refuses (ERROR_SHARING_VIOLATION, 32, the same number in
+    every language). So the file is opened here the same way, through CreateFileW, and closed at
+    once: read access, share read only, nothing written."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    generic_read, file_share_read, open_existing = 0x80000000, 0x1, 3
+    h = k32.CreateFileW(path, generic_read, file_share_read, None, open_existing, 0, None)
+    if h in (None, wintypes.HANDLE(-1).value):
+        return ctypes.get_last_error() in _SHARING_VIOLATION
+    k32.CloseHandle(h)
     return False
 
 
