@@ -201,11 +201,6 @@
 {{- return(datavault4dbt.postgres__rehash_single_satellite(satellite=satellite, hashkey=hashkey, hashdiff=hashdiff, payload=payload, parent_entity=parent_entity, business_keys=business_keys, overwrite_hash_values=overwrite_hash_values, output_logs=output_logs, drop_old_values=drop_old_values)) -}}
 {%- endmacro -%}
 
-{#- macros/tables/postgres/sat_v0.sql -#}
-{%- macro duckdb__sat_v0(parent_hashkey, src_hashdiff, src_payload, src_ldts, src_rsrc, source_model, disable_hwm, source_is_single_batch, additional_columns) -%}
-{{- return(datavault4dbt.postgres__sat_v0(parent_hashkey=parent_hashkey, src_hashdiff=src_hashdiff, src_payload=src_payload, src_ldts=src_ldts, src_rsrc=src_rsrc, source_model=source_model, disable_hwm=disable_hwm, source_is_single_batch=source_is_single_batch, additional_columns=additional_columns)) -}}
-{%- endmacro -%}
-
 {#- macros/tables/postgres/sat_v1.sql -#}
 {%- macro duckdb__sat_v1(sat_v0, hashkey, hashdiff, src_ldts, src_rsrc, ledts_alias, add_is_current_flag, include_payload) -%}
 {{- return(datavault4dbt.postgres__sat_v1(sat_v0=sat_v0, hashkey=hashkey, hashdiff=hashdiff, src_ldts=src_ldts, src_rsrc=src_rsrc, ledts_alias=ledts_alias, add_is_current_flag=add_is_current_flag, include_payload=include_payload)) -}}

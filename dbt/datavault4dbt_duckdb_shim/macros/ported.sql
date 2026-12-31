@@ -50,5 +50,24 @@
     {%- endif -%}
     {%- set ns.sql = ns.sql | replace(required, "Interval '1 day') AS g(sdts)") -%}
     {%- set ns.sql = ns.sql | replace("sdts::timestamp\n", "CAST(sdts AS TIMESTAMP) AS sdts\n") -%}
+    {#- DATE(x) is PostgreSQL's; DuckDB 1.1 (the floor) has no function date: a cast -#}
+    {%- set ns.sql = ns.sql | replace("DATE(sdts)", "CAST(sdts AS DATE)") -%}
     {%- do return(ns.sql) -%}
+{%- endmacro -%}
+
+{#-
+  Concilium sets disable_hwm (its load date is the source's business date, issue #34): then
+  PostgreSQL's sat_v0 compares only the earliest incoming row of a hash key with the latest row
+  in the satellite, so on the next load every older version already there is inserted again.
+  The same SQL, without the rows whose hash key and load date the satellite has.
+-#}
+{%- macro duckdb__sat_v0(parent_hashkey, src_hashdiff, src_payload, src_ldts, src_rsrc, source_model, disable_hwm, source_is_single_batch, additional_columns) -%}
+    {%- set sql = datavault4dbt.postgres__sat_v0(parent_hashkey=parent_hashkey, src_hashdiff=src_hashdiff, src_payload=src_payload, src_ldts=src_ldts, src_rsrc=src_rsrc, source_model=source_model, disable_hwm=disable_hwm, source_is_single_batch=source_is_single_batch, additional_columns=additional_columns) -%}
+    {%- if not (is_incremental() and disable_hwm) -%}
+        {%- do return(sql) -%}
+    {%- endif -%}
+    {%- if parent_hashkey is not string -%}
+        {%- do exceptions.raise_compiler_error("datavault4dbt_duckdb_shim: sat_v0 with disable_hwm takes one parent hash key") -%}
+    {%- endif -%}
+    {%- do return("SELECT * FROM (\n" ~ sql ~ "\n) AS shim_new\nWHERE NOT EXISTS (SELECT 1 FROM " ~ this ~ " AS shim_old WHERE shim_old." ~ parent_hashkey ~ " = shim_new." ~ parent_hashkey ~ " AND shim_old." ~ src_ldts ~ " = shim_new." ~ src_ldts ~ ")") -%}
 {%- endmacro -%}
