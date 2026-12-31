@@ -1,0 +1,52 @@
+# Generated from model.toml by `concilium model entities`: do not edit it here; edit the model
+# and generate it again (a test checks that the two agree). See docs/modelling.md.
+
+[entity]
+name = "member"
+
+[fields]
+record_id = "record_id"
+source = "source"
+observed_at = "observed_at"
+
+[key]
+fields = ["email"]
+
+[sources]
+precedence = ["members", "events"]
+
+[[match_rules]]
+name = "email"
+kind = "normalised"
+fields = ["email"]
+
+[[match_rules]]
+name = "name-phone"
+kind = "normalised"
+fields = ["name", "phone"]
+when_key_missing = true
+
+[[candidate_rules]]
+name = "same-name-phone"
+kind = "normalised"
+fields = ["name", "phone"]
+
+[attributes.name]
+survivorship = ["source_precedence", "most_recent"]
+
+[attributes.phone]
+survivorship = ["source_precedence", "most_recent"]
+
+[attributes.joined_on]
+survivorship = ["source_precedence", "most_recent"]
+datatype = "date"
+
+[attributes.signed_up_on]
+survivorship = ["source_precedence", "most_recent"]
+datatype = "date"
+
+[intake]
+versions = true
+
+[[views]]
+name = "current"

@@ -14,6 +14,7 @@ name = "members"
 file = "members.csv"
 record_id = "member_no"
 observed_at = "updated_at"
+versions = "updated_at"
 why = "60 rows; member_no + updated_at is unique on every row: member_no names a record (57 records, 3 with more than one version); updated_at casts strictly as ISO 8601 timestamps on 100% of its values"
 
 [[sources]]
