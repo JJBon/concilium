@@ -21,6 +21,12 @@
 #   or its own columns;
 # - every metric has one measure, a declared column of a transaction link or a satellite, and
 #   answers a question of the questions file;
+# - an information mart only projects the model (issue #41): a dimension is of one hub that
+#   exists, on one of its golden views, and its columns are attributes of that hub's satellites;
+#   a fact is of one link that exists, and its columns are the link's payload or its
+#   satellites' attributes; neither projects a personal attribute; a hub has at most one
+#   dimension per golden view (conformed), every hub a fact's link joins has one, and the
+#   fact uses it under a role distinct within the fact; a fact's grain is its link's;
 # - every name refers to something declared: a name that refers to nothing becomes an IRI with
 #   no type, which these shapes refuse.
 #
@@ -305,3 +311,211 @@ mdlsh:AcceptedShape
     sh:targetSubjectsOf mdl:acceptedBy ;
     sh:property [ sh:path mdl:acceptedBy ; sh:maxCount 1 ; sh:class prov:Person ;
                   sh:message "was accepted by someone who is not a person" ] .
+
+# ---------------------------------------------------------------------------- information marts
+# Dimensions and facts (issue #41) are projections of the model, never a second source of truth.
+# A name of a column, an element or a view that refers to nothing is an IRI with no type and no
+# label: the messages name it by the last part of its IRI.
+
+mdlsh:DimensionShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Dimension ;
+    sh:property mdlsh:EvidenceProperty ;
+    sh:property [ sh:path mdl:dimensionOf ; sh:minCount 1 ; sh:maxCount 1 ; sh:class mdl:Hub ;
+                  sh:message "is a dimension of something that is not a hub of the model (hub = ...)" ] ;
+    sh:property [ sh:path mdl:goldenView ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:message "has not exactly one golden view" ] ;
+    # every golden satellite keeps its history (valid_from, valid_to), so any hub can have a
+    # type 2 dimension: only the name is checked
+    sh:property [ sh:path mdl:history ; sh:minCount 1 ; sh:maxCount 1 ; sh:in ( "type1" "type2" ) ;
+                  sh:message "has no known history (type1 or type2)" ] ;
+    sh:sparql mdlsh:DimensionView, mdlsh:DimensionProjection, mdlsh:MartPersonal,
+              mdlsh:ConformedDimension .
+
+mdlsh:DimensionView
+    a sh:SPARQLConstraint ;
+    sh:message "projects the golden view {?v}, which Concilium does not keep of the hub {?hn}: every hub of a model has one golden view, current" ;
+    sh:select """
+        SELECT $this ?v ?hn WHERE {
+            $this <https://w3id.org/concilium/model#goldenView> ?view ; <https://w3id.org/concilium/model#dimensionOf> ?h .
+            ?h a <https://w3id.org/concilium/model#Hub> ; <http://www.w3.org/2000/01/rdf-schema#label> ?hn .
+            OPTIONAL { ?view <http://www.w3.org/2000/01/rdf-schema#label> ?l }
+            BIND (COALESCE(STR(?l), REPLACE(STR(?view), "^.*/", "")) AS ?v)
+            FILTER NOT EXISTS { ?h <https://w3id.org/concilium/model#goldenView> ?view }
+        }""" .
+
+# Projection only: a dimension's column is an attribute of a satellite of its hub, unchanged (the
+# loader takes names only, no expression).
+mdlsh:DimensionProjection
+    a sh:SPARQLConstraint ;
+    sh:message "projects {?n}, which is not an attribute of a satellite of the hub {?hn}: a dimension's columns are its hub's satellites' attributes, unchanged" ;
+    sh:select """
+        SELECT $this ?value ?n ?hn WHERE {
+            $this <https://w3id.org/concilium/model#projects> ?a ; <https://w3id.org/concilium/model#dimensionOf> ?h .
+            ?h a <https://w3id.org/concilium/model#Hub> .
+            OPTIONAL { ?a a <https://w3id.org/concilium/model#Attribute> BIND (?a AS ?value) }
+            OPTIONAL { ?h <http://www.w3.org/2000/01/rdf-schema#label> ?hl }
+            BIND (COALESCE(STR(?hl), REPLACE(STR(?h), "^.*/", "")) AS ?hn)
+            OPTIONAL { ?a <http://www.w3.org/2000/01/rdf-schema#label> ?al }
+            BIND (COALESCE(STR(?al), REPLACE(STR(?a), "^.*/", "")) AS ?n)
+            FILTER NOT EXISTS {
+                ?a a <https://w3id.org/concilium/model#Attribute> .
+                ?s a <https://w3id.org/concilium/model#Satellite> ; <https://w3id.org/concilium/model#parent> ?h ; <https://w3id.org/concilium/model#hasAttribute> ?a .
+            }
+        }""" .
+
+# No personal attribute in a mart: it stays in the vault and the golden satellite.
+mdlsh:MartPersonal
+    a sh:SPARQLConstraint ;
+    sh:message "projects {?n}, which {?on} marks personal: a personal attribute is never a column of a mart (it stays in the vault and the golden satellite)" ;
+    sh:select """
+        SELECT $this ?n ?on WHERE {
+            $this <https://w3id.org/concilium/model#projects> ?a .
+            ?a <https://w3id.org/concilium/model#personal> true ; <http://www.w3.org/2000/01/rdf-schema#label> ?n .
+            ?o <https://w3id.org/concilium/model#hasAttribute> ?a ; <http://www.w3.org/2000/01/rdf-schema#label> ?on .
+        }""" .
+
+# Conformed dimensions: at most one dimension of a hub per golden view, so that every fact that
+# uses the hub uses the same one.
+mdlsh:ConformedDimension
+    a sh:SPARQLConstraint ;
+    sh:message "is one of two dimensions of the hub {?hn} on the golden view {?vn} (the other is {?on}): facts that use a hub use one dimension of it (conformed dimensions), so keep one" ;
+    sh:select """
+        SELECT $this ?hn ?vn ?on WHERE {
+            $this <https://w3id.org/concilium/model#dimensionOf> ?h ; <https://w3id.org/concilium/model#goldenView> ?v .
+            ?other a <https://w3id.org/concilium/model#Dimension> ; <https://w3id.org/concilium/model#dimensionOf> ?h ; <https://w3id.org/concilium/model#goldenView> ?v ; <http://www.w3.org/2000/01/rdf-schema#label> ?on .
+            FILTER (?other != $this)
+            OPTIONAL { ?h <http://www.w3.org/2000/01/rdf-schema#label> ?hl }
+            BIND (COALESCE(STR(?hl), REPLACE(STR(?h), "^.*/", "")) AS ?hn)
+            OPTIONAL { ?v <http://www.w3.org/2000/01/rdf-schema#label> ?vl }
+            BIND (COALESCE(STR(?vl), REPLACE(STR(?v), "^.*/", "")) AS ?vn)
+        }""" .
+
+mdlsh:FactShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Fact ;
+    sh:property mdlsh:EvidenceProperty ;
+    sh:property [ sh:path mdl:factOf ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:or ( [ sh:class mdl:Link ] [ sh:class mdl:TransactionLink ] ) ;
+                  sh:message "is a fact of something that is not a link of the model (link = ...)" ] ;
+    sh:sparql mdlsh:FactProjection, mdlsh:FactColumnTwice, mdlsh:MartPersonal,
+              mdlsh:FactReferences, mdlsh:DistinctRoles .
+
+# Projection only: a fact's column is a payload column of its link or an attribute of one of the
+# link's satellites, unchanged.
+mdlsh:FactProjection
+    a sh:SPARQLConstraint ;
+    sh:message "projects {?n}, which is not a payload column of the link {?ln} or an attribute of one of its satellites: a fact's columns are its link's, unchanged" ;
+    sh:select """
+        SELECT $this ?value ?n ?ln WHERE {
+            $this <https://w3id.org/concilium/model#projects> ?a ; <https://w3id.org/concilium/model#factOf> ?lk .
+            ?lk a ?lc .
+            FILTER (?lc IN (<https://w3id.org/concilium/model#Link>, <https://w3id.org/concilium/model#TransactionLink>))
+            OPTIONAL { ?a a <https://w3id.org/concilium/model#Attribute> BIND (?a AS ?value) }
+            OPTIONAL { ?lk <http://www.w3.org/2000/01/rdf-schema#label> ?ll }
+            BIND (COALESCE(STR(?ll), REPLACE(STR(?lk), "^.*/", "")) AS ?ln)
+            OPTIONAL { ?a <http://www.w3.org/2000/01/rdf-schema#label> ?al }
+            BIND (COALESCE(STR(?al), REPLACE(STR(?a), "^.*/", "")) AS ?n)
+            FILTER NOT EXISTS {
+                ?a a <https://w3id.org/concilium/model#Attribute> .
+                { ?lk <https://w3id.org/concilium/model#hasAttribute> ?a }
+                UNION
+                { ?s a <https://w3id.org/concilium/model#Satellite> ; <https://w3id.org/concilium/model#parent> ?lk ; <https://w3id.org/concilium/model#hasAttribute> ?a }
+            }
+        }""" .
+
+mdlsh:FactColumnTwice
+    a sh:SPARQLConstraint ;
+    sh:message "projects {?n} from more than one satellite of its link ({?sa} and {?sb}): name the one it is (satellite.column)" ;
+    sh:select """
+        SELECT $this ?n ?sa ?sb WHERE {
+            $this <https://w3id.org/concilium/model#projects> ?a, ?b .
+            ?a <http://www.w3.org/2000/01/rdf-schema#label> ?n . ?b <http://www.w3.org/2000/01/rdf-schema#label> ?n .
+            ?oa <https://w3id.org/concilium/model#hasAttribute> ?a ; <http://www.w3.org/2000/01/rdf-schema#label> ?sa .
+            ?ob <https://w3id.org/concilium/model#hasAttribute> ?b ; <http://www.w3.org/2000/01/rdf-schema#label> ?sb .
+            FILTER (STR(?a) < STR(?b))
+        }""" .
+
+# Every hub a fact's link joins is used by the fact (through a dimension role).
+mdlsh:FactReferences
+    a sh:SPARQLConstraint ;
+    sh:message "does not use the hub {?hn} its link joins (reference {?pos}): a fact uses a dimension for every hub its link joins" ;
+    sh:select """
+        SELECT $this ?hn ?pos WHERE {
+            $this <https://w3id.org/concilium/model#factOf> ?lk .
+            ?lk <https://w3id.org/concilium/model#hasReference> ?r .
+            ?r <https://w3id.org/concilium/model#position> ?pos ; <https://w3id.org/concilium/model#hub> ?h .
+            OPTIONAL { ?h <http://www.w3.org/2000/01/rdf-schema#label> ?hl }
+            BIND (COALESCE(STR(?hl), REPLACE(STR(?h), "^.*/", "")) AS ?hn)
+            FILTER NOT EXISTS { $this <https://w3id.org/concilium/model#usesDimension>/<https://w3id.org/concilium/model#reference> ?r }
+        }""" .
+
+# A hub the link joins twice is used under two roles (the link's columns), and no two of a fact's
+# roles are one.
+mdlsh:DistinctRoles
+    a sh:SPARQLConstraint ;
+    sh:message "uses two of its link's hubs under one role {?role} (a role is the hub's name, or the link's column for a hub it joins more than once): roles must differ, so rename one of the link's columns" ;
+    sh:select """
+        SELECT $this ?role WHERE {
+            $this <https://w3id.org/concilium/model#usesDimension> ?a, ?b .
+            ?a <https://w3id.org/concilium/model#role> ?role . ?b <https://w3id.org/concilium/model#role> ?role .
+            FILTER (STR(?a) < STR(?b))
+        }""" .
+
+mdlsh:DimensionRoleShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:DimensionRole ;
+    sh:property [ sh:path mdl:role ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ;
+                  sh:minLength 1 ;
+                  sh:message "has not exactly one role" ] ;
+    sh:property [ sh:path mdl:reference ; sh:minCount 1 ; sh:maxCount 1 ; sh:class mdl:Reference ;
+                  sh:message "is not for exactly one reference of its fact's link" ] ;
+    sh:sparql mdlsh:RoleHasDimension, mdlsh:RoleOneDimension, mdlsh:RoleDimensionOfItsHub,
+              mdlsh:RoleOfItsLink .
+
+# Every hub a fact's link joins has a dimension in the model: the fact refers to nothing else.
+mdlsh:RoleHasDimension
+    a sh:SPARQLConstraint ;
+    sh:message "uses the hub {?hn}, which has no dimension in the model: every hub a fact's link joins needs one (a [[dimensions]] with hub = {?hn})" ;
+    sh:select """
+        SELECT $this ?hn WHERE {
+            $this <https://w3id.org/concilium/model#reference>/<https://w3id.org/concilium/model#hub> ?h .
+            OPTIONAL { ?h <http://www.w3.org/2000/01/rdf-schema#label> ?hl }
+            BIND (COALESCE(STR(?hl), REPLACE(STR(?h), "^.*/", "")) AS ?hn)
+            FILTER NOT EXISTS { $this <https://w3id.org/concilium/model#dimension> ?d . ?d a <https://w3id.org/concilium/model#Dimension> }
+        }""" .
+
+# Conformed: a reference to a hub resolves to one dimension of it. Today every hub has one golden
+# view, so a second dimension of a hub is also refused by mdlsh:ConformedDimension; a fact cannot
+# yet say which golden view it uses.
+mdlsh:RoleOneDimension
+    a sh:SPARQLConstraint ;
+    sh:message "could use two dimensions of the hub {?hn} ({?an} and {?bn}): a fact uses the one dimension of each hub, so keep one" ;
+    sh:select """
+        SELECT $this ?hn ?an ?bn WHERE {
+            $this <https://w3id.org/concilium/model#dimension> ?a, ?b ; <https://w3id.org/concilium/model#reference>/<https://w3id.org/concilium/model#hub>/<http://www.w3.org/2000/01/rdf-schema#label> ?hn .
+            ?a <http://www.w3.org/2000/01/rdf-schema#label> ?an . ?b <http://www.w3.org/2000/01/rdf-schema#label> ?bn .
+            FILTER (STR(?a) < STR(?b))
+        }""" .
+
+mdlsh:RoleDimensionOfItsHub
+    a sh:SPARQLConstraint ;
+    sh:message "uses the dimension {?dn}, which is not of the hub {?hn} its reference joins" ;
+    sh:select """
+        SELECT $this ?dn ?hn WHERE {
+            $this <https://w3id.org/concilium/model#dimension> ?d ; <https://w3id.org/concilium/model#reference>/<https://w3id.org/concilium/model#hub> ?h .
+            ?d <http://www.w3.org/2000/01/rdf-schema#label> ?dn .
+            OPTIONAL { ?h <http://www.w3.org/2000/01/rdf-schema#label> ?hl }
+            BIND (COALESCE(STR(?hl), REPLACE(STR(?h), "^.*/", "")) AS ?hn)
+            FILTER NOT EXISTS { ?d <https://w3id.org/concilium/model#dimensionOf> ?h }
+        }""" .
+
+mdlsh:RoleOfItsLink
+    a sh:SPARQLConstraint ;
+    sh:message "is for a reference that is not one of its fact's link" ;
+    sh:select """
+        SELECT $this WHERE {
+            ?f <https://w3id.org/concilium/model#usesDimension> $this ; <https://w3id.org/concilium/model#factOf> ?lk .
+            $this <https://w3id.org/concilium/model#reference> ?r .
+            FILTER NOT EXISTS { ?lk <https://w3id.org/concilium/model#hasReference> ?r }
+        }""" .
