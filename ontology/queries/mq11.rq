@@ -2,8 +2,8 @@
 # On the model's graph joined with its dbt project's (concilium.dbt_check.joined_graph): each
 # element of the model with the dbt nodes that implement it (none: ?node unbound), and each
 # dbt node that traces back to nothing in the model (?element unbound; the dbt shapes refuse
-# those as drift). With an export, the semantic models, their entities, dimensions and measures,
-# and the MetricFlow metrics too.
+# those as drift). With an export, the semantic models (one per dimension and fact, over its
+# information mart), their entities, dimensions and measures, and the MetricFlow metrics too.
 PREFIX mdl: <https://w3id.org/concilium/model#>
 PREFIX mdm: <https://w3id.org/concilium/core#>
 PREFIX dbt: <https://w3id.org/concilium/dbt#>

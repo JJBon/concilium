@@ -1,0 +1,39 @@
+# MQ16 Which marts and columns does each metric read?
+# On the model's graph joined with its dbt project (concilium.dbt_check.joined_graph), parsed
+# with an export. Each metric is computed from the information marts: its measure reads a
+# column of a fact's mart (?reads "measure"), in time by another column of it ("time"); each
+# hub it is grouped by joins through the fact's role column and the dimension's entity id
+# ("by <hub>", one row for each side). ?relation is what a consumer queries (<model>_v<n>).
+# Parameters: ?metric (optional)
+PREFIX mdl: <https://w3id.org/concilium/model#>
+PREFIX dbt: <https://w3id.org/concilium/dbt#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT DISTINCT ?metric ?reads ?mart ?relation ?column
+WHERE {
+  ?m a mdl:Metric ; rdfs:label ?metric .
+  ?mm a dbt:Metric ; dbt:implements ?m ; dbt:usesMeasure ?ms .
+  {
+    ?on a dbt:SemanticModel ; dbt:hasMeasure ?ms . ?ms dbt:readsColumn ?c .
+    BIND ("measure" AS ?reads)
+  }
+  UNION
+  {
+    ?on a dbt:SemanticModel ; dbt:hasMeasure ?ms . ?ms dbt:aggTimeDimension ?td .
+    ?td dbt:readsColumn ?c . BIND ("time" AS ?reads)
+  }
+  UNION
+  {
+    # a hub it is grouped by: the fact's role entity and the dimension's entity of one name
+    ?m mdl:groupBy ?h . ?h rdfs:label ?hname . ?d mdl:dimensionOf ?h .
+    ?sm a dbt:SemanticModel ; dbt:hasMeasure ?ms ; dbt:hasEntity ?fe .
+    ?fe dbt:entityType "foreign" ; dbt:name ?fen .
+    ?dsm a dbt:SemanticModel ; dbt:implements ?d ; dbt:hasEntity ?de . ?de dbt:name ?en .
+    FILTER (STR(?en) = STR(?fen))
+    { ?fe dbt:readsColumn ?c . ?on dbt:hasEntity ?fe } UNION { ?de dbt:readsColumn ?c . ?on dbt:hasEntity ?de }
+    BIND (CONCAT("by ", STR(?hname)) AS ?reads)
+  }
+  ?on dbt:implements ?e ; dbt:overModel ?v . ?e rdfs:label ?mart .
+  ?v dbt:relation ?relation . ?c dbt:name ?column .
+}
+ORDER BY ?metric ?reads ?relation ?column

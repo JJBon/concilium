@@ -102,7 +102,7 @@ def check(project, vault_only=True):
                      vault_only=vault_only).violations  # fmt: skip
 
 
-def test_parsed_with_an_export_the_golden_satellite_and_semantic_model_are_required(project):
+def test_parsed_with_an_export_the_golden_satellite_is_required(project):
     m = copy.deepcopy(MANIFEST)
     del m["disabled"]  # parsed with an export: its source is enabled
     m["sources"] = {"source.shop.concilium.customer__golden_current": {
@@ -110,21 +110,16 @@ def test_parsed_with_an_export_the_golden_satellite_and_semantic_model_are_requi
         "source_name": "concilium", "original_file_path": "models/business_vault/x.yml",
         "config": meta("hub/customer", "export")}}  # fmt: skip
     write(project, m)
-    gone = ": the model generates it, and it is not in the project's semantic manifest " \
-           "(removed, renamed or disabled): edit the model and generate again"  # fmt: skip
     got = check(project, vault_only=False)
     # the key crosswalk customer_keys, each of its columns and tests, is missing too
     crosswalk = [v for v in got if "customer_keys" in v]
     assert "the key crosswalk customer_keys: the model generates it, and it is not in the " \
            "project's manifest (removed, renamed or disabled): edit the model and generate " \
            "again" in crosswalk and len(crosswalk) == 9  # fmt: skip
+    # the model has no information mart, so no semantic model: MetricFlow reads the marts
     assert [v for v in got if v not in crosswalk] == [
-        "dimension 'reconciled_at' of semantic model 'customer'" + gone,
-        "entity 'customer' of semantic model 'customer'" + gone,
         "hub 'customer': has no golden satellite model in the dbt project (its reconciled values, "
         "by stable entity id)",
-        "hub 'customer': has no semantic model in the dbt project",
-        "semantic model 'customer'" + gone,
     ]
 
 

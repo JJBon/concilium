@@ -141,8 +141,8 @@ def _main(argv: list[str] | None = None) -> int:
     bd = sub.add_parser(
         "build",
         help="build a model's warehouse in order: model load (the engine reconciles), export, "
-        "dbt build (vault, business vault, reconciled, semantic), model check --dbt; stops at "
-        "the first failure; counts only",
+        "dbt build (vault, business vault, reconciled, marts, semantic), model check --dbt; "
+        "stops at the first failure; counts only",
     )
     bd.add_argument("model", help="the model file (TOML)")
     bd.add_argument("--db", required=True, help="the DuckDB file that keeps the engine's state")
@@ -318,14 +318,15 @@ def _main(argv: list[str] | None = None) -> int:
         "--vault-only",
         action="store_true",
         help="with --dbt: accept a project parsed without an export, and check its vault only "
-        "(without this, the golden satellites, reconciled and semantic layers must be on)",
+        "(without this, the golden satellites, reconciled, marts and semantic layers must be on)",
     )
     mk.add_argument(
         "--export",
         metavar="FILE",
         help="with --parse: the `concilium export` the project is built from (default: "
         "DIR/concilium-export.duckdb, as concilium build writes it); dbt parse reads only its "
-        "name, so the layers built from it (golden satellites, reconciled, semantic) are checked",
+        "name, so the layers built from it (golden satellites, reconciled, marts, semantic) are "
+        "checked",
     )
     mk.add_argument(
         "--tests",

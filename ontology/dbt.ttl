@@ -24,7 +24,7 @@ dbt:Model a owl:Class ; rdfs:label "dbt model"@en ;
     mdm:answers "MQ11" .
 dbt:Column a owl:Class ; rdfs:label "dbt column"@en ;
     rdfs:comment "A column a dbt model describes, with its contract data type."@en ;
-    mdm:answers "MQ06", "MQ11" .
+    mdm:answers "MQ06", "MQ11", "MQ16" .
 dbt:Source a owl:Class ; rdfs:label "dbt source"@en ;
     rdfs:comment "A source table of the dbt project: a file of the model's sources, or a table of a Concilium export."@en ;
     mdm:answers "MQ11" .
@@ -52,7 +52,7 @@ dbt:materialized a owl:DatatypeProperty ; rdfs:label "materialized"@en ;
     rdfs:comment "How dbt builds the model: view, table, incremental."@en ; mdm:answers "MQ11" .
 dbt:relation a owl:DatatypeProperty ; rdfs:label "relation"@en ;
     rdfs:comment "The table or view dbt builds the model as (its alias): for a model version, <name>_v<n>, what a consumer queries."@en ;
-    mdm:answers "MQ15" .
+    mdm:answers "MQ15", "MQ16" .
 dbt:version a owl:DatatypeProperty ; rdfs:label "version"@en ;
     rdfs:comment "The version of a versioned dbt model (an information mart): a change to its contract is a new version beside the old one, never a change in place."@en ;
     mdm:answers "MQ15" .
@@ -110,8 +110,8 @@ dbt:failures a owl:DatatypeProperty ; rdfs:label "failures"@en ;
 # dbt parse). Checked with the model in dbt-shapes.ttl (MQ04, MQ07, MQ08, MQ11).
 
 dbt:SemanticModel a owl:Class ; rdfs:label "semantic model"@en ;
-    rdfs:comment "A MetricFlow semantic model: entities, dimensions and measures over one dbt model (a semantic view)."@en ;
-    mdm:answers "MQ04", "MQ08", "MQ11" .
+    rdfs:comment "A MetricFlow semantic model: entities, dimensions and measures over one dbt model, the latest version of an information mart (it implements the dimension or fact)."@en ;
+    mdm:answers "MQ04", "MQ08", "MQ11", "MQ16" .
 dbt:Entity a owl:Class ; rdfs:label "entity"@en ;
     rdfs:comment "An entity of a semantic model: the key MetricFlow joins semantic models on (primary, or foreign: another model's primary)."@en ;
     mdm:answers "MQ08", "MQ11" .
@@ -120,25 +120,30 @@ dbt:Dimension a owl:Class ; rdfs:label "dimension"@en ;
     mdm:answers "MQ07", "MQ11" .
 dbt:Measure a owl:Class ; rdfs:label "measure"@en ;
     rdfs:comment "A measure of a semantic model: an aggregation of one column, in time by one of its time dimensions."@en ;
-    mdm:answers "MQ04", "MQ11" .
+    mdm:answers "MQ04", "MQ11", "MQ16" .
 dbt:Metric a owl:Class ; rdfs:label "MetricFlow metric"@en ;
     rdfs:comment "A metric MetricFlow answers queries with (mf query), from a measure."@en ;
-    mdm:answers "MQ04", "MQ08", "MQ11" .
+    mdm:answers "MQ04", "MQ08", "MQ11", "MQ16" .
 dbt:ExportLayers a owl:Class ; rdfs:label "export layers"@en ;
     rdfs:comment "The model as a whole, when the project was parsed with a Concilium export: its golden satellites, reconciled and semantic layers are on, and checked."@en ;
     mdm:answers "MQ11" .
 
 dbt:overModel a owl:ObjectProperty ; rdfs:label "over model"@en ;
     rdfs:domain dbt:SemanticModel ; rdfs:range dbt:Model ;
-    rdfs:comment "The dbt model a semantic model reads (its node relation)."@en ; mdm:answers "MQ11" .
+    rdfs:comment "The dbt model a semantic model reads (its node relation): a version of an information mart."@en ;
+    mdm:answers "MQ11", "MQ16" .
+dbt:readsColumn a owl:ObjectProperty ; rdfs:label "reads column"@en ;
+    rdfs:range dbt:Column ;
+    rdfs:comment "The column of its semantic model's dbt model that an entity, dimension or measure reads (its expression, when it names a column)."@en ;
+    mdm:answers "MQ16" .
 dbt:hasEntity a owl:ObjectProperty ; rdfs:label "has entity"@en ;
-    rdfs:domain dbt:SemanticModel ; rdfs:range dbt:Entity ; mdm:answers "MQ08" .
+    rdfs:domain dbt:SemanticModel ; rdfs:range dbt:Entity ; mdm:answers "MQ08", "MQ16" .
 dbt:hasDimension a owl:ObjectProperty ; rdfs:label "has dimension"@en ;
     rdfs:domain dbt:SemanticModel ; rdfs:range dbt:Dimension ; mdm:answers "MQ07" .
 dbt:hasMeasure a owl:ObjectProperty ; rdfs:label "has measure"@en ;
-    rdfs:domain dbt:SemanticModel ; rdfs:range dbt:Measure ; mdm:answers "MQ04" .
+    rdfs:domain dbt:SemanticModel ; rdfs:range dbt:Measure ; mdm:answers "MQ04", "MQ16" .
 dbt:entityType a owl:DatatypeProperty ; rdfs:label "entity type"@en ;
-    rdfs:comment "primary, unique, natural or foreign."@en ; mdm:answers "MQ08" .
+    rdfs:comment "primary, unique, natural or foreign."@en ; mdm:answers "MQ08", "MQ16" .
 dbt:dimensionType a owl:DatatypeProperty ; rdfs:label "dimension type"@en ;
     rdfs:comment "categorical or time."@en ; mdm:answers "MQ07" .
 dbt:expr a owl:DatatypeProperty ; rdfs:label "expression"@en ;
@@ -150,13 +155,13 @@ dbt:aggregation a owl:DatatypeProperty ; rdfs:label "aggregation"@en ;
     mdm:answers "MQ04" .
 dbt:aggTimeDimension a owl:ObjectProperty ; rdfs:label "aggregation time dimension"@en ;
     rdfs:domain dbt:Measure ; rdfs:range dbt:Dimension ;
-    rdfs:comment "The time dimension a measure is in time by (metric_time)."@en ; mdm:answers "MQ04" .
+    rdfs:comment "The time dimension a measure is in time by (metric_time)."@en ; mdm:answers "MQ04", "MQ16" .
 dbt:metricType a owl:DatatypeProperty ; rdfs:label "metric type"@en ;
     rdfs:comment "simple, ratio, derived, cumulative or conversion."@en ; mdm:answers "MQ04" .
 dbt:timeGranularity a owl:DatatypeProperty ; rdfs:label "time granularity"@en ;
     rdfs:comment "A metric's default grain."@en ; mdm:answers "MQ04" .
 dbt:usesMeasure a owl:ObjectProperty ; rdfs:label "uses measure"@en ;
-    rdfs:domain dbt:Metric ; rdfs:range dbt:Measure ; mdm:answers "MQ04" .
+    rdfs:domain dbt:Metric ; rdfs:range dbt:Measure ; mdm:answers "MQ04", "MQ16" .
 dbt:expectedDimension a owl:DatatypeProperty ; rdfs:label "expected dimension"@en ;
     rdfs:comment "The dimension type an attribute needs (time for a date or timestamp, categorical otherwise): added when the check joins the graphs."@en ;
     mdm:answers "MQ11" .

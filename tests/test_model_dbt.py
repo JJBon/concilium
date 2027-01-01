@@ -184,7 +184,7 @@ def test_the_generated_project_matches_its_model(built):
     m = load_model(tmp / "library" / "model.toml")
     r = check_dbt(m, out, vault_only=True)  # built without an export: the vault alone
     assert r.violations == []
-    assert r.counts["models"] == 28 and r.counts["tests"] > 40  # loan_entities: export only
+    assert r.counts["models"] == 25 and r.counts["tests"] > 40  # loan_entities: export only
     # MQ06: every check's tests, and how many rows broke each at the last run (counts only)
     rows = data_tests(joined_graph(m, out))
     phone = {(x["kind"], x["failures"]) for x in rows if (x["owner"], x["attribute"]) ==

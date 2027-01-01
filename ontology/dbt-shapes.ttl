@@ -23,12 +23,15 @@
 # - every link and satellite that declares what one row is (one_row_per) has its one test
 #   (concilium_one_row_per) on its staging, of those columns, as an error;
 # - from an export: every hub has its golden satellite, with a column per attribute;
-# - every hub has one semantic model, keyed by the stable entity id, on its semantic view, with a
-#   dimension per attribute of the right type (time for a date or timestamp); every reconciled
-#   link one, with an entity per hub it joins that joins that hub's semantic model;
+# - every information mart (dimension, fact) has one semantic model, over the latest version of
+#   its mart: a dimension's keyed by the stable entity id (an entity named after its hub), with a
+#   dimension per column of the right type (time for a date or timestamp); a fact's with a
+#   foreign entity per role that joins its dimension's semantic model; no personal attribute or
+#   key part is a dimension or a measure;
 # - every metric has one MetricFlow metric of one measure: the model's aggregation of its column,
-#   in the semantic model of its link or hub, in time by its time, at its grain, and with an
-#   entity for each hub it is grouped by; every measure measures what a metric does (MQ04);
+#   read from a column of the mart of a fact of its link, in time by its time, at its grain, and
+#   with an entity for each hub it is grouped by; every measure measures what a metric does
+#   (MQ04, MQ16);
 # - every model, column, source, seed and test of the project, and every semantic model, entity,
 #   dimension, measure and metric, implements an element of the model (meta.concilium): one that
 #   implements nothing, or something the model does not have, is drift (MQ11).
@@ -319,86 +322,100 @@ dbtsh:GoldenShape
                 FILTER NOT EXISTS { ?m dbt:hasColumn ?c . ?c dbt:name ?aname ; dbt:role "golden_value" }
             }""" ] .
 
-dbtsh:SemanticHubShape
-    a sh:NodeShape ;
-    sh:targetClass mdl:Hub ;
-    sh:sparql [
-        sh:prefixes dbtsh:prefixes ;
-        sh:message "has no semantic model in the dbt project" ;
-        sh:select """
-            SELECT $this WHERE {
-                FILTER EXISTS { ?on a dbt:ExportLayers }
-                FILTER NOT EXISTS { ?sm a dbt:SemanticModel ; dbt:implements $this ; dbt:role "hub" }
-            }""" ] ;
-    sh:sparql [
-        sh:prefixes dbtsh:prefixes ;
-        sh:message "has more than one semantic model in the dbt project ({?n1}, {?n2})" ;
-        sh:select """
-            SELECT $this ?n1 ?n2 WHERE {
-                ?a a dbt:SemanticModel ; dbt:implements $this ; dbt:role "hub" ; dbt:name ?n1 .
-                ?b a dbt:SemanticModel ; dbt:implements $this ; dbt:role "hub" ; dbt:name ?n2 .
-                FILTER (STR(?n1) < STR(?n2))
-            }""" ] ;
-    sh:sparql [
-        sh:prefixes dbtsh:prefixes ;
-        sh:message "its semantic model {?smname} has no primary entity keyed by the stable entity id (entity_id): a merge or a split would not move what points to it" ;
-        sh:select """
-            SELECT $this ?smname WHERE {
-                ?sm a dbt:SemanticModel ; dbt:implements $this ; dbt:role "hub" ; dbt:name ?smname .
-                FILTER NOT EXISTS {
-                    ?sm dbt:hasEntity ?e . ?e dbt:entityType "primary" ; dbt:expr "entity_id" }
-            }""" ] ;
-    sh:sparql [
-        sh:prefixes dbtsh:prefixes ;
-        sh:message "its semantic model {?smname} is not on its semantic view (a view of the reconciled values, without ghost records)" ;
-        sh:select """
-            SELECT $this ?smname WHERE {
-                ?sm a dbt:SemanticModel ; dbt:implements $this ; dbt:role "hub" ; dbt:name ?smname .
-                FILTER NOT EXISTS { ?sm dbt:overModel ?v . ?v dbt:implements $this ; dbt:role "semantic_hub" }
-            }""" ] .
+# The semantic layer is on the information marts (#41, piece 4): a semantic model per dimension
+# and per fact, over the latest version of its mart, never over a vault table or a view of its
+# own. Metrics are computed from the facts' measures and grouped through the dimensions.
 
-dbtsh:SemanticLinkShape
+dbtsh:SemanticDimensionShape
     a sh:NodeShape ;
-    sh:targetClass mdl:Link, mdl:TransactionLink ;
+    sh:targetClass mdl:Dimension ;
     sh:sparql [
         sh:prefixes dbtsh:prefixes ;
         sh:message "has no semantic model in the dbt project" ;
         sh:select """
             SELECT $this WHERE {
                 FILTER EXISTS { ?on a dbt:ExportLayers }
-                $this dbt:reconciled true .
-                FILTER NOT EXISTS { ?sm a dbt:SemanticModel ; dbt:implements $this ; dbt:role "link" }
+                FILTER NOT EXISTS { ?sm a dbt:SemanticModel ; dbt:implements $this ; dbt:role "dimension" }
             }""" ] ;
     sh:sparql [
         sh:prefixes dbtsh:prefixes ;
         sh:message "has more than one semantic model in the dbt project ({?n1}, {?n2})" ;
         sh:select """
             SELECT $this ?n1 ?n2 WHERE {
-                ?a a dbt:SemanticModel ; dbt:implements $this ; dbt:role "link" ; dbt:name ?n1 .
-                ?b a dbt:SemanticModel ; dbt:implements $this ; dbt:role "link" ; dbt:name ?n2 .
+                ?a a dbt:SemanticModel ; dbt:implements $this ; dbt:role "dimension" ; dbt:name ?n1 .
+                ?b a dbt:SemanticModel ; dbt:implements $this ; dbt:role "dimension" ; dbt:name ?n2 .
                 FILTER (STR(?n1) < STR(?n2))
             }""" ] ;
     sh:sparql [
         sh:prefixes dbtsh:prefixes ;
-        sh:message "its semantic model {?smname} is not on its semantic view (the reconciled rows, with stable entity ids)" ;
-        sh:select """
-            SELECT $this ?smname WHERE {
-                ?sm a dbt:SemanticModel ; dbt:implements $this ; dbt:role "link" ; dbt:name ?smname .
-                FILTER NOT EXISTS { ?sm dbt:overModel ?v . ?v dbt:implements $this ; dbt:role "semantic_link" }
-            }""" ] ;
-    sh:sparql [
-        sh:prefixes dbtsh:prefixes ;
-        sh:message "its semantic model {?smname} has no entity that joins the semantic model of {?hname} on the stable entity id" ;
+        sh:message "its semantic model {?smname} has no entity {?hname} keyed by the stable entity id (entity_id): a merge or a split would not move what points to it" ;
         sh:select """
             SELECT $this ?smname ?hname WHERE {
-                ?sm a dbt:SemanticModel ; dbt:implements $this ; dbt:role "link" ; dbt:name ?smname .
-                $this mdl:hasReference ?r . ?r mdl:hub ?h . ?h rdfs:label ?hname .
-                ?hsm a dbt:SemanticModel ; dbt:implements ?h ; dbt:role "hub" ; dbt:hasEntity ?pe .
-                ?pe dbt:entityType "primary" ; dbt:name ?pname .
+                $this mdl:dimensionOf ?h . ?h rdfs:label ?hname .
+                ?sm a dbt:SemanticModel ; dbt:implements $this ; dbt:role "dimension" ; dbt:name ?smname .
                 FILTER NOT EXISTS {
-                    ?sm dbt:hasEntity ?fe . ?fe dbt:implements ?r ; dbt:entityType "foreign" ;
-                        dbt:name ?pname ; dbt:expr ?expr .
-                    FILTER (STRENDS(?expr, "__entity_id"))
+                    ?sm dbt:hasEntity ?e . ?e dbt:name ?en ; dbt:expr "entity_id" ; dbt:entityType ?t .
+                    FILTER (STR(?en) = STR(?hname) && ?t IN ("primary", "natural")) }
+            }""" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "its semantic model {?smname} is not over the latest version of its mart (its dbt model dim_<name>, pinned: ref('dim_<name>', v=<latest>))" ;
+        sh:select """
+            SELECT $this ?smname WHERE {
+                ?sm a dbt:SemanticModel ; dbt:implements $this ; dbt:role "dimension" ; dbt:name ?smname .
+                FILTER NOT EXISTS { ?sm dbt:overModel ?v . ?v dbt:implements $this ;
+                                    dbt:role "dimension" ; dbt:version ?n ; dbt:latestVersion ?n }
+            }""" ] .
+
+dbtsh:SemanticFactShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Fact ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "has no semantic model in the dbt project" ;
+        sh:select """
+            SELECT $this WHERE {
+                FILTER EXISTS { ?on a dbt:ExportLayers }
+                FILTER NOT EXISTS { ?sm a dbt:SemanticModel ; dbt:implements $this ; dbt:role "fact" }
+            }""" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "has more than one semantic model in the dbt project ({?n1}, {?n2})" ;
+        sh:select """
+            SELECT $this ?n1 ?n2 WHERE {
+                ?a a dbt:SemanticModel ; dbt:implements $this ; dbt:role "fact" ; dbt:name ?n1 .
+                ?b a dbt:SemanticModel ; dbt:implements $this ; dbt:role "fact" ; dbt:name ?n2 .
+                FILTER (STR(?n1) < STR(?n2))
+            }""" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "its semantic model {?smname} is not over the latest version of its mart (its dbt model fct_<name>, pinned: ref('fct_<name>', v=<latest>))" ;
+        sh:select """
+            SELECT $this ?smname WHERE {
+                ?sm a dbt:SemanticModel ; dbt:implements $this ; dbt:role "fact" ; dbt:name ?smname .
+                FILTER NOT EXISTS { ?sm dbt:overModel ?v . ?v dbt:implements $this ;
+                                    dbt:role "fact" ; dbt:version ?n ; dbt:latestVersion ?n }
+            }""" ] ;
+    # each role is a foreign entity of the role's name on its role column, joined by an entity
+    # of that name in the dimension's semantic model; a type 2 dimension (MetricFlow's validity
+    # window takes one natural entity) joins under its hub's name only
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "its semantic model {?smname} has no entity {?rname} that joins the semantic model of the dimension {?dname} on the stable entity id ({?rname}_entity_id)" ;
+        sh:select """
+            SELECT $this ?smname ?rname ?dname WHERE {
+                $this mdl:usesDimension ?u . ?u mdl:role ?rname ; mdl:dimension ?d .
+                ?d rdfs:label ?dname ; mdl:dimensionOf ?h . ?h rdfs:label ?hname .
+                OPTIONAL { ?d mdl:history ?hist }
+                FILTER (COALESCE(?hist, "type1") != "type2" || STR(?rname) = STR(?hname))
+                ?sm a dbt:SemanticModel ; dbt:implements $this ; dbt:role "fact" ; dbt:name ?smname .
+                ?dsm a dbt:SemanticModel ; dbt:implements ?d ; dbt:role "dimension" .
+                FILTER NOT EXISTS {
+                    ?sm dbt:hasEntity ?fe . ?fe dbt:implements ?u ; dbt:entityType "foreign" ;
+                        dbt:name ?en ; dbt:expr ?expr .
+                    ?dsm dbt:hasEntity ?de . ?de dbt:name ?en2 ; dbt:expr "entity_id" .
+                    FILTER (STR(?en) = STR(?rname) && STR(?en2) = STR(?rname)
+                            && STR(?expr) = CONCAT(STR(?rname), "_entity_id"))
                 }
             }""" ] .
 
@@ -407,36 +424,37 @@ dbtsh:SemanticAttributeShape
     sh:targetClass mdl:Attribute ;
     sh:sparql [
         sh:prefixes dbtsh:prefixes ;
-        sh:message "has no dimension {?aname} in the semantic model {?smname}" ;
+        sh:message "has no dimension {?aname} in the semantic model {?smname} of the mart it is a column of" ;
         sh:select """
             SELECT $this ?aname ?smname WHERE {
-                $this rdfs:label ?aname ; dbt:expectedDimension ?want .
-                FILTER NOT EXISTS { $this mdl:personal true }
-                # a hub's attribute that another of its satellites marks personal is none
-                FILTER NOT EXISTS { ?o mdl:hasAttribute $this ; mdl:parent ?hh .
-                                    ?o2 mdl:parent ?hh ; mdl:hasAttribute ?b .
-                                    ?b rdfs:label ?aname ; mdl:personal true }
-                { ?owner mdl:hasAttribute $this ; a mdl:Satellite ; mdl:parent ?e . ?e a mdl:Hub .
-                  BIND ("hub" AS ?role) }
+                $this rdfs:label ?aname .
+                ?mart mdl:projects $this .
+                { ?mart a mdl:Dimension . BIND ("dimension" AS ?role) }
                 UNION
-                { $this mdl:datatype ?dt . FILTER (?dt IN ("text", "date", "timestamp"))
-                  ?e a mdl:TransactionLink ; mdl:hasAttribute $this . BIND ("link" AS ?role) }
-                ?sm a dbt:SemanticModel ; dbt:implements ?e ; dbt:role ?role ; dbt:name ?smname .
+                { ?mart a mdl:Fact . $this mdl:datatype ?dt .
+                  FILTER (?dt IN ("text", "date", "timestamp")) BIND ("fact" AS ?role) }
+                ?sm a dbt:SemanticModel ; dbt:implements ?mart ; dbt:role ?role ; dbt:name ?smname .
                 FILTER NOT EXISTS { ?sm dbt:hasDimension ?d . ?d dbt:name ?aname }
             }""" ] ;
     sh:sparql [
         sh:prefixes dbtsh:prefixes ;
-        sh:message "is personal, and the semantic model {?smname} has a dimension {?aname}: MetricFlow could list it; take the dimension out (generate again)" ;
+        sh:message "is personal, and the semantic model {?smname} has a {?what} {?n} of it: MetricFlow could list or measure it; take it out (generate again)" ;
         sh:select """
-            SELECT $this ?aname ?smname WHERE {
+            SELECT $this ?smname ?what ?n WHERE {
                 $this rdfs:label ?aname ; mdl:personal true .
-                { ?owner mdl:hasAttribute $this ; a mdl:Satellite ; mdl:parent ?e . ?e a mdl:Hub .
-                  BIND ("hub" AS ?role) }
+                { ?owner mdl:hasAttribute $this ; a mdl:Satellite ; mdl:parent ?p }
                 UNION
-                { ?e a mdl:TransactionLink ; mdl:hasAttribute $this . BIND ("link" AS ?role) }
-                ?sm a dbt:SemanticModel ; dbt:implements ?e ; dbt:role ?role ; dbt:name ?smname ;
-                    dbt:hasDimension ?d .
-                ?d dbt:name ?aname .
+                { ?p mdl:hasAttribute $this . FILTER NOT EXISTS { ?p a mdl:Satellite } }
+                { ?mart mdl:dimensionOf ?p } UNION { ?mart mdl:factOf ?p }
+                ?sm a dbt:SemanticModel ; dbt:implements ?mart ; dbt:name ?smname .
+                { ?sm dbt:hasDimension ?x . ?x dbt:name ?n . BIND ("dimension" AS ?what)
+                  FILTER (STR(?n) = STR(?aname)) }
+                UNION
+                { ?sm dbt:hasMeasure ?x . ?x dbt:name ?n ; dbt:expr ?e . BIND ("measure" AS ?what)
+                  FILTER (STR(?e) = STR(?aname)) }
+                UNION
+                { ?sm dbt:hasDimension|dbt:hasMeasure|dbt:hasEntity ?x . ?x dbt:implements $this ;
+                      dbt:name ?n . BIND ("node" AS ?what) }
             }""" ] ;
     sh:sparql [
         sh:prefixes dbtsh:prefixes ;
@@ -444,14 +462,28 @@ dbtsh:SemanticAttributeShape
         sh:select """
             SELECT $this ?aname ?smname ?got ?dt ?want WHERE {
                 $this rdfs:label ?aname ; mdl:datatype ?dt ; dbt:expectedDimension ?want .
-                { ?owner mdl:hasAttribute $this ; a mdl:Satellite ; mdl:parent ?e . ?e a mdl:Hub .
-                  BIND ("hub" AS ?role) }
-                UNION
-                { ?e a mdl:TransactionLink ; mdl:hasAttribute $this . BIND ("link" AS ?role) }
-                ?sm a dbt:SemanticModel ; dbt:implements ?e ; dbt:role ?role ; dbt:name ?smname ;
+                ?mart mdl:projects $this .
+                ?sm a dbt:SemanticModel ; dbt:implements ?mart ; dbt:name ?smname ;
                     dbt:hasDimension ?d .
                 ?d dbt:name ?aname ; dbt:dimensionType ?got .
                 FILTER (?got != ?want)
+            }""" ] .
+
+# A personal part of a hub's business key is no column of its dimension (the key crosswalk
+# <hub>_keys holds it), so no dimension of its semantic model either.
+dbtsh:SemanticKeyPartShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:KeyPart ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "is personal, and the semantic model {?smname} has a dimension {?kname}: MetricFlow could list it; take it out (generate again)" ;
+        sh:select """
+            SELECT $this ?smname ?kname WHERE {
+                $this rdfs:label ?kname ; mdl:personal true . ?h mdl:hasKeyPart $this .
+                ?mart mdl:dimensionOf ?h .
+                ?sm a dbt:SemanticModel ; dbt:implements ?mart ; dbt:name ?smname ;
+                    dbt:hasDimension ?d .
+                { ?d dbt:name ?n . FILTER (STR(?n) = STR(?kname)) } UNION { ?d dbt:implements $this }
             }""" ] .
 
 dbtsh:SemanticMetricShape
@@ -494,15 +526,22 @@ dbtsh:SemanticMetricShape
             }""" ] ;
     sh:sparql [
         sh:prefixes dbtsh:prefixes ;
-        sh:message "its measure {?msname} is in the semantic model {?smname}, not in the one of {?oname}, which the model measures" ;
+        sh:message "its measure {?msname} is in the semantic model {?smname}, which is not of a fact of the link {?lname} it measures" ;
         sh:select """
-            SELECT $this ?msname ?smname ?oname WHERE {
-                $this mdl:measure ?a . ?owner mdl:hasAttribute ?a .
-                OPTIONAL { ?owner a mdl:Satellite ; mdl:parent ?p }
-                BIND (COALESCE(?p, ?owner) AS ?o) ?o rdfs:label ?oname .
+            SELECT $this ?msname ?smname ?lname WHERE {
+                $this mdl:measure ?a . ?lk mdl:hasAttribute ?a ; rdfs:label ?lname .
                 ?mm a dbt:Metric ; dbt:implements $this ; dbt:usesMeasure ?ms .
                 ?sm dbt:hasMeasure ?ms ; dbt:name ?smname . ?ms dbt:name ?msname .
-                FILTER NOT EXISTS { ?sm dbt:implements ?o }
+                FILTER NOT EXISTS { ?sm dbt:implements ?f ; dbt:role "fact" . ?f mdl:factOf ?lk }
+            }""" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "its measure {?msname} reads no column of its fact's mart ({?expr}): a metric is computed from the marts" ;
+        sh:select """
+            SELECT $this ?msname ?expr WHERE {
+                ?mm a dbt:Metric ; dbt:implements $this ; dbt:usesMeasure ?ms .
+                ?ms dbt:name ?msname ; dbt:expr ?expr .
+                FILTER NOT EXISTS { ?ms dbt:readsColumn ?c }
             }""" ] ;
     sh:sparql [
         sh:prefixes dbtsh:prefixes ;
@@ -526,15 +565,18 @@ dbtsh:SemanticMetricShape
             }""" ] ;
     sh:sparql [
         sh:prefixes dbtsh:prefixes ;
-        sh:message "cannot be grouped by {?hname}: the semantic model {?smname} of its measure has no entity that joins {?hname}'s" ;
+        sh:message "cannot be grouped by {?hname}: the semantic model {?smname} of its measure has no entity that joins the semantic model of a dimension of {?hname}" ;
         sh:select """
             SELECT $this ?hname ?smname WHERE {
                 $this mdl:groupBy ?h . ?h rdfs:label ?hname .
                 ?mm a dbt:Metric ; dbt:implements $this ; dbt:usesMeasure ?ms .
                 ?sm dbt:hasMeasure ?ms ; dbt:name ?smname .
-                ?hsm a dbt:SemanticModel ; dbt:implements ?h ; dbt:role "hub" ; dbt:hasEntity ?pe .
-                ?pe dbt:entityType "primary" ; dbt:name ?pname .
-                FILTER NOT EXISTS { ?sm dbt:hasEntity ?e . ?e dbt:name ?pname }
+                FILTER NOT EXISTS {
+                    ?d mdl:dimensionOf ?h . ?dsm a dbt:SemanticModel ; dbt:implements ?d ;
+                        dbt:role "dimension" ; dbt:hasEntity ?de . ?de dbt:name ?en .
+                    ?sm dbt:hasEntity ?fe . ?fe dbt:entityType "foreign" ; dbt:name ?en2 .
+                    FILTER (STR(?en) = STR(?en2))
+                }
             }""" ] .
 
 dbtsh:MeasureShape

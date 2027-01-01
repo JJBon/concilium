@@ -155,7 +155,9 @@ def semantic_graph(semantic: dict, manifest: dict | None = None) -> Graph:
     """MetricFlow's semantic models (their entities, dimensions and measures) and metrics, from
     ``target/semantic_manifest.json``, as RDF (``ontology/dbt.ttl``): each joined to the element
     it implements through its ``meta.concilium``, each semantic model to the dbt model it is on
-    (``dbt:overModel``, by the relation it reads), each metric to its measure."""
+    (``dbt:overModel``, by the relation it reads), and each entity, dimension and measure to
+    the column of that model it reads (``dbt:readsColumn``, by its expression), each metric to
+    its measure."""
     g = Graph()
     g.bind("dbt", DBT)
     manifest = manifest or {}
@@ -177,24 +179,34 @@ def semantic_graph(semantic: dict, manifest: dict | None = None) -> Graph:
             g.add((subject, DBT.role, Literal(str(meta["concilium_role"]))))
 
     measures: dict[str, URIRef] = {}
+    nodes = manifest.get("nodes", {})
     for sm in semantic.get("semantic_models", []):
         s = _iri("semantic_model", sm["name"])
         node(s, DBT.SemanticModel, sm, files.get(sm["name"]))
         rel = (sm.get("node_relation") or {}).get("alias")
+        columns: set[str] = set()
         if rel in models:
             g.add((s, DBT.overModel, _iri(models[rel])))
+            columns = set((nodes.get(models[rel]) or {}).get("columns") or {})
+
+        def reads(x: URIRef, expr: str, rel=rel, columns=columns) -> None:
+            if expr in columns:  # a column of the model it is over, by name
+                g.add((x, DBT.readsColumn, _iri(models[rel], "column", expr)))
+
         dims: dict[str, URIRef] = {}
         for e in sm.get("entities") or []:
             x = _iri("semantic_model", sm["name"], "entity", e["name"])
             node(x, DBT.Entity, e)
             g.add((x, DBT.entityType, Literal(str(e.get("type")))))
             g.add((x, DBT.expr, Literal(str(e.get("expr") or e["name"]))))
+            reads(x, str(e.get("expr") or e["name"]))
             g.add((s, DBT.hasEntity, x))
         for d in sm.get("dimensions") or []:
             x = _iri("semantic_model", sm["name"], "dimension", d["name"])
             node(x, DBT.Dimension, d)
             g.add((x, DBT.dimensionType, Literal(str(d.get("type")))))
             g.add((x, DBT.expr, Literal(str(d.get("expr") or d["name"]))))
+            reads(x, str(d.get("expr") or d["name"]))
             grain = (d.get("type_params") or {}).get("time_granularity")
             if grain:
                 g.add((x, DBT.granularity, Literal(str(grain))))
@@ -206,6 +218,7 @@ def semantic_graph(semantic: dict, manifest: dict | None = None) -> Graph:
             node(x, DBT.Measure, ms)
             g.add((x, DBT.aggregation, Literal(str(ms.get("agg")))))
             g.add((x, DBT.expr, Literal(str(ms.get("expr") or ms["name"]))))
+            reads(x, str(ms.get("expr") or ms["name"]))
             t = ms.get("agg_time_dimension") or default_time
             if t in dims:
                 g.add((x, DBT.aggTimeDimension, dims[t]))
@@ -266,11 +279,15 @@ def _v(x: Any) -> str:
 
 
 def _ref_alias(model: Any) -> str | None:
-    """The relation a semantic model's ``model: ref('x')`` names."""
+    """The relation a semantic model's ``model: ref('x')`` names; ``ref('x', v=1)``, a version of
+    an information mart, names ``x_v1``."""
     import re
 
-    m = re.fullmatch(r"\s*ref\(\s*['\"]([^'\"]+)['\"]\s*\)\s*", str(model or ""))
-    return m.group(1) if m else None
+    m = re.fullmatch(r"\s*ref\(\s*['\"]([^'\"]+)['\"]\s*(?:,\s*v(?:ersion)?\s*=\s*['\"]?"
+                     r"([0-9]+)['\"]?\s*)?\)\s*", str(model or ""))  # fmt: skip
+    if not m:
+        return None
+    return f"{m.group(1)}_v{m.group(2)}" if m.group(2) else m.group(1)
 
 
 def yaml_semantics(data: dict) -> dict:

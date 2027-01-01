@@ -13,6 +13,36 @@ A short log of what is done and what is next. Newest first.
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
 
+## 2027-01-01: the semantic layer on the marts (#41, piece 4)
+
+One path now: raw vault, reconciled layer, information marts, MetricFlow semantic models,
+metrics. The semantic views (`<hub>_current`, `<link>_facts` and the `_rows` views without
+ghost records) are gone; `models/semantic` holds MetricFlow's time spine and
+`_semantic_models.yml`. Each dimension is a semantic model named after it over the latest
+version of its mart, pinned (`model: ref('dim_member', v=1)`): its entity the hub, keyed by
+`entity_id`, its columns as dimensions (the business key too, unless it is named like the hub:
+the entity groups by it). A type 2 dimension is MetricFlow's slowly changing dimension
+(`valid_from`/`valid_to` as `validity_params`, a natural entity), which joins facts on
+processing time. Each fact is a semantic model with a foreign entity per role on
+`<role>_entity_id`, its text and dates as dimensions and the measures; a hub joined twice is a
+`unique` entity of each role in a type 1 dimension's semantic model, so MetricFlow groups by
+either role (`returned_to__name`). The metrics keep their names and numbers: a test compares
+every metric, in total and by month, member, item and member name, with the numbers before
+the marts (`tests/fixtures/library-metrics-before-marts.json`) and with the engine's.
+
+A metric is computed from the first fact of its link that projects its column and its time:
+`model check` refuses a metric no fact projects, one whose time is not in that fact, and one
+on a personal column (so a model with metrics and no marts is refused, with what to add). A
+metric whose fact is not accepted is left out, and one with no `time` is left out with why (a
+mart has no load time). `model check --dbt` compares the semantic models node by node: one per
+dimension and fact, over the latest version, each role joined, no personal attribute or key
+part as a dimension or a measure, each metric's measure in its fact's semantic model and
+reading a column of its mart. The RDF records which column each entity, dimension and measure
+reads (`dbt:readsColumn`); MQ16 says which marts and columns each metric reads. The dimensions
+`reconciled_at` and `loaded_at` are gone (a query grouping by them needs another), and a
+project generated before is drift until generated again. The library gives 35 models with an
+export (lesson 14 updated).
+
 ## 2027-01-01: information marts generated (#41, piece 3)
 
 `model generate` now writes each accepted mart as a dbt model in `models/marts/` (with an

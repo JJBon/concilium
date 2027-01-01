@@ -20,7 +20,9 @@
 # - what one row of a link or satellite is (one_row_per) names its hub references, its parent
 #   or its own columns;
 # - every metric has one measure, a declared column of a transaction link or a satellite, and
-#   answers a question of the questions file;
+#   answers a question of the questions file; a metric on a link is computed from the
+#   information marts, so a fact of that link projects its column and its time, and it never
+#   measures a personal column (issue #41);
 # - an information mart only projects the model (issue #41): a dimension is of one hub that
 #   exists, on one of its golden views, and its columns are attributes of that hub's satellites;
 #   a fact is of one link that exists, and its columns are the link's payload or its
@@ -199,6 +201,53 @@ mdlsh:HubSatelliteMetricShape
                 ?h a <https://w3id.org/concilium/model#Hub> ;
                    <http://www.w3.org/2000/01/rdf-schema#label> ?hn .
                 ?a <http://www.w3.org/2000/01/rdf-schema#label> ?an .
+            }""" ] .
+
+# Metrics are computed from the information marts (issue #41): MetricFlow's semantic models are
+# on the facts and dimensions. A metric on a link measures a column of a fact of that link, in
+# time by a column of that same fact; a personal column is in no mart, so it is never measured.
+mdlsh:MetricFromMartShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Metric ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "measures {?an}, which is personal: a personal column is never in a mart, so no metric measures it; measure another column" ;
+        sh:select """
+            SELECT $this ?an WHERE {
+                $this <https://w3id.org/concilium/model#measure> ?a .
+                ?a <https://w3id.org/concilium/model#personal> true ;
+                   <http://www.w3.org/2000/01/rdf-schema#label> ?an .
+            }""" ] ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "measures {?an} of the link {?ln}, and no fact of {?ln} projects it: metrics are computed from the information marts; add {?an} to the columns of a fact of {?ln}, or a [[facts]] of it (model suggest drafts one)" ;
+        sh:select """
+            SELECT $this ?an ?ln WHERE {
+                $this <https://w3id.org/concilium/model#measure> ?a .
+                ?lk <https://w3id.org/concilium/model#hasAttribute> ?a ;
+                    a <https://w3id.org/concilium/model#TransactionLink> ;
+                    <http://www.w3.org/2000/01/rdf-schema#label> ?ln .
+                ?a <http://www.w3.org/2000/01/rdf-schema#label> ?an .
+                FILTER NOT EXISTS { ?a <https://w3id.org/concilium/model#personal> true }
+                FILTER NOT EXISTS { ?f <https://w3id.org/concilium/model#factOf> ?lk ;
+                                       <https://w3id.org/concilium/model#projects> ?a }
+            }""" ] ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "is in time by {?tn}, and no fact of {?ln} that projects {?an} projects {?tn} too: MetricFlow puts a measure in time by a column of its own semantic model; add {?tn} to that fact's columns" ;
+        sh:select """
+            SELECT $this ?an ?ln ?tn WHERE {
+                $this <https://w3id.org/concilium/model#measure> ?a ;
+                      <https://w3id.org/concilium/model#timeDimension> ?t .
+                ?t <http://www.w3.org/2000/01/rdf-schema#label> ?tn .
+                ?lk <https://w3id.org/concilium/model#hasAttribute> ?a ;
+                    a <https://w3id.org/concilium/model#TransactionLink> ;
+                    <http://www.w3.org/2000/01/rdf-schema#label> ?ln .
+                ?a <http://www.w3.org/2000/01/rdf-schema#label> ?an .
+                ?f <https://w3id.org/concilium/model#factOf> ?lk ;
+                   <https://w3id.org/concilium/model#projects> ?a .
+                FILTER NOT EXISTS { ?g <https://w3id.org/concilium/model#factOf> ?lk ;
+                                       <https://w3id.org/concilium/model#projects> ?a, ?t }
             }""" ] .
 
 # What one row of a link or satellite is (one_row_per, mdl:oneRowPer) names its own parts: a
