@@ -35,17 +35,25 @@ def test_a_later_version_replaces_the_record():
     assert [r["phone"] for r in e.record_versions("1")] == ["555 0101", "555 0199"]
 
 
-def test_an_older_version_arriving_late_is_kept_and_changes_nothing():
+def test_an_older_version_arriving_late_is_kept_and_changes_only_the_past():
+    """A late version changes no current value, only the business history: the entity's
+    golden history gains the earlier period, and the current row stays as it was held."""
     warnings.simplefilter("ignore")
     e = Engine(versioned())
     e.add_records([v("1", "ada@example.org", "Ada Birch", "555 0199", when="2026-02-01")])
     before = e.snapshot()
+    (current,) = e.golden("current")
     e.add_records([v("1", "ada@example.org", "Ada Birch", "555 0101", when="2026-01-01")])
     after = e.snapshot()
     assert len(e.record_versions("1")) == 2
-    assert {k: x for k, x in after.items() if "versions" not in k} == {
-        k: x for k, x in before.items() if "versions" not in k
+    golden = "member__golden_current"
+    assert {k: x for k, x in after.items() if "versions" not in k and k != golden} == {
+        k: x for k, x in before.items() if "versions" not in k and k != golden
     }
+    assert e.golden("current") == [current]  # held as it was, from the same instant
+    past = e.golden("current", business_at=datetime(2026, 1, 15))
+    assert [(r["phone"], r["business_from"], r["business_to"]) for r in past] == [
+        ("555 0101", datetime(2026, 1, 1), datetime(2026, 2, 1))]  # fmt: skip
 
 
 def test_replays_are_taken_once_and_unordered_versions_refused():

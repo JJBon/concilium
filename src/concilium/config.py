@@ -54,8 +54,10 @@ RESERVED = {
     "key_norm",
     "entity_id",
 }
-# the golden satellites' own columns, and the suffixes of an attribute's columns there
-GOLDEN_COLUMNS = ("entity_id", "valid_from", "valid_to")
+# the golden satellites' own columns (valid_from, valid_to: processing time, when Concilium held
+# the row; business_from, business_to: business time, when it was true at the sources), and the
+# suffixes of an attribute's columns there
+GOLDEN_COLUMNS = ("entity_id", "valid_from", "valid_to", "business_from", "business_to")
 GOLDEN_SUFFIXES = ("__text", "__status", "__rule", "__decision_id", "__records")
 RESERVED |= set(GOLDEN_COLUMNS)
 
