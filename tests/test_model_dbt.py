@@ -10,6 +10,7 @@ runs copy it from there; without the network they skip. Made-up data; nothing pr
 import csv
 import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import duckdb
@@ -105,28 +106,47 @@ def test_the_vault_holds_what_the_files_say(built):
     assert count(out, alike) == 2
 
 
+# the phone of a member as of a business date, from the point-in-time table on business time
+AS_OF = (
+    "SELECT s.phone FROM pit_member_business p JOIN sat_member_members_v0 s ON "
+    "s.hk_member_h = p.hk_sat_member_members AND s.ldts = p.ldts_sat_member_members "
+    "WHERE p.hk_member_h = (SELECT DISTINCT hk_member_h FROM stg_members WHERE member_no = "
+    "'{member}') AND p.valid_from <= TIMESTAMP '{day}' AND TIMESTAMP '{day}' < p.valid_to"
+)
+
+
 def test_the_pit_shows_the_old_phone_before_the_change(built):
     tmp, out = built
     old, new = (r for r in rows(tmp / "library", "members.csv") if r["member_no"] == "M0007")
-    sql = (
-        "SELECT s.phone FROM pit_member p JOIN sat_member_members s ON "
-        "s.hk_member_h = p.hk_sat_member_members AND s.ldts = p.ldts_sat_member_members "
-        "WHERE p.hk_member_h = (SELECT DISTINCT hk_member_h FROM stg_members WHERE member_no = "
-        "'M0007') AND CAST(p.sdts AS DATE) = DATE '{}'"
-    )
-    assert count(out, sql.format("2026-06-01")) == old["phone"]
-    assert count(out, sql.format("2026-06-15")) == new["phone"]
+    assert count(out, AS_OF.format(member="M0007", day="2026-06-01")) == old["phone"]
+    assert count(out, AS_OF.format(member="M0007", day="2026-06-15")) == new["phone"]
+    # one range per change of any of the member's satellites, back to back
+    gaps = ("SELECT COUNT(*) FROM (SELECT valid_to, LEAD(valid_from) OVER (PARTITION BY "
+            "hk_member_h ORDER BY valid_from) AS next FROM pit_member_business) WHERE next IS "
+            "NOT NULL AND next <> valid_to")  # fmt: skip
+    assert count(out, gaps) == 0
+    # the load-time table was built at the run's time: its one snapshot, at the start of the
+    # day, is before the load, so it points to the ghost records only
+    assert count(out, "SELECT COUNT(*) FROM pit_member WHERE hk_sat_member_members <> "
+                 f"'{UNKNOWN_KEY}'") == 0  # fmt: skip
+
+
+def loaded(out: Path, when: str) -> subprocess.CompletedProcess:
+    """dbt build as the load of ``when`` (the raw vault's load time, var load_time)."""
+    done = dbt(out, "build", "--vars", f"{{load_time: '{when}'}}")
+    assert done.returncode == 0, done.stdout[-3000:]
+    return done
 
 
 def test_a_changed_row_is_a_new_satellite_row_on_the_second_load(packages, tmp_path):
     out = project(tmp_path, packages)
-    assert dbt(out, "build", "--vars", "{load_date: '2026-11-30'}").returncode == 0
+    loaded(out, "2026-11-30 09:00:00")
     sats = count(out, "SELECT COUNT(*) FROM sat_member_members_v0")
     hubs = count(out, "SELECT COUNT(*) FROM hub_member")
     links = count(out, "SELECT COUNT(*) FROM nhl_loan")
     pits = count(out, "SELECT COUNT(*) FROM pit_member")
-    # the same files again: nothing new
-    assert dbt(out, "build", "--vars", "{load_date: '2026-11-30'}").returncode == 0
+    # the same files again, a day later: nothing new
+    loaded(out, "2026-12-01 09:00:00")
     assert count(out, "SELECT COUNT(*) FROM sat_member_members_v0") == sats
     # the second load: a member changed phone (a new version row in members.csv)
     path = tmp_path / "library" / "members.csv"
@@ -137,13 +157,85 @@ def test_a_changed_row_is_a_new_satellite_row_on_the_second_load(packages, tmp_p
     row["updated_at"] = "2026-12-01 09:00:00"
     with open(path, "a", newline="", encoding="utf-8") as f:
         csv.DictWriter(f, fieldnames=list(row), lineterminator="\n").writerow(row)
-    assert dbt(out, "build", "--vars", "{load_date: '2026-12-02'}").returncode == 0
+    loaded(out, "2026-12-02 09:00:00")
     assert count(out, "SELECT COUNT(*) FROM sat_member_members_v0") == sats + 1
     assert count(out, "SELECT COUNT(*) FROM hub_member") == hubs
     assert count(out, "SELECT COUNT(*) FROM nhl_loan") == links
     assert count(out, "SELECT COUNT(*) FROM pit_member") > pits  # two more daily snapshots
+    # the load-time table at 1 December: the first load's row (the old phone)
+    known = (
+        "SELECT s.phone FROM pit_member p JOIN sat_member_members s ON s.hk_member_h = "
+        "p.hk_sat_member_members AND s.ldts = p.ldts_sat_member_members WHERE p.hk_member_h = "
+        "(SELECT DISTINCT hk_member_h FROM stg_members WHERE member_no = 'M0012') AND "
+        "CAST(p.sdts AS DATE) = DATE '2026-12-01'"
+    )
+    assert count(out, known) == next(r for r in data if r["member_no"] == "M0012")["phone"]
     current = "SELECT COUNT(*) FROM sat_member_members WHERE is_current AND phone = '020 7946 0999'"
     assert count(out, current) == 1
+
+
+def append(path: Path, **change) -> dict:
+    """Append to a source file a copy of its first row with ``change``; returns the row."""
+    with open(path, newline="", encoding="utf-8") as f:
+        data = list(csv.DictReader(f))
+    row = {**data[0], **change}
+    with open(path, "a", newline="", encoding="utf-8") as f:
+        csv.DictWriter(f, fieldnames=list(row), lineterminator="\n").writerow(row)
+    return row
+
+
+def vault_rows(out: Path, table: str, key: str) -> set[tuple]:
+    """A vault table's rows (ghost records aside), as text."""
+    con = duckdb.connect(str(out / "warehouse.duckdb"), read_only=True)
+    try:
+        con.execute("SET TimeZone = 'UTC'")
+        sql = f"SELECT CAST(COLUMNS(*) AS VARCHAR) FROM {table} WHERE {key} NOT IN {GHOSTS!r}"
+        return set(con.execute(sql).fetchall())
+    finally:
+        con.close()
+
+
+def test_a_back_dated_row_is_loaded_at_its_load_time(packages, tmp_path):
+    """Issue #34: the load date is the load time and the high-water mark is on. A member's
+    version and a loan dated before what is loaded, in a second load, are loaded (at the second
+    load's time, their observed_at kept): the history on business time changes, the one on
+    load time keeps every earlier row, and a third load adds nothing."""
+    out = project(tmp_path, packages)
+    lib = tmp_path / "library"
+    assert not [f for f in (out / "models").rglob("*.sql") if "disable_hwm" in f.read_text()]
+    loaded(out, "2026-11-30 09:00:00")
+    sat_before = vault_rows(out, "sat_member_members_v0", "hk_member_h")
+    loans_before = vault_rows(out, "nhl_loan", "hk_loan_l")
+    current = next(r for r in rows(lib, "members.csv") if r["member_no"] == "M0012")
+    assert current["updated_at"] < "2026-01-01"  # its only version, from 2025
+    # the second load: M0012's phone was another one in mid-2025 (a back-dated version), and
+    # a loan from before every loan loaded
+    first = min(r["loaned_on"] for r in rows(lib, "loans.csv"))
+    late = str(int(first[:4]) - 1) + first[4:]
+    back = append(lib / "members.csv", **{k: current[k] for k in ("member_no", "name", "email",
+                  "joined_on")}, phone="020 7946 0999", updated_at="2025-06-01 08:00:00")  # fmt: skip
+    append(lib / "loans.csv", loan_id="L09001", loaned_on=late)
+    loaded(out, "2026-12-02 09:00:00")
+    sat_after = vault_rows(out, "sat_member_members_v0", "hk_member_h")
+    loans_after = vault_rows(out, "nhl_loan", "hk_loan_l")
+    # the earlier rows are as they were (the history on load time is not rewritten) ...
+    assert sat_before < sat_after and loans_before < loans_after
+    # ... and each new row is the back-dated one, at the second load's time
+    (new,) = sat_after - sat_before
+    assert "020 7946 0999" in new
+    assert any(x.startswith("2026-12-02 09:00:00") for x in new)  # its ldts
+    assert any(x.startswith("2025-06-01 08:00:00") for x in new)  # its observed_at
+    (loan,) = loans_after - loans_before
+    assert late in loan and any(x.startswith("2026-12-02 09:00:00") for x in loan)
+    # on business time, mid-2025 is the back-dated phone, 2026 still the current one
+    assert count(out, AS_OF.format(member="M0012", day="2025-07-01")) == back["phone"]
+    assert count(out, AS_OF.format(member="M0012", day="2026-01-01")) == current["phone"]
+    before = AS_OF.format(member="M0012", day="2025-05-01")
+    assert count(out, f"SELECT COUNT(*) FROM ({before})") == 0  # not yet known
+    # the same files again add nothing
+    loaded(out, "2026-12-03 09:00:00")
+    assert vault_rows(out, "sat_member_members_v0", "hk_member_h") == sat_after
+    assert vault_rows(out, "nhl_loan", "hk_loan_l") == loans_after
 
 
 def test_the_reconciled_links_carry_concilium_s_stable_ids(packages, tmp_path):
@@ -184,7 +276,7 @@ def test_the_generated_project_matches_its_model(built):
     m = load_model(tmp / "library" / "model.toml")
     r = check_dbt(m, out, vault_only=True)  # built without an export: the vault alone
     assert r.violations == []
-    assert r.counts["models"] == 25 and r.counts["tests"] > 40  # loan_entities: export only
+    assert r.counts["models"] == 26 and r.counts["tests"] > 40  # loan_entities: export only
     # MQ06: every check's tests, and how many rows broke each at the last run (counts only)
     rows = data_tests(joined_graph(m, out))
     phone = {(x["kind"], x["failures"]) for x in rows if (x["owner"], x["attribute"]) ==
@@ -247,6 +339,44 @@ def test_a_hand_edit_is_refused_by_name(built, tmp_path):
         "model (it has no meta.concilium): drift; add the element to the model and generate "
         "again, or remove the node",
         "hub 'member': its hub model hub_member has no unique test on its hash key hk_member_h",
+    ]
+
+
+def test_the_point_in_time_tables_are_checked_node_by_node(built, tmp_path):
+    """Issue #34: a hub's point-in-time table on load time and on business time, each saying
+    which; a table that says the other time, or loses a test, is named."""
+    from concilium import cli
+    from concilium.dbt_check import check_dbt
+
+    tmp, out = built
+    edited = tmp_path / "dbt"
+    shutil.copytree(out, edited, ignore=shutil.ignore_patterns("*.duckdb", "target", "logs"))
+    yml = edited / "models" / "business_vault" / "_business_vault.yml"
+    text = yml.read_text(encoding="utf-8")
+    at = text.index('  - name: "pit_member_business"')
+    head, tail = text[:at], text[at:]
+    assert tail.count('concilium_time: "business_time"') == 1
+    tail = tail.replace('concilium_time: "business_time"', 'concilium_time: "load_time"')
+    # drop the not_null test on valid_to (its column keeps its other properties)
+    col = tail.index('      - name: "valid_to"')
+    test = tail.index("        data_tests:\n", col)
+    end = tail.index('  - name: "', test) if '  - name: "' in tail[test:] else len(tail)
+    yml.write_text(head + tail[:test] + tail[end:], encoding="utf-8")
+    model = tmp / "library" / "model.toml"
+    args = ["model", "check", str(model), "--dbt", str(edited), "--parse", "--vault-only"]
+    assert cli.main(args) == 1
+    assert check_dbt(load_model(model), edited, vault_only=True).violations == [
+        "models/business_vault/_business_vault.yml: not what was generated (edited by hand): "
+        "edit the model and generate again",
+        "point-in-time 'pit_member': has not exactly one point-in-time model on business time in "
+        "the dbt project",
+        "point-in-time 'pit_member': has not exactly one point-in-time model on load time in the "
+        "dbt project",
+        "the not_null test on pit_member_business.valid_to: the model generates it, and it is not "
+        "in the project's manifest (removed, renamed or disabled): edit the model and generate "
+        "again",
+        "the point-in-time table pit_member_business: its time is load_time in the project; the "
+        "model generates business_time: edit the model and generate again",
     ]
 
 

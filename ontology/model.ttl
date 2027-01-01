@@ -65,7 +65,27 @@ mdl:GoldenSatellite
 mdl:PointInTime
     a owl:Class ;
     rdfs:label "point-in-time table"@en ;
-    rdfs:comment "A business vault table giving, for a hub, the version of each of its satellites as of a date."@en ;
+    rdfs:comment "A business vault table giving, for a hub, the version of each of its satellites as of a date: on load time (what the warehouse had loaded then) and on business time (what the sources say was true then), one table each."@en ;
+    mdm:answers "MQ07" .
+
+mdl:TimeKind
+    a owl:Class ;
+    rdfs:label "time kind"@en ;
+    rdfs:comment "Which time a history or a point-in-time table answers for: load time (what was known on day X, for audit) or business time (what was true on day X, for metrics and point-in-time questions)."@en ;
+    mdm:answers "MQ07" .
+
+mdl:LoadTime
+    a mdl:TimeKind ;
+    rdfs:label "load time"@en ;
+    skos:notation "load_time" ;
+    rdfs:comment "When the warehouse received a row (processing time): the raw vault's load date, ldts, one instant per load. A row dated in the past arrives at its load time, so a history on load time is never rewritten."@en ;
+    mdm:answers "MQ07" .
+
+mdl:BusinessTime
+    a mdl:TimeKind ;
+    rdfs:label "business time"@en ;
+    skos:notation "business_time" ;
+    rdfs:comment "When a value was true, as its source dates it (the source's observed_at): a late or back-dated row changes a history on business time."@en ;
     mdm:answers "MQ07" .
 
 mdl:Bridge

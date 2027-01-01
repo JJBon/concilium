@@ -15,7 +15,8 @@
 #   and has a relationships test to each;
 # - every satellite has exactly one satellite model, incremental (insert-only), with a
 #   relationships test to its parent's model;
-# - every point-in-time table has exactly one model;
+# - every point-in-time table has exactly one model on load time (datavault4dbt's) and one on
+#   business time (Concilium's), each saying which (dbt:timeKind);
 # - every attribute has its column in its owner's vault model, in the contract type the model
 #   declares (the one cast rule), and every vault model enforces its contract;
 # - every check has its tests: required -> not_null, unique -> unique, values ->
@@ -171,10 +172,28 @@ dbtsh:PointInTimeShape
     sh:targetClass mdl:PointInTime ;
     sh:property [
         sh:path [ sh:inversePath dbt:implements ] ;
-        sh:qualifiedValueShape [ sh:class dbt:Model ; sh:property [ sh:path dbt:role ; sh:hasValue "pit" ] ] ;
+        sh:qualifiedValueShape [ sh:class dbt:Model ;
+            sh:property [ sh:path dbt:role ; sh:hasValue "pit" ] ;
+            sh:property [ sh:path dbt:timeKind ; sh:hasValue mdl:LoadTime ] ] ;
         sh:qualifiedMinCount 1 ;
         sh:qualifiedMaxCount 1 ;
-        sh:message "has not exactly one point-in-time model in the dbt project" ] .
+        sh:message "has not exactly one point-in-time model on load time in the dbt project" ] ;
+    sh:property [
+        sh:path [ sh:inversePath dbt:implements ] ;
+        sh:qualifiedValueShape [ sh:class dbt:Model ;
+            sh:property [ sh:path dbt:role ; sh:hasValue "pit" ] ;
+            sh:property [ sh:path dbt:timeKind ; sh:hasValue mdl:BusinessTime ] ] ;
+        sh:qualifiedMinCount 1 ;
+        sh:qualifiedMaxCount 1 ;
+        sh:message "has not exactly one point-in-time model on business time in the dbt project" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "its point-in-time model {?mname} answers for no time kind (meta.concilium_time: load_time or business_time)" ;
+        sh:select """
+            SELECT $this ?mname WHERE {
+                ?m a dbt:Model ; dbt:implements $this ; dbt:role "pit" ; dbt:name ?mname .
+                FILTER NOT EXISTS { ?m dbt:timeKind ?k . FILTER (?k IN (mdl:LoadTime, mdl:BusinessTime)) }
+            }""" ] .
 
 #################################################################
 # Columns, contracts and tests
