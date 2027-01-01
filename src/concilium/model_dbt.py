@@ -51,8 +51,9 @@ it implements (``model.model_graph``), which ``concilium model check --dbt`` fol
 Only accepted elements (``accepted_by``) are generated, and only when nothing they depend on is
 left out; while an element to be generated has an ``ask`` or is a ``draft``, nothing is written
 and the blocking elements are named, unless ``allow_drafts`` (which also takes elements nobody
-accepted yet, for a first look). Data Vault bridge tables, and metrics on a link's satellite,
-are not generated yet, and are listed as left out. MetricFlow needs no bridge to slice a metric by
+accepted yet, for a first look). Data Vault bridge tables, metrics on a link's satellite and
+information marts (``[[dimensions]]``, ``[[facts]]``, issue #41) are not generated yet, and are
+listed as left out. MetricFlow needs no bridge to slice a metric by
 a hub: a link's semantic model is its bridge (junction) model, with a foreign entity per hub, and
 MetricFlow joins foreign to primary. A metric at one hub's grain sliced by another hub's
 dimension through a link (members by borrowed item category) would be a fan-out MetricFlow
@@ -179,6 +180,9 @@ def plan(model: Model, *, allow_drafts: bool = False) -> Plan:
             "slice by each hub through the link's semantic model; a metric across a link at "
             "another hub's grain needs a rollup, issue #33)"
         )
+    for kind, marts in (("dimension", model.dimensions), ("fact", model.facts)):
+        for e in marts:  # declared and checked (the model shapes), not generated yet
+            left.append(f"{kind} {e.name!r}: information marts are not generated yet (issue #41)")
     reconciled = {lk.name for lk in links if _reconciled_link(model, lk)}
     metrics = []
     for mt in model.metrics:
@@ -235,6 +239,8 @@ def plan(model: Model, *, allow_drafts: bool = False) -> Plan:
         satellites=tuple(sats),
         pits=tuple(pits),
         bridges=(),
+        dimensions=(),
+        facts=(),
         metrics=tuple(metrics),
         checks=tuple(checks),
     )

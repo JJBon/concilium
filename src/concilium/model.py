@@ -4,13 +4,19 @@
     concilium model check model.toml [--rdf model.ttl]
 
 One file per subject area (see docs/modelling.md): ``[model]``, then ``[[sources]]``,
-``[[hubs]]``, ``[[links]]``, ``[[satellites]]``, ``[[business_vault]]``, ``[[metrics]]`` and
-``[[checks]]``. Every element carries ``why``: the measured fact or the question that supports
-it (MQ05). ``ask`` is an open question for the person; ``draft = true`` marks a metric drafted
-from a question, whose meaning no profile can measure; ``accepted_by`` is typed by the person who
-accepted the element. ``one_row_per`` on a link or satellite says what one row of it is (the hubs
-it joins, its parent, its own columns): not a metric's time ``grain``; the generated dbt project
-tests it, and MQ12 answers it from the model alone (issue #40).
+``[[hubs]]``, ``[[links]]``, ``[[satellites]]``, ``[[business_vault]]``, ``[[dimensions]]``,
+``[[facts]]``, ``[[metrics]]`` and ``[[checks]]``. Every element carries ``why``: the measured
+fact or the question that supports it (MQ05). ``ask`` is an open question for the person;
+``draft = true`` marks a metric drafted from a question, whose meaning no profile can measure;
+``accepted_by`` is typed by the person who accepted the element. ``one_row_per`` on a link or
+satellite says what one row of it is (the hubs it joins, its parent, its own columns): not a
+metric's time ``grain``; the generated dbt project tests it, and MQ12 answers it from the model
+alone (issue #40). ``[[dimensions]]`` and
+``[[facts]]`` declare information marts (issue #41): a dimension projects a golden view of one hub
+(its satellites' reconciled attributes), a fact projects one link (its payload, its satellites'
+attributes) at the link's grain, using a dimension for each hub the link joins. They only
+project: no expression, no personal attribute. MQ13 and MQ14 answer them from the model alone;
+nothing is generated for them yet.
 
 Two layers of checks:
 
@@ -54,6 +60,12 @@ LINK_KINDS = ("relationship", "transaction")
 KEY_NORMALISERS = {"id": ("id",)}
 _NORMALISER_TERMS = {"id": "IdentifierNormalForm"}
 GRAINS = ("day", "week", "month", "quarter", "year")
+# how a dimension keeps its hub's changes: type1, the current golden row of each entity; type2,
+# every golden row (valid_from, valid_to: when Concilium's view changed, not business time)
+HISTORIES = ("type1", "type2")
+# the golden views of a model's hubs: every type the model derives has one view, current
+# (concilium.model_store)
+GOLDEN_VIEWS = ("current",)
 SECTIONS = (
     "model",
     "sources",
@@ -61,6 +73,8 @@ SECTIONS = (
     "links",
     "satellites",
     "business_vault",
+    "dimensions",
+    "facts",
     "metrics",
     "checks",
 )
@@ -155,6 +169,30 @@ class Bridge(Element):
 
 
 @dataclass(frozen=True, kw_only=True)
+class Dimension(Element):
+    """An information mart's dimension: one golden view of one hub, projected. Its rows are the
+    hub's entities (by stable entity id); its columns are attributes of the hub's satellites, as
+    the golden view reconciles them (one value per attribute name, whatever satellite it came
+    from). No expression, no personal attribute (the shapes' check)."""
+
+    hub: str
+    view: str = "current"
+    columns: tuple[str, ...] = ()
+    history: str = "type1"
+
+
+@dataclass(frozen=True, kw_only=True)
+class Fact(Element):
+    """An information mart's fact: one link, projected at the link's grain (one row of the
+    fact is one row of the link: its one_row_per). Its columns are the link's payload columns or
+    its satellites' attributes (``satellite.attribute`` where a name is in more than one); it
+    uses a dimension for each hub the link joins, under a role (``fact_roles``)."""
+
+    link: str
+    columns: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
 class Metric(Element):
     question: str
     of_kind: str  # "link" or "satellite"
@@ -191,6 +229,8 @@ class Model:
     checks: tuple[Check, ...]
     path: Path | None = None
     base_dir: Path | None = None  # where the model's relative file paths start
+    dimensions: tuple[Dimension, ...] = ()
+    facts: tuple[Fact, ...] = ()
 
     def source_path(self, source: Source) -> Path:
         p = Path(source.file)
@@ -207,6 +247,8 @@ class Model:
             ("satellite", self.satellites),
             ("point-in-time", self.pits),
             ("bridge", self.bridges),
+            ("dimension", self.dimensions),
+            ("fact", self.facts),
             ("metric", self.metrics),
             ("check", self.checks),
         ):
@@ -343,6 +385,8 @@ def parse_model(data: dict[str, Any], *, base_dir: Path | None = None, path=None
             bc = _common(b, bw)
             bc.setdefault("why", common.get("why", ""))
             bridges.append(Bridge(links=_names(b["links"], f"{bw} links"), **bc))
+    dimensions = tuple(_dimension(d, i) for i, d in enumerate(items("dimensions")))
+    facts = tuple(_fact(d, i) for i, d in enumerate(items("facts")))
     metrics = tuple(_metric(d, i) for i, d in enumerate(items("metrics")))
     checks = tuple(_check(d, i) for i, d in enumerate(items("checks")))
     for kind, group in (
@@ -354,6 +398,8 @@ def parse_model(data: dict[str, Any], *, base_dir: Path | None = None, path=None
         ("check", checks),
         ("point-in-time", pits),
         ("bridge", bridges),
+        ("dimension", dimensions),
+        ("fact", facts),
     ):
         seen: set[str] = set()
         for e in group:
@@ -378,6 +424,8 @@ def parse_model(data: dict[str, Any], *, base_dir: Path | None = None, path=None
         checks=checks,
         path=Path(path) if path else None,
         base_dir=base_dir,
+        dimensions=dimensions,
+        facts=facts,
     )
 
 
@@ -731,6 +779,102 @@ def _metric(d: dict, i: int) -> Metric:
     )
 
 
+_PROJECTION_ONLY = (
+    "a mart only projects the model's columns (no expression, no computed column; measures "
+    "stay in the semantic layer)"
+)
+
+
+def _mart_columns(d: dict, w: str, qualified: bool) -> tuple[str, ...]:
+    """A mart's ``columns``: names, each once (a fact's may be ``satellite.attribute``)."""
+    v = d["columns"]
+    if not isinstance(v, list):
+        raise ConfigError(f"{w} columns: a list of column names (empty for none)")
+    out: list[str] = []
+    seen: dict[str, str] = {}
+    for x in v:
+        s = _str(x, f"{w} columns")
+        parts = s.split(".")
+        if not all(IDENT.match(p) for p in parts) or len(parts) > 2:
+            raise ConfigError(f"{w} columns: {s!r} is not a column name: {_PROJECTION_ONLY}")
+        if len(parts) == 2 and not qualified:
+            raise ConfigError(
+                f"{w} columns: {s!r} names a satellite: a dimension's columns are its hub's "
+                "reconciled attributes, one value per name whatever satellite it came from "
+                "(MQ14 says which), so name the attribute alone"
+            )
+        if parts[-1] in seen:
+            raise ConfigError(f"{w} columns: {s!r} gives the column {parts[-1]!r} twice")
+        seen[parts[-1]] = s
+        out.append(s)
+    return tuple(out)
+
+
+def _dimension(d: dict, i: int) -> Dimension:
+    w = _where("dimensions", d, i)
+    if "one_row_per" in d or "grain" in d:
+        raise ConfigError(
+            f"{w} {'one_row_per' if 'one_row_per' in d else 'grain'}: one row of a dimension is "
+            "one entity of its hub (by stable entity id; with type2 history, one golden row), so "
+            "the dimension declares none"
+        )
+    _keys(d, w, {"name", "hub", "columns"}, {"view", "history"} | _COMMON)
+    history = _str(d.get("history", "type1"), f"{w} history")
+    if history not in HISTORIES:
+        raise ConfigError(f"{w} history: {history!r}; one of {', '.join(HISTORIES)}")
+    return Dimension(
+        hub=_name(d["hub"], f"{w} hub"),
+        view=_name(d.get("view", "current"), f"{w} view"),
+        columns=_mart_columns(d, w, qualified=False),
+        history=history,
+        **_common(d, w),
+    )
+
+
+def _fact(d: dict, i: int) -> Fact:
+    w = _where("facts", d, i)
+    if "one_row_per" in d or "grain" in d:
+        raise ConfigError(
+            f"{w} {'one_row_per' if 'one_row_per' in d else 'grain'}: one row of a fact is one "
+            "row of its link, so the fact declares none: the link's one_row_per says what it is "
+            "(MQ12)"
+        )
+    _keys(d, w, {"name", "link", "columns"}, _COMMON)
+    return Fact(
+        link=_name(d["link"], f"{w} link"),
+        columns=_mart_columns(d, w, qualified=True),
+        **_common(d, w),
+    )
+
+
+@dataclass(frozen=True)
+class FactRole:
+    """One hub a fact's link joins, as the fact uses it: the ``role`` (the hub's name when the
+    link joins it once; the link's ``from`` column when it joins it more than once), the hub,
+    the column and its ``position`` among the link's hubs (1-based), and the model's
+    dimensions of that hub (one, when the model is well formed)."""
+
+    role: str
+    hub: str
+    column: str
+    position: int
+    dimensions: tuple[str, ...]
+
+
+def fact_roles(model: Model, fact: Fact) -> list[FactRole]:
+    """The hubs a fact's link joins, each with its role and the dimensions it can use (none
+    when the link is not in the model)."""
+    link = next((lk for lk in model.links if lk.name == fact.link), None)
+    if link is None:
+        return []
+    out = []
+    for i, (h, c) in enumerate(zip(link.hubs, link.columns, strict=True), start=1):
+        role = h if link.hubs.count(h) == 1 else c
+        dims = tuple(dm.name for dm in model.dimensions if dm.hub == h)
+        out.append(FactRole(role, h, c, i, dims))
+    return out
+
+
 def _check_datatype(d: dict, w: str) -> str | None:
     if "datatype" not in d:
         return None
@@ -948,6 +1092,11 @@ def model_graph(model: Model) -> Graph:
             g.add((n, MDL.whenKeyMissing, Literal(c)))
         if h.entity:
             g.add((n, MDL.entityDefinition, Literal(h.entity)))
+        for v in GOLDEN_VIEWS:  # the golden views Concilium keeps of the hub
+            view = iri("hub", h.name, "view", v)
+            g.add((view, RDF.type, MDM.View))
+            g.add((view, RDFS.label, Literal(v)))
+            g.add((n, MDL.goldenView, view))
 
     for lk in model.links:
         n = iri.link(lk.name)
@@ -998,6 +1147,55 @@ def model_graph(model: Model) -> Graph:
         for lk in b.links:
             g.add((n, MDL.throughLink, iri.link(lk)))
 
+    sats_of: dict[str, list[Satellite]] = {}
+    for s in model.satellites:
+        sats_of.setdefault(s.parent, []).append(s)
+
+    def satellite_attributes(owner: str, col: str) -> list[URIRef]:
+        return [iri.attribute("satellite", s.name, col) for s in sats_of.get(owner, [])
+                if col in s.attributes]  # fmt: skip
+
+    for dm in model.dimensions:
+        n = iri("dimension", dm.name)
+        g.add((n, RDF.type, MDL.Dimension))
+        common(n, dm)
+        g.add((n, MDL.dimensionOf, iri.hub(dm.hub)))
+        g.add((n, MDL.goldenView, iri("hub", dm.hub, "view", dm.view)))
+        g.add((n, MDL.history, Literal(dm.history)))
+        # a column is every satellite attribute of the hub of that name, as the golden view
+        # reconciles them; of none, an IRI with no type (the shapes refuse it)
+        for c in dm.columns:
+            for a in satellite_attributes(dm.hub, c) or [iri("hub", dm.hub, "attribute", c)]:
+                g.add((n, MDL.projects, a))
+
+    links = {lk.name: lk for lk in model.links}
+    for f in model.facts:
+        n = iri("fact", f.name)
+        g.add((n, RDF.type, MDL.Fact))
+        common(n, f)
+        g.add((n, MDL.factOf, iri.link(f.link)))
+        lk = links.get(f.link)
+        # a column is the link's payload column of that name, else its satellites' attribute
+        # (``satellite.attribute``: that satellite's); of none, an IRI with no type
+        for c in f.columns:
+            owner, _, col = c.rpartition(".")
+            if owner:
+                found = [iri.attribute("satellite", owner, col)]
+            elif lk is not None and col in lk.payload:
+                found = [iri.attribute("link", f.link, col)]
+            else:
+                found = satellite_attributes(f.link, col) or [iri.attribute("link", f.link, col)]
+            for a in found:
+                g.add((n, MDL.projects, a))
+        for r in fact_roles(model, f):
+            u = iri("fact", f.name, "reference", str(r.position))
+            g.add((u, RDF.type, MDL.DimensionRole))
+            g.add((u, MDL.role, Literal(r.role)))
+            g.add((u, MDL.reference, iri("link", f.link, "reference", str(r.position))))
+            for dname in r.dimensions:
+                g.add((u, MDL.dimension, iri("dimension", dname)))
+            g.add((n, MDL.usesDimension, u))
+
     for m in model.metrics:
         n = iri("metric", m.name)
         g.add((n, RDF.type, MDL.Metric))
@@ -1040,6 +1238,9 @@ _KIND = {
     MDL.Bridge: "bridge",
     MDL.Metric: "metric",
     MDL.Check: "check",
+    MDL.Dimension: "dimension",
+    MDL.Fact: "fact",
+    MDL.DimensionRole: "role",
     MDL.Attribute: "attribute",
     MDL.Reference: "reference",
     MDL.KeyPart: "key part",
@@ -1082,6 +1283,9 @@ def _describe(g: Graph, node) -> str:
         owner = g.value(predicate=MDL.hasReference, object=node)
         pos = g.value(node, MDL.position)
         return f"reference {pos} of {_describe(g, owner)}"
+    if kind == "role":
+        owner = g.value(predicate=MDL.usesDimension, object=node)
+        return f"role {str(g.value(node, MDL.role))!r} of {_describe(g, owner)}"
     if kind == "column":
         src = g.value(node, MDL.inSource)
         name = src.rstrip("/").rsplit("/", 1)[-1] if src else "?"
