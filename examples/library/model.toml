@@ -52,8 +52,9 @@ kind = "transaction"
 from = { source = "loans", columns = ["member_ref", "item_code"] }
 refers_to = { member_ref = ["members.member_no", "events.attendee_id"] }
 payload = { loan_id = "text", loaned_on = "date", days = "integer", late_fee = "decimal(8,2)" }
+one_row_per = ["member", "item", "loaned_on"]
 answers = ["Q2", "Q3"]
-why = "loans: loan_id is unique on every row (300 of 300), with a date (loaned_on), numbers (days, late_fee) and columns that repeat: events that are never updated; member_ref points to member: 284 of 300 rows of loans (95%) found in members.member_no, 16 of 300 rows of loans (5%) found in events.attendee_id, 100% in any of them; item_code points to item (a code that repeats)"
+why = "loans: loan_id is unique on every row (300 of 300), with a date (loaned_on), numbers (days, late_fee) and columns that repeat: events that are never updated; member_ref points to member: 284 of 300 rows of loans (95%) found in members.member_no, 16 of 300 rows of loans (5%) found in events.attendee_id, 100% in any of them; item_code points to item (a code that repeats); one row per member, item and loaned_on: member_ref + item_code + loaned_on are together unique on all 300 current rows of loans that have them (a sample can be unique by chance: is that what one row is?)"
 ask = "16 rows of loans (5%) point to events.attendee_id, not to members.member_no: are those members too (the hub member includes events), or should those loans be kept apart?"
 
 [[satellites]]
@@ -62,7 +63,8 @@ parent = "member"
 source = "members"
 attributes = { name = "text", phone = "text", joined_on = "date" }
 personal = ["phone"]
-why = "descriptive columns of member in members (name, phone, joined_on), 57 records; 3 of 57 records have more than one version (by updated_at): changed phone on 3, never name, joined_on; phone looks personal (contact or identity): personal, so never a dimension of the semantic layer"
+one_row_per = ["member"]
+why = "descriptive columns of member in members (name, phone, joined_on), 57 records; 3 of 57 records have more than one version (by updated_at): changed phone on 3, never name, joined_on; phone looks personal (contact or identity): personal, so never a dimension of the semantic layer; one row per member: email is unique on all 57 current rows of members that have it (a sample can be unique by chance: is that what one row is?)"
 
 [[satellites]]
 name = "member_events"
@@ -70,7 +72,8 @@ parent = "member"
 source = "events"
 attributes = { name = "text", phone = "text", signed_up_on = "date" }
 personal = ["phone"]
-why = "descriptive columns of member in events (name, phone, signed_up_on), 40 records; phone looks personal (contact or identity): personal, so never a dimension of the semantic layer"
+one_row_per = ["member"]
+why = "descriptive columns of member in events (name, phone, signed_up_on), 40 records; phone looks personal (contact or identity): personal, so never a dimension of the semantic layer; one row per member: email is unique on 35 of 40 current rows of events that have it (a sample can be unique by chance: is that what one row is?)"
 
 [[business_vault]]
 pit = ["member"]
