@@ -152,9 +152,25 @@ def test_mq04_names_the_metricflow_metric_of_each_metric(built):
     rows = [tuple(None if v is None else str(v) for v in r) for r in g.query(query_text("MQ04"))]
     got = {(r[0], r[1], r[2], r[4], r[7], r[8], r[9]) for r in rows}
     assert got == {
-        ("loans_per_month", "count", "loan_id", "Q2", "loans_per_month", "loan_id_count", "loan"),
-        ("average_loan_days", "average", "days", "Q3", "average_loan_days", "days_average", "loan"),
-        ("late_fees", "sum", "late_fee", "Q4", "late_fees", "late_fee_sum", "loan"),
+        (
+            "loans_per_month",
+            "count",
+            "loan_id",
+            "Q2",
+            "loans_per_month",
+            "loan_loan_id_count",
+            "loan",
+        ),
+        (
+            "average_loan_days",
+            "average",
+            "days",
+            "Q3",
+            "average_loan_days",
+            "loan_days_average",
+            "loan",
+        ),
+        ("late_fees", "sum", "late_fee", "Q4", "late_fees", "loan_late_fee_sum", "loan"),
     }
 
 
@@ -198,12 +214,12 @@ def test_a_hand_edit_to_the_semantic_layer_is_refused_by_name(built, tmp_path):
              '          time_granularity: "day"\n'  # fmt: skip
     assert joined in text
     text = text.replace(joined, '      - name: "joined_on"\n        type: "categorical"\n', 1)
-    fee = '      - name: "late_fee_sum"\n        agg: "sum"\n'
+    fee = '      - name: "loan_late_fee_sum"\n        agg: "sum"\n'
     assert fee in text
-    text = text.replace(fee, '      - name: "late_fee_sum"\n        agg: "max"\n', 1)
+    text = text.replace(fee, '      - name: "loan_late_fee_sum"\n        agg: "max"\n', 1)
     text += (
         '\n  - name: "fees_by_hand"\n    label: "fees by hand"\n    type: "simple"\n'
-        '    type_params:\n      measure: "late_fee_sum"\n'
+        '    type_params:\n      measure: "loan_late_fee_sum"\n'
     )
     yml.write_text(text, encoding="utf-8")
     done = _parse(edited, tmp / "dbt" / EXPORT_NAME)
@@ -224,10 +240,10 @@ def test_a_hand_edit_to_the_semantic_layer_is_refused_by_name(built, tmp_path):
         "project; the model generates day" + again,
         "dimension 'joined_on' of semantic model 'member': its type is categorical in the "
         "project; the model generates time" + again,
-        "measure 'late_fee_sum' of semantic model 'loan': its agg is max in the project; the "
+        "measure 'loan_late_fee_sum' of semantic model 'loan': its agg is max in the project; the "
         "model generates sum" + again,
         "metric 'late_fees': its MetricFlow metric late_fees measures the max of late_fee "
-        "(late_fee_sum); the model says the sum of late_fee",
+        "(loan_late_fee_sum); the model says the sum of late_fee",
     ]
 
 
@@ -236,8 +252,8 @@ def test_a_dropped_measure_is_refused_by_name(built, tmp_path):
     edited = _edited(out, tmp_path)
     yml = edited / "models" / "semantic" / "_semantic_models.yml"
     text = yml.read_text(encoding="utf-8")
-    a = text.index('      - name: "days_average"')
-    b = text.index('      - name: "late_fee_sum"')
+    a = text.index('      - name: "loan_days_average"')
+    b = text.index('      - name: "loan_late_fee_sum"')
     m = text.index('  - name: "average_loan_days"')
     n = text.index('  - name: "late_fees"')
     yml.write_text(text[:a] + text[b:m] + text[n:], encoding="utf-8")  # measure and metric
@@ -250,13 +266,13 @@ def test_a_dropped_measure_is_refused_by_name(built, tmp_path):
         "models/semantic/_semantic_models.yml: not what was generated (edited by hand): edit "
         "the model and generate again",
         "MetricFlow metric 'average_loan_days'" + gone,
-        "measure 'days_average' of semantic model 'loan'" + gone,
+        "measure 'loan_days_average' of semantic model 'loan'" + gone,
         "metric 'average_loan_days': has no MetricFlow metric in the dbt project",
     ]
     # a measure dropped while a metric still uses it: dbt (MetricFlow) refuses it by name
     yml.write_text(text[:a] + text[b:], encoding="utf-8")
     done = _parse(edited, tmp / "dbt" / EXPORT_NAME)
-    assert done.returncode != 0 and "days_average" in done.stdout
+    assert done.returncode != 0 and "loan_days_average" in done.stdout
 
 
 def test_without_an_export_the_check_fails_unless_vault_only(built, tmp_path):
@@ -527,7 +543,7 @@ DRIFT = {  # p03, p03b, p07, p16: each changes an answer or what an answer means
     "metric_filter": _set([lambda d: _mt(d, "late_fees"), "filter"],
                           "{{ Dimension('loan__loaned_on') }} >= '2026-06-01'"),
     "measure_filter": _set([lambda d: _mt(d, "late_fees"), "type_params", "measure"],
-                           {"name": "late_fee_sum", "fill_nulls_with": 7}),
+                           {"name": "loan_late_fee_sum", "fill_nulls_with": 7}),
     "entity_expr": _set([lambda d: _sm(d, "loan"), _named("entities", "member"), "expr"],
                         "item_code__entity_id"),
     "dimension_expr": _set([lambda d: _sm(d, "member"), _named("dimensions", "name"), "expr"],
@@ -535,7 +551,7 @@ DRIFT = {  # p03, p03b, p07, p16: each changes an answer or what an answer means
     "metric_grain": _set([lambda d: _mt(d, "late_fees"), "time_granularity"], "year"),
     "dimension_grain": _set([lambda d: _sm(d, "loan"), _named("dimensions", "loaned_on"),
                              "type_params", "time_granularity"], "month"),
-    "non_additive": _set([lambda d: _sm(d, "loan"), _named("measures", "late_fee_sum"),
+    "non_additive": _set([lambda d: _sm(d, "loan"), _named("measures", "loan_late_fee_sum"),
                           "non_additive_dimension"], {"name": "loaned_on"}),
     "borrowed_iri": _set([lambda d: _sm(d, "member"), _named("dimensions", "name"), "config",
                           "meta", "concilium"], "urn:concilium:model:library/link/loan"),

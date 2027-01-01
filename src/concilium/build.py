@@ -12,10 +12,13 @@
 4. **check**: the project against the model, through the ontology (``concilium model check
    --dbt``): vault, reconciled and semantic layers.
 
-It stops at the first step that fails, with a plain message, and prints counts only. The
-project is generated beforehand (``concilium model generate``) and its packages fetched once
-(``dbt deps``, the only step that needs the network). Nothing here decides for a person: open
-items stay open, and are counted.
+Before step 1, the model is checked as ``concilium model generate`` checks it (well formed,
+accepted by a person: issue #36); nothing is loaded from a model that cannot be generated, and
+nothing here accepts an element. It stops at the first step that fails, with a plain message,
+and prints counts only; when dbt or MetricFlow fails, the message shows their first errors
+without a row's values (``tool_errors``, issue #35). The project is generated beforehand
+(``concilium model generate``) and its packages fetched once (``dbt deps``, the only step that
+needs the network). Nothing here decides for a person: open items stay open, and are counted.
 
 **All or nothing.** Steps 2 to 4 work in ``DIR/.concilium-build/``: the export is written there,
 dbt builds a copy of the warehouse there (its own ``target/``), MetricFlow validates that copy,
@@ -58,8 +61,9 @@ def _run(
     from .model_dbt import dbt_env
 
     env = dbt_env(
-        DBT_PROFILES_DIR=str(cwd.resolve()), DBT_SEND_ANONYMOUS_USAGE_STATS="false", **env_extra
-    )
+        DBT_PROFILES_DIR=str(cwd.resolve()), DBT_SEND_ANONYMOUS_USAGE_STATS="false",
+        DBT_USE_COLORS="false", **env_extra,
+    )  # fmt: skip
     env.pop("DBT_PROJECT_DIR", None)
     return subprocess.run(
         cmd, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8",
@@ -161,6 +165,76 @@ def compare_counts(model, counts: dict[tuple[str, str], int], warehouse: Path, d
         con.close()
 
 
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_STAMP = re.compile(r"^\d{2}:\d{2}:\d{2}(?:\.\d+)?  ")  # dbt's time, then its message
+_HEADER = re.compile(r"^(?:\[(ERROR|WARNING)\]|• (ERROR|WARNING)):?\s*(.*)$")
+_GOT = re.compile(r"^Got \d+ results?, configured to (?:fail|warn) if \S+ \d+$")
+_ERROR_CLASS = re.compile(r"^([A-Z][a-z]+(?: [A-Z][a-z]+)* Error)(?:$|:|\s+in\s)")
+# errors about the project's own files (no row is read to parse a project): shown whole
+_PROJECT_ERRORS = ("Parsing Error", "Compilation Error")
+_NOT_SHOWN = "the database's own message is left out: it can quote a row's values"
+
+
+def tool_errors(output: str, limit: int = 6, *, ran: bool = False) -> list[str]:
+    """The first errors in dbt's or MetricFlow's output, one line each, for the build's message
+    (issue #35): what failed and how, never a row's values. While dbt parses the project (until
+    it starts running, ``Concurrency:``; ``ran`` for MetricFlow, which queries the warehouse
+    from the start) its errors are about the project's files and are shown whole, with the
+    warnings that come with a parse error (the cause of a semantic manifest that fails to
+    validate is often only in a warning). Once SQL runs, an error is shown by the node it is in
+    and the names of its error classes (``Runtime Error``, ``Conversion Error``) and test counts
+    (``Got 1 result``): a database's own message can quote a value, so it is left out."""
+    blocks: list[dict[str, Any]] = []
+    cur: dict[str, Any] | None = None
+    for raw in output.splitlines():
+        line = _ANSI.sub("", raw).replace("\r", "")
+        stamp = _STAMP.match(line)
+        body = line[stamp.end() :] if stamp else line  # a line without dbt's time continues one
+        stamped, indented = bool(stamp), body.startswith((" ", "\t"))
+        text = " ".join(body.split())
+        if text.startswith("Concurrency:"):
+            ran = True
+        head = _HEADER.match(text)
+        if head:
+            cur = {"level": head.group(1) or head.group(2), "text": head.group(3),
+                   "details": [], "ran": ran}  # fmt: skip
+            blocks.append(cur)
+        elif cur is not None and text and (indented or not stamped):
+            cur["details"].append(text)
+        elif stamped and text and not indented:
+            cur = None
+    parse_failed = any(b["level"] == "ERROR" and not b["ran"] for b in blocks)
+    out: list[str] = []
+    for b in blocks:
+        if b["level"] == "WARNING" and (b["ran"] or not parse_failed or "for macro" in b["text"]):
+            continue  # a warning that did not fail the build, or a package's own
+        parts, hidden = [b["text"].rstrip(":")], False
+        for d in b["details"]:
+            cls = _ERROR_CLASS.match(d)
+            if _GOT.match(d):
+                parts.append(d)
+            elif cls and (b["ran"] or cls.group(1) not in _PROJECT_ERRORS):
+                if cls.group(1) not in parts:
+                    parts.append(cls.group(1))
+                hidden = hidden or d != cls.group(1)
+            elif not b["ran"]:
+                parts.append(d)
+        line = f"[{b['level']}] " + ": ".join(p for p in parts if p)
+        line += f" ({_NOT_SHOWN})" if hidden else ""
+        if line not in out:
+            out.append(line)
+    errors = [x for x in out if x.startswith("[ERROR]")]
+    warnings = [x for x in out if not x.startswith("[ERROR]")]
+    shown = (warnings + errors)[:limit] if parse_failed else errors[:limit]
+    rest = len(warnings + errors if parse_failed else errors) - len(shown)
+    return shown + ([f"... and {rest} more"] if rest > 0 else [])
+
+
+def _said(tool: str, output: str, **kw) -> str:
+    lines = tool_errors(output, **kw)
+    return f"; {tool} said:\n" + "\n".join(f"  {x}" for x in lines) + "\n" if lines else "; "
+
+
 _RECORD_ID = re.compile(r"""\b(record(?: id)?) (?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")""")
 
 
@@ -209,11 +283,30 @@ def build(
     from .config import ConfigError
     from .engine import DefinitionChanged
     from .model import load_model
-    from .model_dbt import MARKER
+    from .model_dbt import MARKER, GenerateRefused, plan
     from .model_store import load, summary
 
     dbt_dir = Path(dbt_dir)
     export = Path(export) if export else dbt_dir / EXPORT_NAME
+    # the model first (issue #36): well formed, and accepted by a person, as model generate
+    # says; nothing here accepts an element
+    try:
+        m = load_model(model_path)
+    except ConfigError as e:
+        raise BuildFailed("model", str(e)) from None
+    try:
+        plan(m)
+    except GenerateRefused as e:
+        raise BuildFailed(
+            "model",
+            "\n".join(
+                [
+                    f"the model {Path(model_path).name} cannot be built yet "
+                    f"({len(e.reasons)}); nothing was loaded:",
+                    *e.explain(limit=8),
+                ]
+            ),
+        ) from None
     if load_date is not None:
         try:
             if not _DAY.match(load_date):
@@ -223,10 +316,6 @@ def build(
             raise BuildFailed(
                 "load", f"--load-date {load_date!r} is not a day YYYY-MM-DD"
             ) from None
-    try:
-        m = load_model(model_path)
-    except ConfigError as e:
-        raise BuildFailed("load", str(e)) from None
     if not (dbt_dir / MARKER).is_file():
         raise BuildFailed(
             "dbt build",
@@ -330,8 +419,9 @@ def _steps(m, db: Path, work: Path, dbt_dir: Path, export: Path, load_date: str 
             "dbt build",
             ("dbt build failed" if ran.returncode == 1 else "dbt could not build the project")
             + (f" ({len(failed)}: {what})" if failed else "")
-            + f"; run dbt build in {dbt_dir.as_posix()} to see why (the warehouse is the last "
-            "good build's)",
+            + _said("dbt", ran.stdout + ran.stderr)
+            + f"run dbt build in {dbt_dir.as_posix()} for its whole output (the warehouse is "
+            "the last good build's)",
             1 if ran.returncode == 1 else 2,
         )
     try:
@@ -354,8 +444,10 @@ def _steps(m, db: Path, work: Path, dbt_dir: Path, export: Path, load_date: str 
         if mf.returncode != 0:
             raise BuildFailed(
                 "dbt build",
-                "mf validate-configs found errors in the semantic models or metrics; run it in "
-                f"{dbt_dir.as_posix()} after dbt build to see them",
+                "mf validate-configs found errors in the semantic models or metrics"
+                + _said("MetricFlow", mf.stdout + mf.stderr, ran=True)
+                + f"run it in {dbt_dir.as_posix()} after dbt build for its whole output (the "
+                "warehouse is the last good build's)",
                 1,
             )
         checked = "MetricFlow's checks passed"

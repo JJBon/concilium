@@ -658,8 +658,8 @@ def _model(args) -> int:
         except GenerateRefused as e:
             print(f"Nothing was written: the model {Path(args.model).name} cannot be generated "
                   f"yet ({len(e.reasons)}):", file=sys.stderr)  # fmt: skip
-            for r in e.reasons:
-                print(f"  - {r}", file=sys.stderr)
+            for line in e.explain():
+                print(line, file=sys.stderr)
             return 2
         what = "a first look, from drafts" if done["drafts"] else "from accepted elements"
         seeds = f", {done['seeds']} seeds" if done["seeds"] else ""

@@ -13,6 +13,31 @@ A short log of what is done and what is next. Newest first.
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
 
+## 2026-12-31: `concilium build` on a model nobody accepted (#36)
+
+A field test ran `concilium build` on a committed example, a draft, and was told that the
+project was not generated. The build now checks the model first, as `model generate` does, and
+stops before loading anything with the same explanation: how many elements are not accepted,
+the first few, and that a person reviews them and sets `accepted_by` (exit 2, as for an invalid
+model). It never accepts an element. `model generate` ends its list with the same line.
+
+## 2026-12-31: two links with one column name (#35)
+
+A field test on Windows summed a column `amount` on two links: both measures were named
+`amount_sum`, dbt refused the project ("Found measure with name amount_sum in multiple semantic
+models", then "Parsing Error"), and `concilium build` said only "run dbt build ... to see why".
+
+- **Measure names are qualified** by their link (or hub): `<link>_<column>_<aggregation>`, such
+  as `credit_note_amount_sum` and `accrual_amount_sum`; the library's `late_fee_sum` is now
+  `loan_late_fee_sum`. Metric names, what people query, are unchanged. The check
+  (`model check --dbt`) renders the same names, so a project generated before this is drift
+  until it is generated again.
+- **The model check refuses two elements that would give one generated name**, naming both: a
+  dbt model or seed, a MetricFlow semantic model, or a MetricFlow measure, entity or dimension.
+- **A failed build shows what dbt or MetricFlow said**: their first errors, whole while dbt
+  parses the project, and by node and error class once SQL runs (a database's own message can
+  quote a row's values, so it is left out).
+
 ## 2026-12-31: Windows (#19, #20)
 
 A field test on Windows had 13 failures and 9 errors, a traceback when another program held the

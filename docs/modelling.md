@@ -133,7 +133,13 @@ concilium model check model.toml [--data DIR] [--rdf model.ttl]
    model file, or the files of those names in `--data DIR`) are read, no values, and every record
    id, observed_at, key column, link column and attribute the model names must be one of their
    columns. A file that cannot be found is said in a note, and its columns are not checked.
-4. It lists the open questions (`ask`, `draft`) and the elements not yet accepted.
+4. **The generated names**: no two elements may give one name in the generated project: a dbt
+   model or seed (a satellite named `member_golden` and the hub `member`'s golden satellite
+   `sat_member_golden`), a MetricFlow semantic model, or a MetricFlow measure, entity or
+   dimension (MetricFlow refuses a measure name in two semantic models, and one name for two
+   kinds of element). Both elements are named, for example
+   `metric 'credited_per_month': its MetricFlow measure credit_note_amount_sum has the same name as the MetricFlow measure of metric 'accrued_per_month': rename one of them`.
+5. It lists the open questions (`ask`, `draft`) and the elements not yet accepted.
 
 `--rdf` writes the RDF form whole or not at all (a temporary file, then a rename).
 
@@ -330,7 +336,14 @@ count):
 - **A semantic model per link** with reconciled rows: its primary entity the link row, a
   foreign entity per hub it joins (the stable id it points to, named as the hub's entity so
   that MetricFlow joins them), its dates and texts as dimensions, `loaded_at`, and a measure per
-  column and aggregation the metrics use (`late_fee_sum`), in time by the metric's `time`.
+  column and aggregation the metrics use, in time by the metric's `time`. A measure is named
+  after its link and column, `<link>_<column>_<aggregation>` (`loan_late_fee_sum`), since
+  MetricFlow needs measure names unique across semantic models and two links can each have a
+  column `amount` (`credit_note_amount_sum`, `accrual_amount_sum`); the same column summed in
+  another time adds `_by_<time>`. Measures are only the metrics' inputs: what people query, the
+  metric names, stay as the model declares them. (Before issue #35 a measure was
+  `<column>_<aggregation>`, and two links with one column name broke the build; a project
+  generated before then is drift for `model check --dbt` until it is generated again.)
 - **A simple metric per `[[metrics]]` element**: its measure, the question it answers as its
   description, its `grain` as its default grain. A metric on a hub's satellite is refused (by
   `model check` and `generate`): it would measure the golden satellite's current value of every
@@ -370,7 +383,22 @@ concilium build model.toml --db store.duckdb --dbt dbt [--export FILE] [--load-d
 
 One build, in order, stopping at the first step that fails with a plain message (exit 1 when
 dbt or the check found a problem, 2 on an error, 3 when the store stays busy past
-`--busy-timeout`, default 30 s), and printing counts only:
+`--busy-timeout`, default 30 s), and printing counts only.
+
+First, before anything is loaded, the model is checked as `concilium model generate` checks it:
+it must be well formed, and its elements accepted by a person. A model nobody has accepted
+(a draft, as the examples are committed) stops the build with what `generate` says, exit 2:
+
+```
+error: model: the model model.toml cannot be built yet (30); nothing was loaded:
+  - no hub can be generated
+  - source 'customers': not accepted by a person (accepted_by)
+  ...
+  ... and 22 more (concilium model generate lists each one)
+29 elements are not accepted by a person: a person reviews each one and sets accepted_by = "<their name>" on the ones they accept (concilium model check counts them)
+```
+
+The build never accepts an element. Then:
 
 1. **load**: the model's files into the store (`concilium model load`): the engine matches and
    reconciles each hub, keeping people's decisions; open items are counted, never decided;
@@ -378,7 +406,17 @@ dbt or the check found a problem, 2 on an error, 3 when the store stays busy pas
    `dbt/concilium-export.duckdb` (or `--export`), which dbt reads, never the store itself;
 3. **dbt build** with that export (vault, business vault, reconciled, semantic; a failed data
    test stops the build, named, never with its rows), then `mf validate-configs` (skipped, and
-   said, for a model with no metric);
+   said, for a model with no metric). When dbt or MetricFlow fails, the message shows their
+   first errors: whole while dbt parses the project (they are about its files), and once SQL
+   runs, the node and the error's class only (`Runtime Error: Conversion Error`), since a
+   database's own message can quote a row's values:
+
+   ```
+   error: dbt build: dbt could not build the project; dbt said:
+     [WARNING] Found measure with name amount_sum in multiple semantic models with names (['credit_note'])
+     [ERROR] Encountered an error: Parsing Error: Semantic Manifest validation failed.
+   run dbt build in dbt for its whole output (the warehouse is the last good build's)
+   ```
 4. **check**: `concilium model check --dbt`, semantic layer included, and the counts: per
    source, the record ids in staging against the engine's records, and per reconciled link,
    the rows of `<link>_entities` against the engine's records of that link (a mismatch fails
@@ -431,7 +469,7 @@ aggregation was changed or a dimension of the wrong type are named the same way:
 ```
   - MetricFlow metric 'fees_by_hand' (models/semantic/_semantic_models.yml): implements no element of the model (it has no meta.concilium): drift; ...
   - attribute 'joined_on' of satellite 'member_members': its dimension joined_on in the semantic model member is categorical: its datatype date needs a time dimension
-  - metric 'late_fees': its MetricFlow metric late_fees measures the max of late_fee (late_fee_sum); the model says the sum of late_fee
+  - metric 'late_fees': its MetricFlow metric late_fees measures the max of late_fee (loan_late_fee_sum); the model says the sum of late_fee
 ```
 
 and a measure dropped while a metric uses it is refused by `dbt parse` itself, by name.
