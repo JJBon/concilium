@@ -202,7 +202,7 @@ dbtsh:ContractShape
         sh:select """
             SELECT $this WHERE {
                 $this dbt:role ?role ; dbt:contractEnforced false .
-                FILTER (?role IN ("hub", "link", "satellite", "link_satellite"))
+                FILTER (?role IN ("hub", "link", "satellite", "link_satellite", "dimension", "fact"))
             }""" ] .
 
 dbtsh:CheckShape
@@ -550,6 +550,56 @@ dbtsh:MeasureShape
             }""" ] .
 
 #################################################################
+# Information marts (#41, MQ15): generated, with enforced contracts, and checked
+#
+# With an export (the marts read the golden satellites and the reconciled links), every
+# dimension and fact has its dbt model, each version enforcing its contract, and a fact's model
+# tests every role column against the model of the role's dimension (conformed dimensions). Each
+# version, column and test is also compared with what the generator writes, and each built
+# relation with its contract (dbtsh:GeneratedSemanticShape, on dbt:ExpectedNode).
+
+dbtsh:MartShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:Dimension, mdl:Fact ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "has no dbt model in the dbt project (an information mart: dim_<name> or fct_<name>): edit the model and generate again" ;
+        sh:select """
+            SELECT $this WHERE {
+                FILTER EXISTS { ?on a dbt:ExportLayers }
+                FILTER NOT EXISTS { ?m a dbt:Model ; dbt:implements $this ; dbt:role ?r .
+                                    FILTER (?r IN ("dimension", "fact")) }
+            }""" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "its version {?v} ({?rel}) has no column {?n} of the entity id or business key: edit the model and generate again" ;
+        sh:select """
+            SELECT $this ?v ?rel ?n WHERE {
+                $this a mdl:Dimension ; mdl:dimensionOf ?h .
+                ?m a dbt:Model ; dbt:implements $this ; dbt:role "dimension" ; dbt:version ?v ;
+                   dbt:relation ?rel .
+                { BIND ("entity_id" AS ?n) } UNION { ?h mdl:businessKey ?n }
+                FILTER NOT EXISTS { ?m dbt:hasColumn/dbt:name ?n }
+            }""" ] .
+
+dbtsh:MartRoleShape
+    a sh:NodeShape ;
+    sh:targetClass mdl:DimensionRole ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "its fact's model {?rel} has no relationships test from its column to the model of the dimension {?dn}: a fact references each hub through its conformed dimension" ;
+        sh:select """
+            SELECT $this ?rel ?dn WHERE {
+                ?f mdl:usesDimension $this . $this mdl:dimension ?d . ?d rdfs:label ?dn .
+                ?m a dbt:Model ; dbt:implements ?f ; dbt:role "fact" ; dbt:relation ?rel .
+                ?dm a dbt:Model ; dbt:implements ?d ; dbt:role "dimension" .
+                FILTER NOT EXISTS {
+                    ?m dbt:hasColumn ?c . ?c dbt:implements $this .
+                    ?t dbt:onColumn ?c ; dbt:testKind "relationships" ; dbt:refTo ?dm
+                }
+            }""" ] .
+
+#################################################################
 # Drift: every dbt node traces back to an element (MQ11)
 
 dbtsh:TracedShape
@@ -580,20 +630,20 @@ dbtsh:GeneratedSemanticShape
     sh:targetClass dbt:ExpectedNode ;
     sh:sparql [
         sh:prefixes dbtsh:prefixes ;
-        sh:message "the model generates it, and it is not in the project's semantic manifest (removed, renamed or disabled): edit the model and generate again" ;
+        sh:message "the model generates it, and it is not in {?where}: {?todo}" ;
         sh:select """
-            SELECT $this WHERE {
-                $this dbt:nodeKey ?k .
+            SELECT $this ?where ?todo WHERE {
+                $this dbt:nodeKey ?k ; dbt:expectedIn ?where ; dbt:remedy ?todo .
                 FILTER NOT EXISTS { ?f a dbt:FoundNode ; dbt:nodeKey ?k }
             }""" ] ;
     sh:sparql [
         sh:prefixes dbtsh:prefixes ;
-        sh:message "its {?field} is {?got} in the project; the model generates {?want}: edit the model and generate again" ;
+        sh:message "its {?field} is {?got} in {?in}; the model generates {?want}: {?todo}" ;
         sh:select """
-            SELECT $this ?field ?got ?want WHERE {
-                $this dbt:nodeKey ?k ; dbt:hasField ?e .
+            SELECT $this ?field ?got ?in ?want ?todo WHERE {
+                $this dbt:nodeKey ?k ; dbt:remedy ?todo ; dbt:hasField ?e .
                 ?e dbt:fieldName ?field ; dbt:fieldValue ?want .
-                ?f a dbt:FoundNode ; dbt:nodeKey ?k ; dbt:hasField ?x .
+                ?f a dbt:FoundNode ; dbt:nodeKey ?k ; dbt:foundIn ?in ; dbt:hasField ?x .
                 ?x dbt:fieldName ?field ; dbt:fieldValue ?got .
                 FILTER (?got != ?want)
             }""" ] .

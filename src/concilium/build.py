@@ -151,11 +151,14 @@ def engine_counts(engines: dict[str, Any]) -> dict[tuple[str, str], int]:
 
 
 def compare_counts(model, counts: dict[tuple[str, str], int], warehouse: Path, dbt_dir: Path,
-                   export_layers: bool = True) -> list[str]:  # fmt: skip
+                   export_layers: bool = True, entities: dict[str, int] | None = None
+                   ) -> list[str]:  # fmt: skip
     """Where the warehouse does not hold what the engine loaded: per source, the record ids
     of its rows in staging (``prep_<source>``) against the engine's records from it (for each
     hub whose records are its rows, and each link from it); per reconciled link, its rows in
-    ``<link>_entities`` against the engine's records of that link. Counts only."""
+    ``<link>_entities`` against the engine's records of that link; per information mart (its
+    latest version), a dimension's stable entities against the engine's entities of its hub
+    (``entities``), a fact's rows against the engine's records of its link. Counts only."""
     import duckdb
 
     from .backend import quote_ident
@@ -190,9 +193,48 @@ def compare_counts(model, counts: dict[tuple[str, str], int], warehouse: Path, d
                 if e != n:
                     out.append(f"link {lk.name!r}: the engine has {e} records, "
                                f"{lk.name}_entities {n} rows")  # fmt: skip
+            out += _mart_counts(con, m, counts, entities or {}, dbt_dir)
         return out
     finally:
         con.close()
+
+
+def _mart_counts(con, m, counts: dict, entities: dict[str, int], dbt_dir: Path) -> list[str]:
+    """A dimension's stable entities (its current rows) against the engine's entities of its
+    hub; a fact's rows against the rows of its reconciled link (one per hash key for a
+    relationship link), each in the latest version the project records."""
+    import json
+
+    from .backend import quote_ident
+    from .model_dbt import MARKER, Dimension, link_hk, mart_model, mart_relation
+
+    try:
+        marts = json.loads((dbt_dir / MARKER).read_text(encoding="utf-8")).get("marts") or {}
+    except (OSError, ValueError, AttributeError):
+        marts = {}
+    out = []
+    for e in (*m.dimensions, *m.facts):
+        name = mart_model(e)
+        rel = mart_relation(name, (marts.get(name) or {}).get("latest", 1))
+        if isinstance(e, Dimension):
+            if e.hub not in entities:
+                continue
+            where = "valid_to IS NULL" if e.history == "type2" else "TRUE"
+            n = con.execute(
+                f"SELECT COUNT(DISTINCT entity_id) FROM {rel} WHERE {where}"
+            ).fetchone()[0]
+            if n != entities[e.hub]:
+                out.append(f"dimension {e.name!r}: the engine has {entities[e.hub]} entities of "
+                           f"{e.hub}, {rel} {n}")  # fmt: skip
+            continue
+        lk = next(x for x in m.links if x.name == e.link)
+        rows = ("COUNT(*)" if lk.kind == "transaction"
+                else f"COUNT(DISTINCT {quote_ident(link_hk(lk.name))})")  # fmt: skip
+        want = con.execute(f"SELECT {rows} FROM {lk.name}_entities").fetchone()[0]
+        n = con.execute(f"SELECT COUNT(*) FROM {rel}").fetchone()[0]
+        if n != want:
+            out.append(f"fact {e.name!r}: the link {lk.name} has {want} rows, {rel} {n}")
+    return out
 
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -493,11 +535,12 @@ def _steps(m, db: Path, work: Path, dbt_dir: Path, export: Path, load_date: str 
     )
 
     # 4. the project against the model, through the ontology, and the counts
-    r = check_dbt(m, dbt_dir, target=target)
+    r = check_dbt(m, dbt_dir, target=target, warehouse=wh, require_built=True)
     done["check"] = r
     problems = list(r.violations)
     if not problems:
-        problems = compare_counts(m, records_by, wh, dbt_dir)
+        entities = {t: c["entities"] for t, c in (done.get("load") or {}).items()}
+        problems = compare_counts(m, records_by, wh, dbt_dir, entities=entities)
     if problems:
         lines = [f"the dbt project does not match the model ({len(problems)}):"]
         lines += [f"  - {v}" for v in problems]

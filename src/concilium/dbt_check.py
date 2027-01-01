@@ -49,6 +49,20 @@ def _type(t: str | None) -> str | None:
     return " ".join(t.upper().replace(", ", ",").split()).replace(",", ", ") if t else None
 
 
+def _instant(x: Any) -> str:
+    """A deprecation date as one text: in UTC with its offset; one written without an offset
+    (which dbt reads in the local time) says so."""
+    from datetime import UTC, datetime
+
+    try:
+        d = datetime.fromisoformat(str(x))
+    except ValueError:
+        return str(x)
+    if d.tzinfo is None:
+        return d.isoformat() + " (no UTC offset: read in the local time)"
+    return d.astimezone(UTC).isoformat()
+
+
 def manifest_graph(manifest: dict, run_results: dict | None = None) -> Graph:
     """The project's models, columns, sources and tests as RDF (see the module text)."""
     g = Graph()
@@ -89,6 +103,13 @@ def manifest_graph(manifest: dict, run_results: dict | None = None) -> Graph:
         cfg = n.get("config") or {}
         if kind == "model":
             g.add((s, DBT.materialized, Literal(cfg.get("materialized", ""))))
+            g.add((s, DBT.relation, Literal(str(n.get("alias") or n["name"]))))
+            if n.get("version") is not None:  # a model version (an information mart's)
+                g.add((s, DBT.version, Literal(str(n["version"]))))
+                if n.get("latest_version") is not None:
+                    g.add((s, DBT.latestVersion, Literal(str(n["latest_version"]))))
+                if n.get("deprecation_date"):
+                    g.add((s, DBT.deprecationDate, Literal(_instant(n["deprecation_date"]))))
             enforced = bool((cfg.get("contract") or {}).get("enforced"))
             g.add((s, DBT.contractEnforced, Literal(enforced)))
             for d in (n.get("depends_on") or {}).get("nodes", []):
@@ -337,29 +358,218 @@ def _found_iri(key: str) -> URIRef:
     return _iri("semantic_model", rest[0], kind, rest[1])
 
 
+SEMANTIC_MANIFEST = "the project's semantic manifest (removed, renamed or disabled)"
+MANIFEST = "the project's manifest (removed, renamed or disabled)"
+WAREHOUSE = "the warehouse (not built)"
+GENERATE = "edit the model and generate again"
+REBUILD = "build again (concilium build): the relation is not what the project builds"
+
+
 def drift_graph(expected: dict, found: dict) -> Graph:
     """The generated semantic nodes (``dbt:ExpectedNode``) and the parsed ones
     (``dbt:FoundNode``, the IRIs of ``semantic_graph``), each with its key and fields, for the
-    shapes that compare them (``dbtsh:GeneratedSemanticShape``)."""
+    shapes that compare them (``dbtsh:GeneratedNodeShape``)."""
+    found_nodes = [(_found_iri(k), k, f) for k, _kind, _d, f in semantic_nodes(found)]
+    expected_nodes = [(k, d, f) for k, _kind, d, f in semantic_nodes(expected)]
+    return node_graph(expected_nodes, found_nodes, SEMANTIC_MANIFEST)
+
+
+def node_graph(expected: list[tuple[str, str, dict[str, str]]],
+               found: list[tuple[URIRef, str, dict[str, str]]], where: str, *,
+               found_in: str = "the project", remedy: str = GENERATE) -> Graph:  # fmt: skip
+    """Nodes as the generator writes them (``dbt:ExpectedNode``: key, description, fields,
+    where they are looked for, ``dbt:expectedIn``, and what to do when they differ,
+    ``dbt:remedy``) and as the project has them (``dbt:FoundNode``: its IRI, key, fields and
+    where it was found, ``dbt:foundIn``), for the shapes that compare them field by field: a
+    node missing, added or changed is named (``dbtsh:GeneratedSemanticShape``)."""
     from rdflib import BNode
 
     g = Graph()
-    for side, data in (("expected", expected), ("found", found)):
-        for key, _kind, desc, fields in semantic_nodes(data):
-            if side == "expected":
-                node = URIRef("urn:concilium:expected:" + quote(key, safe="/"))
-                g.add((node, RDF.type, DBT.ExpectedNode))
-                g.add((node, DBT.describe, Literal(desc)))
-            else:
-                node = _found_iri(key)
-                g.add((node, RDF.type, DBT.FoundNode))
-            g.add((node, DBT.nodeKey, Literal(key)))
-            for f, v in fields.items():
-                b = BNode()
-                g.add((node, DBT.hasField, b))
-                g.add((b, DBT.fieldName, Literal(f)))
-                g.add((b, DBT.fieldValue, Literal(v)))
+
+    def fields_of(node, fields: dict[str, str]) -> None:
+        for f, v in fields.items():
+            b = BNode()
+            g.add((node, DBT.hasField, b))
+            g.add((b, DBT.fieldName, Literal(f)))
+            g.add((b, DBT.fieldValue, Literal(v)))
+
+    for key, desc, fields in expected:
+        node = URIRef("urn:concilium:expected:" + quote(key, safe="/"))
+        g.add((node, RDF.type, DBT.ExpectedNode))
+        g.add((node, DBT.describe, Literal(desc)))
+        g.add((node, DBT.expectedIn, Literal(where)))
+        g.add((node, DBT.remedy, Literal(remedy)))
+        g.add((node, DBT.nodeKey, Literal(key)))
+        fields_of(node, fields)
+    for node, key, fields in found:
+        g.add((node, RDF.type, DBT.FoundNode))
+        g.add((node, DBT.nodeKey, Literal(key)))
+        g.add((node, DBT.foundIn, Literal(found_in)))
+        fields_of(node, fields)
     return g
+
+
+# ---------------------------------------------------------------------------- information marts
+
+
+def _args(kwargs: dict | None) -> str:
+    return _v({k: v for k, v in (kwargs or {}).items() if k not in ("model", "column_name")})
+
+
+def _mart_fields(cfg: dict, meta: dict, **more: str) -> dict[str, str]:
+    return {**more, "materialized": _v(cfg.get("materialized")),
+            "contract_enforced": _v(bool((cfg.get("contract") or {}).get("enforced"))),
+            "implements": _v(meta.get("concilium")), "role": _v(meta.get("concilium_role"))}  # fmt: skip
+
+
+def _part_fields(data_type: Any, position: int, meta: dict) -> dict[str, str]:
+    return {"data_type": _v(_type(data_type)), "position": str(position),
+            "implements": _v(meta.get("concilium")), "role": _v(meta.get("concilium_role"))}  # fmt: skip
+
+
+def _test_fields(args: dict | None, severity: Any, meta: dict) -> dict[str, str]:
+    return {"arguments": _args(args), "severity": _v(str(severity or "error").lower()),
+            "implements": _v(meta.get("concilium")), "role": _v(meta.get("concilium_role"))}  # fmt: skip
+
+
+def mart_nodes_expected(data: dict) -> list[tuple[str, str, dict[str, str]]]:
+    """The information marts as the generator writes them (``models/marts/_marts.yml``'s data):
+    each version of each mart, its columns and its tests, as (key, description, fields)."""
+    out = []
+    for d in data.get("models") or []:
+        name, cfg = d["name"], d.get("config") or {}
+        meta = cfg.get("meta") or {}
+        for ver in d.get("versions") or []:
+            n = str(ver["v"])
+            rel = f"{name}_v{n}"
+            date = _instant(ver["deprecation_date"]) if ver.get("deprecation_date") else None
+            out.append((f"mart/{name}/v{n}", f"version {n} of the information mart {name} ({rel})",
+                        _mart_fields(cfg, meta, file=f"models/marts/{rel}.sql", relation=rel,
+                                     latest_version=_v(str(d.get("latest_version"))),
+                                     deprecation_date=_v(date))))  # fmt: skip
+            tests: list[tuple[str, str, dict]] = []
+            for i, c in enumerate(ver.get("columns") or []):
+                cm = (c.get("config") or {}).get("meta") or {}
+                out.append((f"mart_column/{name}/v{n}/{c['name']}",
+                            f"column {c['name']!r} of {rel}", _part_fields(c.get("data_type"), i, cm)))  # fmt: skip
+                tests += [
+                    (c["name"], k, v) for t in c.get("data_tests") or [] for k, v in t.items()
+                ]
+            tests += [("*", k, v) for t in ver.get("data_tests") or [] for k, v in t.items()]
+            for col, kind, body in tests:
+                tcfg = (body or {}).get("config") or {}
+                on = rel if col == "*" else f"{rel}.{col}"
+                out.append((f"mart_test/{name}/v{n}/{col}/{kind}", f"the {kind} test on {on}",
+                            _test_fields((body or {}).get("arguments"), tcfg.get("severity"),
+                                         tcfg.get("meta") or {})))  # fmt: skip
+    return out
+
+
+def _is_mart(n: dict) -> bool:
+    path = str(n.get("original_file_path", "")).replace("\\", "/")
+    return path.startswith("models/marts/") or _meta(n).get("concilium_role") in ("dimension",
+                                                                                 "fact")  # fmt: skip
+
+
+def mart_nodes_found(manifest: dict) -> list[tuple[URIRef, str, dict[str, str]]]:
+    """The information marts as dbt parsed them (``target/manifest.json``): every model of the
+    project in ``models/marts`` (or that says it is a mart), its columns and its tests."""
+    project = manifest.get("metadata", {}).get("project_name")
+    nodes = manifest.get("nodes", {})
+    marts = {uid: n for uid, n in nodes.items() if n.get("package_name") == project
+             and n.get("resource_type") == "model" and _is_mart(n)}  # fmt: skip
+    out = []
+    for uid, n in marts.items():
+        name = n["name"]
+        v = "-" if n.get("version") is None else str(n["version"])
+        latest = None if n.get("latest_version") is None else str(n["latest_version"])
+        date = _instant(n["deprecation_date"]) if n.get("deprecation_date") else None
+        out.append((_iri(uid), f"mart/{name}/v{v}", _mart_fields(
+            n.get("config") or {}, _meta(n),
+            file=str(n.get("original_file_path", "")).replace("\\", "/"),
+            relation=str(n.get("alias") or name), latest_version=_v(latest),
+            deprecation_date=_v(date))))  # fmt: skip
+        for i, (cname, c) in enumerate((n.get("columns") or {}).items()):
+            out.append((_iri(uid, "column", cname), f"mart_column/{name}/v{v}/{cname}",
+                        _part_fields(c.get("data_type"), i, _meta(c))))  # fmt: skip
+    for uid, t in nodes.items():
+        if t.get("resource_type") != "test" or t.get("attached_node") not in marts:
+            continue
+        on = marts[t["attached_node"]]
+        v = "-" if on.get("version") is None else str(on["version"])
+        tm = t.get("test_metadata") or {}
+        col = t.get("column_name") or "*"
+        key = f"mart_test/{on['name']}/v{v}/{col}/{tm.get('name') or 'singular'}"
+        out.append((_iri(uid), key, _test_fields(tm.get("kwargs"),
+                                                 (t.get("config") or {}).get("severity"),
+                                                 _meta(t))))  # fmt: skip
+    return out
+
+
+def built_marts(warehouse: str | Path, data: dict, *, require: bool
+                ) -> tuple[list, list, list[str]]:  # fmt: skip
+    """The columns and types each version of each mart has in the warehouse, against its
+    contract: (expected nodes, found nodes, notes). A relation not built is a violation when
+    ``require`` (after a build), a note otherwise (generated, not built yet)."""
+    import duckdb
+
+    expected, found, notes = [], [], []
+    rels = {}
+    for d in data.get("models") or []:
+        for ver in d.get("versions") or []:
+            rel = f"{d['name']}_v{ver['v']}"
+            rels[rel] = [[c["name"], _type(c.get("data_type"))] for c in ver.get("columns") or []]
+    con = duckdb.connect(str(warehouse), read_only=True)
+    try:
+        for rel, cols in rels.items():
+            got = con.execute(
+                "SELECT column_name, data_type FROM information_schema.columns WHERE "
+                "table_schema = 'main' AND table_name = ? ORDER BY ordinal_position", [rel]
+            ).fetchall()  # fmt: skip
+            if not got and not require:
+                notes.append(f"{rel} is not in the warehouse yet: its built columns were not "
+                             "compared (build, then check)")  # fmt: skip
+                continue
+            key = f"built/{rel}"
+            expected.append((key, f"the relation {rel} as built",
+                             {"columns and types": _v(cols)}))  # fmt: skip
+            if got:
+                found.append((URIRef(_NODE + "built/" + quote(rel, safe="")), key,
+                              {"columns and types": _v([[c, _type(t)] for c, t in got])}))  # fmt: skip
+    finally:
+        con.close()
+    return expected, found, notes
+
+
+def _latest_contracts(part: Model, marker: dict | None) -> list[str]:
+    """Where the latest version of a mart in the project is not what the model gives now (the
+    model changed since it was generated): generate again, which adds a version."""
+    from .model import Dimension
+    from .model_dbt import GenerateRefused, mart_contract, mart_model
+
+    have = (marker or {}).get("marts") or {}
+    out = []
+    for e in (*part.dimensions, *part.facts):
+        name = mart_model(e)
+        kind = "dimension" if isinstance(e, Dimension) else "fact"
+        try:
+            want = mart_contract(part, e)
+        except GenerateRefused as x:
+            out += x.reasons
+            continue
+        entry = have.get(name)
+        if not isinstance(entry, dict):
+            continue  # a project from before the marts: the expected nodes say what is missing
+        latest = str(entry.get("latest"))
+        got = ((entry.get("versions") or {}).get(latest) or {}).get("columns") or []
+        if got != want:
+            out.append(
+                f"{kind} {e.name!r}: the model gives {name} the columns "
+                f"{', '.join(f'{c} {t}' for c, t in want)}, and its latest version {latest} in "
+                f"the project has {', '.join(f'{c} {t}' for c, t in got)}: generate again (a new "
+                "version is added beside the old one, which stays until its deprecation date)"
+            )
+    return out
 
 
 @dataclass
@@ -556,13 +766,19 @@ def check_dbt(
     allow_drafts: bool | None = None,
     target: str | Path | None = None,
     vault_only: bool = False,
+    warehouse: str | Path | None = None,
+    require_built: bool = False,
 ) -> DbtCheck:
     """Check the dbt project in ``directory`` (its ``target/manifest.json``, or the one in
     ``target``) against the part of ``model`` that a generation takes (``model_dbt.plan``; with
     the drafts too when the project was generated from them, as its ``concilium-generated.json``
     says): the generated files as they are on disk, and the project as dbt parsed it, through
     the ontology. A project parsed without an export has its golden satellites, reconciled and
-    semantic layers off: that is a violation (they were not checked) unless ``vault_only``."""
+    semantic layers off: that is a violation (they were not checked) unless ``vault_only``.
+    Information marts are compared node by node (each version, column and test) with what the
+    generator writes in the versions the project records; with a ``warehouse``, each version's
+    built relation is compared with its contract too (one not built is a violation with
+    ``require_built``, after a build)."""
     from .model_dbt import MARKER, GenerateRefused, plan
 
     notes = []
@@ -592,9 +808,23 @@ def check_dbt(
             "model and generate again"
             for d in disabled_nodes(manifest)
         ]
-        expected = _expected_semantic(part, directory, marker)
+        try:
+            expected, marts = _expected_semantic(part, directory, marker)
+        except GenerateRefused as e:
+            return DbtCheck([f"the model cannot be generated: {r}" for r in e.reasons],
+                            notes=notes)  # fmt: skip
         for t in drift_graph(expected, read_semantic(directory, target)):
             dg.add(t)
+        violations += _latest_contracts(part, marker)
+        for t in node_graph(mart_nodes_expected(marts), mart_nodes_found(manifest), MANIFEST):
+            dg.add(t)
+        if warehouse is not None and Path(warehouse).is_file():
+            exp, got, more = built_marts(warehouse, marts, require=require_built)
+            notes += more
+            for t in node_graph(exp, got, WAREHOUSE, found_in="the warehouse", remedy=REBUILD):
+                dg.add(t)
+        elif marts.get("models"):
+            notes.append("no warehouse: the marts' built columns were not compared")
     elif not vault_only:
         violations.append(
             "the project was parsed without an export: its golden satellites, reconciled and "
@@ -621,15 +851,20 @@ def check_dbt(
     return DbtCheck(violations, counts, notes)
 
 
-def _expected_semantic(part: Model, directory: str | Path, marker: dict | None) -> dict:
+def _expected_semantic(part: Model, directory: str | Path, marker: dict | None
+                       ) -> tuple[dict, dict]:  # fmt: skip
     """The semantic models and metrics the generator writes for the model, in the semantic
-    manifest's form."""
-    from .model_dbt import render
+    manifest's form, and its information marts (``_marts.yml``'s data), in the versions the
+    project records."""
+    from .model_dbt import MARTS, render
 
     marker = marker or {}
+    versions = marker.get("marts") if isinstance(marker.get("marts"), dict) else None
     _, w = render(part, Path(directory), allow_drafts=bool(marker.get("drafts")),
-                  data_dir=marker.get("data_dir"), seed=bool(marker.get("seed")))  # fmt: skip
-    return yaml_semantics(w.data.get("models/semantic/_semantic_models.yml") or {})
+                  data_dir=marker.get("data_dir"), seed=bool(marker.get("seed")),
+                  versions=versions)  # fmt: skip
+    return (yaml_semantics(w.data.get("models/semantic/_semantic_models.yml") or {}),
+            w.data.get(f"{MARTS}/_marts.yml") or {})  # fmt: skip
 
 
 def joined_graph(model: Model, directory: str | Path, *, allow_drafts: bool = False) -> Graph:
