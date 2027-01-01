@@ -448,10 +448,11 @@ def test_marts_are_elements_a_person_accepts(tmp_path):
 
 
 def test_model_generate_adds_the_marts_and_changes_nothing_else(tmp_path):
-    """The marts are generated (issue #41): their own files, the business key the dimension
-    member shows (its hub has satellites, so its key is no golden value), and the export's
-    member__entities it reads; every other file is the same as without marts, and nothing is
-    left out."""
+    """The marts are generated (issue #41): their own files, and nothing else changes (the key
+    crosswalks are there with or without marts); nothing is left out. The member key (email)
+    is personal, so dim_member shows no key; were it not, the survivor each entity shows would
+    be a model of its own (member_business_key: the hub has satellites, so its key is no
+    golden value)."""
     from concilium.model_dbt import MARKER, generate
 
     plain = load_model(without_marts(accept(tmp_path / "plain")))
@@ -460,22 +461,29 @@ def test_model_generate_adds_the_marts_and_changes_nothing_else(tmp_path):
     a = generate(plain, tmp_path / "dbt-plain", data_dir=tmp_path / "plain")
     b = generate(marts, tmp_path / "dbt-marts", data_dir=tmp_path / "plain")
     assert b["left_out"] == a["left_out"] == []
-    assert b["models"] == a["models"] + 4  # dim_member, dim_item, fct_loan, member_business_key
+    assert b["models"] == a["models"] + 3  # dim_member, dim_item, fct_loan
     assert b["marts"] == {"dim_member": 1, "dim_item": 1, "fct_loan": 1} and a["marts"] == {}
     ma = json.loads((tmp_path / "dbt-plain" / MARKER).read_text(encoding="utf-8"))
     mb = json.loads((tmp_path / "dbt-marts" / MARKER).read_text(encoding="utf-8"))
+    assert {"models/reconciled/member_keys.sql", "models/reconciled/item_keys.sql"} <= set(
+        ma["files"])  # fmt: skip
     added = set(mb["files"]) - set(ma["files"])
     assert added == {
         "models/marts/_marts.yml",
         "models/marts/dim_member_v1.sql",
         "models/marts/dim_item_v1.sql",
         "models/marts/fct_loan_v1.sql",
-        "models/reconciled/member_business_key.sql",
     }
     assert set(ma["files"]) <= set(mb["files"])
-    changed = {f for f in ma["sha256"] if ma["sha256"][f] != mb["sha256"][f]}
-    # the reconciled layer documents member_business_key and the export's member__entities
-    assert changed == {"models/reconciled/_reconciled.yml"}
+    assert {f for f in ma["sha256"] if ma["sha256"][f] != mb["sha256"][f]} == set()
+    # a key that is not personal: the dimension shows the survivor, from member_business_key
+    path = accept(tmp_path / "shown")
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    next(h for h in data["hubs"] if h["name"] == "member").pop("personal")
+    path.write_text(dump_model(data), encoding="utf-8")
+    c = generate(load_model(path), tmp_path / "dbt-shown")
+    assert c["models"] == b["models"] + 1
+    assert (tmp_path / "dbt-shown" / "models/reconciled/member_business_key.sql").is_file()
 
 
 def test_a_mart_that_breaks_a_shape_blocks_generate(tmp_path):

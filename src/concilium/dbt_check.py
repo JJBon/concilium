@@ -419,12 +419,14 @@ def _args(kwargs: dict | None) -> str:
 def _mart_fields(cfg: dict, meta: dict, **more: str) -> dict[str, str]:
     return {**more, "materialized": _v(cfg.get("materialized")),
             "contract_enforced": _v(bool((cfg.get("contract") or {}).get("enforced"))),
-            "implements": _v(meta.get("concilium")), "role": _v(meta.get("concilium_role"))}  # fmt: skip
+            "implements": _v(meta.get("concilium")), "role": _v(meta.get("concilium_role")),
+            "personal": _v(meta.get("concilium_personal"))}  # fmt: skip
 
 
 def _part_fields(data_type: Any, position: int, meta: dict) -> dict[str, str]:
     return {"data_type": _v(_type(data_type)), "position": str(position),
-            "implements": _v(meta.get("concilium")), "role": _v(meta.get("concilium_role"))}  # fmt: skip
+            "implements": _v(meta.get("concilium")), "role": _v(meta.get("concilium_role")),
+            "personal": _v(meta.get("concilium_personal"))}  # fmt: skip
 
 
 def _test_fields(args: dict | None, severity: Any, meta: dict) -> dict[str, str]:
@@ -433,19 +435,25 @@ def _test_fields(args: dict | None, severity: Any, meta: dict) -> dict[str, str]
 
 
 def mart_nodes_expected(data: dict) -> list[tuple[str, str, dict[str, str]]]:
-    """The information marts as the generator writes them (``models/marts/_marts.yml``'s data):
-    each version of each mart, its columns and its tests, as (key, description, fields)."""
+    """The information marts as the generator writes them (``models/marts/_marts.yml``'s data)
+    and the key crosswalks (``<hub>_keys``, unversioned, in ``models/reconciled``): each
+    version of each, its columns and its tests, as (key, description, fields)."""
     out = []
     for d in data.get("models") or []:
         name, cfg = d["name"], d.get("config") or {}
         meta = cfg.get("meta") or {}
-        for ver in d.get("versions") or []:
-            n = str(ver["v"])
-            rel = f"{name}_v{n}"
+        for ver in d.get("versions") or [{**d, "v": None}]:
+            if ver["v"] is None:  # a key crosswalk
+                n, rel, file = "-", name, f"models/reconciled/{name}.sql"
+                what = f"the key crosswalk {name}"
+            else:
+                n = str(ver["v"])
+                rel = f"{name}_v{n}"
+                file, what = f"models/marts/{rel}.sql", f"version {n} of the information mart {name} ({rel})"  # fmt: skip
             date = _instant(ver["deprecation_date"]) if ver.get("deprecation_date") else None
-            out.append((f"mart/{name}/v{n}", f"version {n} of the information mart {name} ({rel})",
-                        _mart_fields(cfg, meta, file=f"models/marts/{rel}.sql", relation=rel,
-                                     latest_version=_v(str(d.get("latest_version"))),
+            latest = None if d.get("latest_version") is None else str(d["latest_version"])
+            out.append((f"mart/{name}/v{n}", what,
+                        _mart_fields(cfg, meta, file=file, relation=rel, latest_version=_v(latest),
                                      deprecation_date=_v(date))))  # fmt: skip
             tests: list[tuple[str, str, dict]] = []
             for i, c in enumerate(ver.get("columns") or []):
@@ -467,8 +475,11 @@ def mart_nodes_expected(data: dict) -> list[tuple[str, str, dict[str, str]]]:
 
 def _is_mart(n: dict) -> bool:
     path = str(n.get("original_file_path", "")).replace("\\", "/")
-    return path.startswith("models/marts/") or _meta(n).get("concilium_role") in ("dimension",
-                                                                                 "fact")  # fmt: skip
+    return path.startswith("models/marts/") or _meta(n).get("concilium_role") in (
+        "dimension",
+        "fact",
+        "key_crosswalk",
+    )
 
 
 def mart_nodes_found(manifest: dict) -> list[tuple[URIRef, str, dict[str, str]]]:
@@ -516,7 +527,7 @@ def built_marts(warehouse: str | Path, data: dict, *, require: bool
     expected, found, notes = [], [], []
     rels = {}
     for d in data.get("models") or []:
-        for ver in d.get("versions") or []:
+        for ver in d.get("versions") or []:  # the marts (a crosswalk has none)
             rel = f"{d['name']}_v{ver['v']}"
             rels[rel] = [[c["name"], _type(c.get("data_type"))] for c in ver.get("columns") or []]
     con = duckdb.connect(str(warehouse), read_only=True)
@@ -863,8 +874,12 @@ def _expected_semantic(part: Model, directory: str | Path, marker: dict | None
     _, w = render(part, Path(directory), allow_drafts=bool(marker.get("drafts")),
                   data_dir=marker.get("data_dir"), seed=bool(marker.get("seed")),
                   versions=versions)  # fmt: skip
+    marts = w.data.get(f"{MARTS}/_marts.yml") or {}
+    crosswalks = [d for d in (w.data.get("models/reconciled/_reconciled.yml") or {}).get("models", [])
+                  if ((d.get("config") or {}).get("meta") or {}).get("concilium_role")
+                  == "key_crosswalk"]  # fmt: skip
     return (yaml_semantics(w.data.get("models/semantic/_semantic_models.yml") or {}),
-            w.data.get(f"{MARTS}/_marts.yml") or {})  # fmt: skip
+            {**marts, "models": [*(marts.get("models") or []), *crosswalks]})  # fmt: skip
 
 
 def joined_graph(model: Model, directory: str | Path, *, allow_drafts: bool = False) -> Graph:

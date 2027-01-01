@@ -316,9 +316,14 @@ def _fees(out: Path, tmp: Path, record_ids: dict[str, str]) -> dict[str, tuple[i
 
 def _mart(out: Path, ids: dict[str, str]) -> dict:
     """What the marts say for these records' members (issue #41): the loans of each in
-    fct_loan_v1, and how many members dim_member_v1 has; they follow the stable ids too."""
+    fct_loan_v1, and how many members dim_member_v1 has; they, and the key crosswalk
+    member_keys, follow the stable ids too."""
     loans = "SELECT COUNT(*) FROM fct_loan_v1 WHERE member_entity_id = ?"
     found = {rid: warehouse(out, loans, [eid])[0][0] for rid, eid in ids.items()}
+    # the key crosswalk follows too: each record's row names the id that holds it now
+    keys = "SELECT entity_id FROM member_keys WHERE record_id = ?"
+    assert {rid: warehouse(out, keys, [rid]) for rid in ids} == {
+        rid: [(eid,)] for rid, eid in ids.items()}  # fmt: skip
     return found | {"dimension": warehouse(out, "SELECT COUNT(*) FROM dim_member_v1")[0][0]}
 
 

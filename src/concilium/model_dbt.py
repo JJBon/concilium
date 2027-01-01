@@ -399,6 +399,8 @@ def generated_names(model: Model) -> list[tuple[str, str, str, str, Any]]:
     for p in model.pits:
         dbt(f"pit_{p.hub}", f"point-in-time {p.name!r}")
     for h in model.hubs:
+        if _crosswalk_possible(model, h):
+            dbt(key_crosswalk_model(h.name), f"hub {h.name!r}")
         if _key_model_needed(model, h):
             dbt(business_key_model(h.name), f"hub {h.name!r}")
     for e in (*model.dimensions, *model.facts):
@@ -1992,7 +1994,7 @@ def _export_tables(m: Model, iri: _Iris) -> list[dict]:
         for t, role in (("golden_current", "export"), ("entity_ids", "export"),
                         ("aliases", "export")):  # fmt: skip
             tables.append({"name": f"{h.name}__{t}", "config": _meta(iri.hub(h.name), role)})
-        if _key_model_needed(m, h):  # each record's entity: the business key's candidates
+        if _crosswalk_possible(m, h):  # each record's entity, for the key crosswalk
             tables.append(
                 {"name": f"{h.name}__entities", "config": _meta(iri.hub(h.name), "export")}
             )
@@ -2132,6 +2134,8 @@ def _reconciled(w: _Writer, m: Model, iri: _Iris) -> None:
             }
         )
     for h in m.hubs:
+        if _crosswalk_possible(m, h):
+            docs.append(_key_crosswalk(w, m, h, iri))
         if _key_model_needed(m, h):
             docs.append(_business_key(w, m, h, iri))
     w.yml(
@@ -2421,7 +2425,14 @@ def _key_in_golden(m: Model, h: Hub) -> bool:
 
 
 def _key_model_needed(m: Model, h: Hub) -> bool:
-    return any(d.hub == h.name for d in m.dimensions) and not _key_in_golden(m, h)
+    """A hub with a dimension that shows a key part (one not personal) its golden satellite
+    does not hold: the survivor is chosen from the key crosswalk (``<hub>_business_key``)."""
+    return (
+        any(d.hub == h.name for d in m.dimensions)
+        and not _key_in_golden(m, h)
+        and any(k not in h.personal for k in h.business_key)
+        and _crosswalk_possible(m, h)
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2455,6 +2466,8 @@ def _available(m: Model, e: Dimension | Fact, iri: _Iris) -> dict[str, MartColum
             add(MartColumn(c, layout[c], d_iri, c, f"g.{c}"))
         in_golden = _key_in_golden(m, h)
         for k in h.business_key:
+            if k in h.personal:  # a personal key part stays in the vault and the crosswalk
+                continue
             expr = f"g.{_qi(k)}" if in_golden else f"k.{_qi(k)}"
             add(MartColumn(k, layout.get(k, "VARCHAR") if in_golden else "VARCHAR",
                            str(iri("hub", h.name, "key", k)), "business_key", expr))  # fmt: skip
@@ -2497,15 +2510,15 @@ def _available(m: Model, e: Dimension | Fact, iri: _Iris) -> dict[str, MartColum
 
 def mart_columns(m: Model, e: Dimension | Fact, iri: _Iris | None = None) -> list[MartColumn]:
     """The columns of the mart as the model gives them now, in order. A dimension: the stable
-    entity id (with type 2, ``valid_from`` and ``valid_to``), the hub's business key, then its
-    columns; a fact: the stable entity id of each hub its link joins, named by role
+    entity id (with type 2, ``valid_from`` and ``valid_to``), the hub's business key (but its
+    personal parts, which stay in the key crosswalk ``<hub>_keys``), then its columns; a fact: the stable entity id of each hub its link joins, named by role
     (``<role>_entity_id``), then its columns."""
     iri = iri or _Iris(m)
     have = _available(m, e, iri)
     if isinstance(e, Dimension):
         h = next(x for x in m.hubs if x.name == e.hub)
         names = ["entity_id", *(("valid_from", "valid_to") if e.history == "type2" else ()),
-                 *h.business_key]  # fmt: skip
+                 *(k for k in h.business_key if k not in h.personal)]  # fmt: skip
         names += [c for c in e.columns if c not in names]
         cols = [have[n] for n in names]
     else:
@@ -2767,9 +2780,113 @@ def _marts(w: _Writer, m: Model, iri: _Iris, versions: dict[str, dict] | None) -
           "its columns")  # fmt: skip
 
 
+KEYS_COLUMNS = ("entity_id", "source", "record_id", "observed_at")
+
+
+def key_crosswalk_model(h: str) -> str:
+    """The key crosswalk of a hub (reconciled layer): every source record's key and entity."""
+    return f"{h}_keys"
+
+
+def _crosswalk_possible(m: Model, h: Hub) -> bool:
+    """A hub whose records the engine can name (each source's record id one column, or a
+    transaction source, whose records are its distinct keys)."""
+    from .model_store import transaction_source
+
+    sources = {x.name: x for x in m.sources}
+    return bool(h.sources) and all(
+        src in sources and (len(sources[src].record_id) == 1 or transaction_source(m, h, src))
+        for src in h.sources
+    )
+
+
+def _key_crosswalk(w: _Writer, m: Model, h: Hub, iri: _Iris) -> dict:
+    """``<hub>_keys``, the key crosswalk: one row per record of the hub (each source's record,
+    its current version; a transaction source's records are its distinct keys, as the engine
+    reads them), with the stable entity id that holds it now (after merges and splits, from
+    the export's ``<hub>__entities``), its source, record id and observed_at, and its business
+    key as the source gives it (trimmed; none for a record keyed by ``when_key_missing``). The
+    crosswalk a consumer uses for every key a source gives an entity; a dimension shows one
+    (``<hub>_business_key``). A personal key part says so in its meta."""
+    from .model_store import transaction_source
+
+    keys = list(h.business_key)
+    clash = sorted(set(keys) & set(KEYS_COLUMNS))
+    if clash:
+        raise GenerateRefused([
+            f"hub {h.name!r}: its business key part {clash[0]!r} is also a column of the key "
+            f"crosswalk {key_crosswalk_model(h.name)} ({', '.join(KEYS_COLUMNS)}): rename it"
+        ])  # fmt: skip
+    ks = ", ".join(_qi(k) for k in keys)
+    parts = []
+    for src in h.sources:
+        s = next(x for x in m.sources if x.name == src)
+        raw = [f"{_clean(_real(s, c))} AS {_qi(k)}"
+               for k, c in zip(keys, h.columns_in(src), strict=True)]  # fmt: skip
+        t = (_cast(_real(s, s.observed_at), "timestamp") if s.observed_at
+             else "CAST(NULL AS TIMESTAMP)")  # fmt: skip
+        rel = f"{{{{ source({_q(m.name)}, {_q(src)}) }}}}"
+        if transaction_source(m, h, src):  # one record per distinct key, as the engine reads it
+            parts.append(
+                f"SELECT {_q(src)} AS source, {_q(src + ':')} || CONCAT_WS('|', {ks}) AS "
+                f"record_id, MAX(observed_at) AS observed_at, {ks}\n    FROM (SELECT {t} AS "
+                f"observed_at, {', '.join(raw)} FROM {rel} AS s) AS x\n    WHERE "
+                + " AND ".join(f"{_qi(k)} IS NOT NULL" for k in keys)
+                + f"\n    GROUP BY {ks}"
+            )
+        else:  # each record id's current row (its latest version)
+            rid = _clean(_real(s, s.record_id[0]))
+            parts.append(
+                f"SELECT {_q(src)} AS source, record_id, observed_at, {ks}\n    FROM (SELECT "
+                f"{rid} AS record_id, {t} AS observed_at, {', '.join(raw)} FROM {rel} AS s) AS x"
+                "\n    WHERE record_id IS NOT NULL\n    QUALIFY ROW_NUMBER() OVER (PARTITION BY "
+                "record_id ORDER BY observed_at DESC NULLS LAST) = 1"
+            )
+    sql = (
+        f"-- hub {h.name}: the key crosswalk, one row per record of its sources ("
+        + ", ".join(h.sources)
+        + "), with the stable entity id\n-- that holds it now (a merge or a split moves it), "
+        "its business key as the source gives it, and when the source said so\nWITH records AS ("
+        "\n    " + "\n    UNION ALL\n    ".join(parts) + "\n)\n"
+        f"SELECT e.entity_id, r.source, r.record_id, {', '.join('r.' + _qi(k) for k in keys)}, "
+        "r.observed_at\nFROM records AS r\n"
+        f"LEFT JOIN {{{{ source('concilium', '{h.name}__entities') }}}} AS e "
+        "ON e.record_id = r.record_id"
+    )
+    w.add(f"models/reconciled/{key_crosswalk_model(h.name)}.sql", sql, "--")
+    h_iri = iri.hub(h.name)
+    personal = [k for k in keys if k in h.personal]
+    cols = [
+        _col("entity_id", h_iri, "entity_id", tests=[_test("not_null", h_iri)]),
+        _col("source", h_iri, "source"),
+        _col("record_id", h_iri, "record_id", tests=[_test("not_null", h_iri)]),
+    ]
+    for k in keys:
+        c = _col(k, iri("hub", h.name, "key", k), "business_key")
+        if k in h.personal:
+            c["config"]["meta"]["concilium_personal"] = True
+        cols.append(c)
+    cols.append(_col("observed_at", h_iri, "observed_at"))
+    t = _test(UNIQUE_ROWS, h_iri, {"columns": ["source", "record_id"]})
+    t[UNIQUE_ROWS]["config"]["meta"]["concilium_role"] = "record_key"
+    return {
+        "name": key_crosswalk_model(h.name),
+        "description": f"hub {h.name}: every source record's business key and the stable entity "
+        "id that holds it now (the key crosswalk)"
+        + (f"; personal: {', '.join(personal)}" if personal else ""),
+        "config": {
+            "materialized": "table",
+            **_meta(h_iri, "key_crosswalk", **({"concilium_personal": True} if personal else {})),
+        },  # fmt: skip
+        "data_tests": [t],
+        "columns": cols,
+    }
+
+
 def _business_key(w: _Writer, m: Model, h: Hub, iri: _Iris) -> dict:
     """``<hub>_business_key``: the business key each stable entity of the hub shows in its
-    dimension, chosen by the survivorship of the hub's attributes (``model_store``):
+    dimension (its parts that are not personal), chosen from the key crosswalk
+    (``<hub>_keys``) by the survivorship of the hub's attributes (``model_store``):
     ``source_precedence`` (the hub's sources in their order), then ``most_recent`` (the
     record's observed_at), each rule applied only while the candidates still differ; candidates
     are compared in the hub's normal form, and the value shown is the chosen record's key as
@@ -2778,53 +2895,29 @@ def _business_key(w: _Writer, m: Model, h: Hub, iri: _Iris) -> dict:
     ``when_key_missing`` gives no candidate. When two keys still differ after both rules (which
     only a person's merge of two records of one source, observed at once, can bring about),
     the key is empty, as a golden value in conflict is."""
-    from .model_store import transaction_source
-
     keys = list(h.business_key)
-    parts = []
-    for i, src in enumerate(h.sources):
-        s = next(x for x in m.sources if x.name == src)
-        cols = h.columns_in(src)
-        raw = [f"{_clean(_real(s, c))} AS {_qi('k_' + k)}" for k, c in zip(keys, cols, strict=True)]
-        norm = [f"{_key_norm(_real(s, c), h, k)} AS {_qi('n_' + k)}"
-                for k, c in zip(keys, cols, strict=True)]  # fmt: skip
-        t = (_cast(_real(s, s.observed_at), "timestamp") if s.observed_at
-             else "CAST(NULL AS TIMESTAMP)")  # fmt: skip
-        ks = ", ".join(_qi("k_" + k) for k in keys)
-        ns = ", ".join(_qi("n_" + k) for k in keys)
-        rel = f"{{{{ source({_q(m.name)}, {_q(src)}) }}}}"
-        if transaction_source(m, h, src):  # one record per distinct key, as the engine reads it
-            parts.append(
-                f"SELECT {i} AS precedence, {_q(src + ':')} || CONCAT_WS('|', {ks}) AS record_id, "
-                f"MAX(observed_at) AS observed_at, {ks}, {ns}\n    FROM (SELECT {t} AS "
-                f"observed_at, {', '.join(raw)}, {', '.join(norm)} FROM {rel} AS s) AS x\n    "
-                f"WHERE {' AND '.join(_qi('k_' + k) + ' IS NOT NULL' for k in keys)}\n    "
-                f"GROUP BY {ks}, {ns}"
-            )
-        else:  # each record id's current row (its latest version)
-            rid = _clean(_real(s, s.record_id[0]))
-            parts.append(
-                f"SELECT {i} AS precedence, record_id, observed_at, {ks}, {ns}\n    FROM (SELECT "
-                f"{rid} AS record_id, {t} AS observed_at, {', '.join(raw)}, {', '.join(norm)} "
-                f"FROM {rel} AS s) AS x\n    WHERE record_id IS NOT NULL\n    QUALIFY "
-                "ROW_NUMBER() OVER (PARTITION BY record_id ORDER BY observed_at DESC NULLS LAST) = 1"
-            )
-    nkey = " || '|' || ".join(f"c.{_qi('n_' + k)}" for k in keys)
-    filled = " AND ".join(f"c.{_qi('n_' + k)} IS NOT NULL" for k in keys)
+    shown = [k for k in keys if k not in h.personal]
+    norm = ", ".join(f"{_key_norm('c.' + _qi(k), h, k)} AS {_qi('n_' + k)}" for k in keys)
+    nkey = " || '|' || ".join(_qi("n_" + k) for k in keys)
+    filled = " AND ".join(f"{_qi('n_' + k)} IS NOT NULL" for k in keys)
+    rank = " ".join(f"WHEN {_q(src)} THEN {i}" for i, src in enumerate(h.sources))
     by = "PARTITION BY entity_id"
-    out = ", ".join(f"CASE WHEN nd = 1 THEN {_qi('k_' + k)} END AS {_qi(k)}" for k in keys)
+    out = ", ".join(f"CASE WHEN nd = 1 THEN {_qi(k)} END AS {_qi(k)}" for k in shown)
     sql = (
         f"-- hub {h.name}: the business key each stable entity shows in its dimension, chosen as the "
         "hub's golden values are:\n-- source_precedence ("
         + ", ".join(h.sources)
         + "), then most_recent, while the candidates (in the hub's normal form) still differ;\n"
         "-- the chosen record's key as its source gives it. Keys that still differ give none (a "
-        "conflict).\nWITH claims AS (\n    "
-        + "\n    UNION ALL\n    ".join(parts)
-        + f"\n), keyed AS (\n    SELECT e.entity_id, c.*, {nkey} AS nkey\n"
-        f"    FROM claims AS c\n    JOIN {{{{ source('concilium', '{h.name}__entities') }}}} AS e "
-        f"ON e.record_id = c.record_id\n    WHERE {filled}\n"
-        f"), r0 AS (\n    SELECT *, MAX(dn) OVER ({by}) AS nd, MIN(precedence) OVER ({by}) AS best\n"
+        "conflict).\nWITH keyed AS (\n    SELECT *, "
+        + nkey
+        + " AS nkey FROM (\n        SELECT c.entity_id, c.record_id, c.observed_at, "
+        f"CASE c.source {rank} END AS precedence,\n            "
+        + ", ".join(f"c.{_qi(k)}" for k in keys)
+        + f", {norm}\n        FROM {{{{ ref('{key_crosswalk_model(h.name)}') }}}} AS c\n"
+        "        WHERE c.entity_id IS NOT NULL\n    ) AS x\n    WHERE "
+        + filled
+        + f"\n), r0 AS (\n    SELECT *, MAX(dn) OVER ({by}) AS nd, MIN(precedence) OVER ({by}) AS best\n"
         f"    FROM (SELECT *, DENSE_RANK() OVER ({by} ORDER BY nkey) AS dn FROM keyed) AS x\n"
         "), c1 AS (  -- source_precedence\n    SELECT * EXCLUDE (dn, nd, best) FROM r0 WHERE nd = 1 "
         "OR precedence = best\n"
@@ -2846,7 +2939,7 @@ def _business_key(w: _Writer, m: Model, h: Hub, iri: _Iris) -> dict:
         "columns": [
             _col("entity_id", h_iri, "entity_id",
                  tests=[_test("unique", h_iri), _test("not_null", h_iri)]),
-            *(_col(k, iri("hub", h.name, "key", k), "business_key") for k in keys),
+            *(_col(k, iri("hub", h.name, "key", k), "business_key") for k in shown),
         ],
     }  # fmt: skip
 

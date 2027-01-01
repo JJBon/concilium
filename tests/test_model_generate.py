@@ -130,7 +130,7 @@ def test_every_node_names_the_element_it_implements(accepted, tmp_path):
             "item": f"{base}hub/item",
         }.get(owner, f"{base}source/{s['name']}")
         assert s["config"]["meta"]["concilium"] == want, s["name"]
-    assert len(models) == 40 and len(tests) > 40
+    assert len(models) == 41 and len(tests) > 40
     # the semantic layer: every semantic model, entity, dimension, measure and metric too
     sem = w.data["models/semantic/_semantic_models.yml"]
     for sm in sem["semantic_models"]:
@@ -219,7 +219,7 @@ def test_cli_generate(tmp_path, capsys):
     out = tmp_path / "dbt"
     assert cli.main(["model", "generate", str(path), "--out", str(out)]) == 0
     text = capsys.readouterr().out
-    assert re.search(r"from accepted elements\): 40 models", text)
+    assert re.search(r"from accepted elements\): 41 models", text)
     assert "left out" not in text  # the information marts are generated too (issue #41)
     draft = tmp_path / "draft"
     args = ["model", "generate", str(LIBRARY / "model.toml"), "--out", str(draft)]

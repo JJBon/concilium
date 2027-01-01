@@ -572,13 +572,15 @@ dbtsh:MartShape
             }""" ] ;
     sh:sparql [
         sh:prefixes dbtsh:prefixes ;
-        sh:message "its version {?v} ({?rel}) has no column {?n} of the entity id or business key: edit the model and generate again" ;
+        sh:message "its version {?v} ({?rel}) has no column {?n} of the entity id or business key (a personal key part is none): edit the model and generate again" ;
         sh:select """
             SELECT $this ?v ?rel ?n WHERE {
                 $this a mdl:Dimension ; mdl:dimensionOf ?h .
                 ?m a dbt:Model ; dbt:implements $this ; dbt:role "dimension" ; dbt:version ?v ;
                    dbt:relation ?rel .
-                { BIND ("entity_id" AS ?n) } UNION { ?h mdl:businessKey ?n }
+                { BIND ("entity_id" AS ?n) }
+                UNION { ?h mdl:hasKeyPart ?p . ?p rdfs:label ?n .
+                        FILTER NOT EXISTS { ?p mdl:personal true } }
                 FILTER NOT EXISTS { ?m dbt:hasColumn/dbt:name ?n }
             }""" ] .
 

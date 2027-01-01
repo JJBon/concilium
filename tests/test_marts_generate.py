@@ -77,15 +77,16 @@ def test_generate_writes_a_versioned_model_per_mart(tmp_path):
     assert member["config"]["materialized"] == "view"
     assert member["config"]["meta"]["concilium"].endswith("/dimension/member")
     (v1,) = member["versions"]
+    # the member key (email) is personal: the dimension shows the stable entity id only
     assert [(c["name"], c["data_type"]) for c in v1["columns"]] == [
         ("entity_id", "VARCHAR"),
-        ("email", "VARCHAR"),
         ("name", "VARCHAR"),
         ("joined_on", "DATE"),
         ("signed_up_on", "DATE"),
     ]
     assert all(c["config"]["meta"]["concilium"] for c in v1["columns"])
     assert "phone" not in {c["name"] for c in v1["columns"]}  # personal in both satellites
+    assert "member_business_key" not in str(w.files)
     key = v1["columns"][0]["data_tests"]
     assert [next(iter(t)) for t in key] == ["unique", "not_null"]
     # the key only hub item: its business key is its golden value
@@ -93,6 +94,18 @@ def test_generate_writes_a_versioned_model_per_mart(tmp_path):
     assert [c["name"] for c in item["columns"]] == ["entity_id", "item_code"]
     assert "sat_item_golden" in w.files["models/marts/dim_item_v1.sql"]
     assert "item_business_key" not in str(w.files)
+    # the key crosswalks: every record's key and entity, a personal key marked so
+    rec = {m["name"]: m for m in w.data["models/reconciled/_reconciled.yml"]["models"]}
+    keys = rec["member_keys"]
+    assert [c["name"] for c in keys["columns"]] == ["entity_id", "source", "record_id", "email",
+                                                   "observed_at"]  # fmt: skip
+    email = next(c for c in keys["columns"] if c["name"] == "email")
+    assert email["config"]["meta"]["concilium_personal"] is True
+    assert keys["config"]["meta"]["concilium_role"] == "key_crosswalk"
+    assert keys["config"]["meta"]["concilium_personal"] is True
+    (unique,) = keys["data_tests"]
+    assert unique["concilium_unique_rows"]["arguments"] == {"columns": ["source", "record_id"]}
+    assert "concilium_personal" not in rec["item_keys"]["config"]["meta"]
     # the fact: each hub it joins by role, then its columns; a relationships test per role
     (loan,) = docs["fct_loan"]["versions"]
     cols = {c["name"]: c for c in loan["columns"]}
@@ -233,7 +246,7 @@ def test_the_marts_are_built_with_one_row_per_entity_and_per_link_row(built):
                           "table_name LIKE 'dim_%' OR table_name LIKE 'fct_%'"))  # fmt: skip
     assert kinds == {"dim_member_v1": "VIEW", "dim_item_v1": "VIEW", "fct_loan_v1": "VIEW"}
     cols = [c for c, *_ in rows(wh, "DESCRIBE dim_member_v1")]
-    assert cols == ["entity_id", "email", "name", "joined_on", "signed_up_on"]
+    assert cols == ["entity_id", "name", "joined_on", "signed_up_on"]  # the key is personal
     entities = {t: c["entities"] for t, c in done["load"].items()}
     assert rows(wh, "SELECT COUNT(*), COUNT(DISTINCT entity_id) FROM dim_member_v1") == [
         (entities["member"], entities["member"])]  # fmt: skip
@@ -253,7 +266,134 @@ def test_the_marts_are_built_with_one_row_per_entity_and_per_link_row(built):
 
 
 @pytest.mark.dbt
-def test_the_business_key_is_the_survivor_of_the_hub_sources(built):
+def test_the_key_crosswalk_has_every_record_and_its_entity(built):
+    """member_keys: one row per record of the hub (57 members, 40 attendees), each with the
+    stable entity id the engine gives it and its key as the source gives it (none for the
+    attendees keyed by name and phone); item_keys: one per item code of the loans."""
+    _, out, _, done = built
+    wh = out / "warehouse.duckdb"
+    export = out / EXPORT_NAME
+    con = duckdb.connect(str(wh), read_only=True)
+    con.execute(f"ATTACH '{export.as_posix()}' AS x (READ_ONLY)")
+    try:
+        assert con.execute("SELECT COUNT(*) FROM member_keys k FULL JOIN x.member__entities e "
+                           "USING (record_id) WHERE k.entity_id IS DISTINCT FROM e.entity_id"
+                           ).fetchone() == (0,)  # fmt: skip
+        by = dict(con.execute("SELECT source, COUNT(*) FROM member_keys GROUP BY 1").fetchall())
+        missing = con.execute("SELECT COUNT(*) FROM member_keys WHERE email IS NULL").fetchone()
+        items = con.execute("SELECT COUNT(*), COUNT(DISTINCT entity_id), MIN(source) FROM "
+                            "item_keys").fetchone()  # fmt: skip
+    finally:
+        con.close()
+    assert by == {"members": 57, "events": 40}
+    assert sum(by.values()) == sum(n for (t, _), n in done["records"].items() if t == "member")
+    assert missing == (5,)  # the attendees keyed by when_key_missing
+    assert items == (done["load"]["item"]["entities"],) * 2 + ("loans",)
+
+
+@pytest.mark.dbt
+def test_the_check_refuses_a_mart_edited_added_or_removed_by_hand(built, tmp_path):
+    _, out, model, _ = built
+    m = load_model(model)
+
+    def check(change) -> list[str]:
+        p = tmp_path / f"p{len(list(tmp_path.iterdir()))}"
+        shutil.copytree(out, p, ignore=shutil.ignore_patterns("target", "logs"))
+        change(p / "models" / "marts")
+        done = dbt(p, "parse", "--vars", export_vars(p / EXPORT_NAME))
+        assert done.returncode == 0, done.stdout[-2000:]
+        return check_dbt(m, p, warehouse=p / "warehouse.duckdb").violations
+
+    def sub(rel, old, new):
+        def go(d: Path):
+            f = d / rel
+            text = f.read_text(encoding="utf-8")
+            assert old in text
+            f.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+        return go
+
+    assert check(lambda d: None) == []
+    v = check(sub("dim_member_v1.sql", "WHERE g.valid_to IS NULL", "WHERE TRUE"))
+    assert v == ["models/marts/dim_member_v1.sql: not what was generated (edited by hand): edit "
+                 "the model and generate again"]  # fmt: skip
+    v = check(lambda d: (d / "dim_extra.sql").write_text("select 1 as x\n", encoding="utf-8"))
+    assert any("dbt model 'dim_extra'" in x and "the model does not generate it" in x for x in v)
+    v = check(sub("_marts.yml", "  - relationships:", "  - not_null:"))
+    assert any("the relationships test on fct_loan_v1.member_entity_id: the model generates it, "
+               "and it is not in the project's manifest" in x for x in v)  # fmt: skip
+    v = check(sub("_marts.yml", "enforced: true", "enforced: false"))
+    assert any("its contract_enforced is false in the project; the model generates true" in x
+               for x in v)  # fmt: skip
+    # the key crosswalk is checked the same way: its personal marker taken off by hand
+    v = check(sub("../reconciled/_reconciled.yml", "concilium_personal: true",
+                  "concilium_personal: false"))  # fmt: skip
+    assert any("member_keys" in x and "its personal is false in the project; the model "
+               "generates true" in x for x in v)  # fmt: skip
+    v = check(lambda d: (d / "dim_item_v1.sql").unlink())
+    assert "dimension 'item': has no dbt model in the dbt project (an information mart: " \
+           "dim_<name> or fct_<name>): edit the model and generate again" in v  # fmt: skip
+
+    def extra_column(d: Path):  # the warehouse holds a relation its contract does not say
+        con = duckdb.connect(str(d.parent.parent / "warehouse.duckdb"))
+        con.execute("CREATE OR REPLACE VIEW dim_item_v1 AS SELECT entity_id, item_code, "
+                    "1 AS extra FROM sat_item_golden WHERE valid_to IS NULL")  # fmt: skip
+        con.close()
+
+    v = check(extra_column)
+    assert len(v) == 1 and v[0].startswith("the relation dim_item_v1 as built: its columns and "
+                                           "types is")  # fmt: skip
+    assert v[0].endswith("in the warehouse; the model generates [[\"entity_id\", \"VARCHAR\"], "
+                         "[\"item_code\", \"VARCHAR\"]]: build again (concilium build): the "
+                         "relation is not what the project builds")  # fmt: skip
+    # the model changed since the project was generated: generate again
+    shutil.copytree(model.parent, tmp_path / "changed")
+    changed = tmp_path / "changed" / "model.toml"
+    edit(changed, lambda d: section(d, "dimensions", "member")["columns"].remove("name"))
+    r = check_dbt(load_model(changed), out)
+    assert any(x.startswith("dimension 'member': the model gives dim_member the columns ")
+               and "generate again" in x for x in r.violations)  # fmt: skip
+
+
+@pytest.mark.dbt
+def test_mq15_names_each_mart_version(built):
+    _, out, model, _ = built
+    g = joined_graph(load_model(model), out)
+    got = [r.asdict() for r in g.query(query_text("MQ15"))]
+    rels = {(str(r["mart"]), str(r["relation"]), str(r["materialized"]), str(r["latest"]))
+            for r in got}  # fmt: skip
+    assert rels == {("member", "dim_member_v1", "view", "1"), ("item", "dim_item_v1", "view", "1"),
+                    ("loan", "fct_loan_v1", "view", "1")}  # fmt: skip
+    member = [str(r["column"]) for r in got if str(r["mart"]) == "member"]
+    assert set(member) == {"entity_id", "name", "joined_on", "signed_up_on"}
+    assert not any("deprecation" in r for r in got)
+
+
+@pytest.mark.dbt
+def test_contract_drift_fails_the_build(built, tmp_path):
+    """A mart's SQL that gives a column its contract does not declare, or another type, fails
+    dbt's contract: nothing is replaced."""
+    tmp, out, model, _ = built
+    p = tmp_path / "dbt"  # beside its library, as the project reads the files from ../library
+    shutil.copytree(model.parent, tmp_path / "library")
+    shutil.copytree(out, p, ignore=shutil.ignore_patterns("target", "logs", "warehouse*"))
+    model = tmp_path / "library" / "model.toml"
+    f = p / "models" / "marts" / "dim_item_v1.sql"
+    f.write_text(f.read_text(encoding="utf-8").replace(
+        'g."item_code" AS "item_code"', 'g."item_code" AS "item_code", 1 AS "extra"'),
+        encoding="utf-8")  # fmt: skip
+    g = p / "models" / "marts" / "fct_loan_v1.sql"
+    g.write_text(g.read_text(encoding="utf-8").replace(
+        'e."days" AS "days"', 'CAST(e."days" AS VARCHAR) AS "days"'), encoding="utf-8")  # fmt: skip
+    with pytest.raises(BuildFailed) as e:
+        build(model, db=tmp_path / "store.duckdb", dbt_dir=p, echo=quiet)
+    assert e.value.step == "dbt build"
+    text = str(e.value)
+    assert "dim_item" in text and "fct_loan" in text
+    assert not (p / "warehouse.duckdb").exists()
+
+
+def _business_key_is_the_survivor(tmp: Path, out: Path) -> None:
     """As the engine reconciles a golden value: while the records' keys differ (in the normal
     form), source_precedence (members before events), then most_recent; the text shown is the
     latest agreeing record's, as its source gives it (trimmed). So an entity whose records all
@@ -261,14 +401,17 @@ def test_the_business_key_is_the_survivor_of_the_hub_sources(built):
     case, is later than her members record)."""
     import csv
 
-    tmp, out, _, _ = built
     wh = out / "warehouse.duckdb"
     export = out / EXPORT_NAME
     con = duckdb.connect(str(wh), read_only=True)
     con.execute(f"ATTACH '{export.as_posix()}' AS x (READ_ONLY)")
     try:
         entity = dict(con.execute("SELECT record_id, entity_id FROM x.member__entities").fetchall())
-        shown = dict(con.execute("SELECT entity_id, email FROM dim_member_v1").fetchall())
+        shown = dict(
+            con.execute(
+                "SELECT entity_id, email FROM dim_member_v1 WHERE valid_to IS NULL"
+            ).fetchall()
+        )
     finally:
         con.close()
 
@@ -314,109 +457,14 @@ def test_the_business_key_is_the_survivor_of_the_hub_sources(built):
 
 
 @pytest.mark.dbt
-def test_the_check_refuses_a_mart_edited_added_or_removed_by_hand(built, tmp_path):
-    _, out, model, _ = built
-    m = load_model(model)
-
-    def check(change) -> list[str]:
-        p = tmp_path / f"p{len(list(tmp_path.iterdir()))}"
-        shutil.copytree(out, p, ignore=shutil.ignore_patterns("target", "logs"))
-        change(p / "models" / "marts")
-        done = dbt(p, "parse", "--vars", export_vars(p / EXPORT_NAME))
-        assert done.returncode == 0, done.stdout[-2000:]
-        return check_dbt(m, p, warehouse=p / "warehouse.duckdb").violations
-
-    def sub(rel, old, new):
-        def go(d: Path):
-            f = d / rel
-            text = f.read_text(encoding="utf-8")
-            assert old in text
-            f.write_text(text.replace(old, new, 1), encoding="utf-8")
-
-        return go
-
-    assert check(lambda d: None) == []
-    v = check(sub("dim_member_v1.sql", "WHERE g.valid_to IS NULL", "WHERE TRUE"))
-    assert v == ["models/marts/dim_member_v1.sql: not what was generated (edited by hand): edit "
-                 "the model and generate again"]  # fmt: skip
-    v = check(lambda d: (d / "dim_extra.sql").write_text("select 1 as x\n", encoding="utf-8"))
-    assert any("dbt model 'dim_extra'" in x and "the model does not generate it" in x for x in v)
-    v = check(sub("_marts.yml", "  - relationships:", "  - not_null:"))
-    assert any("the relationships test on fct_loan_v1.member_entity_id: the model generates it, "
-               "and it is not in the project's manifest" in x for x in v)  # fmt: skip
-    v = check(sub("_marts.yml", "enforced: true", "enforced: false"))
-    assert any("its contract_enforced is false in the project; the model generates true" in x
-               for x in v)  # fmt: skip
-    v = check(lambda d: (d / "dim_item_v1.sql").unlink())
-    assert "dimension 'item': has no dbt model in the dbt project (an information mart: " \
-           "dim_<name> or fct_<name>): edit the model and generate again" in v  # fmt: skip
-
-    def extra_column(d: Path):  # the warehouse holds a relation its contract does not say
-        con = duckdb.connect(str(d.parent.parent / "warehouse.duckdb"))
-        con.execute("CREATE OR REPLACE VIEW dim_item_v1 AS SELECT entity_id, item_code, "
-                    "1 AS extra FROM sat_item_golden WHERE valid_to IS NULL")  # fmt: skip
-        con.close()
-
-    v = check(extra_column)
-    assert len(v) == 1 and v[0].startswith("the relation dim_item_v1 as built: its columns and "
-                                           "types is")  # fmt: skip
-    assert v[0].endswith("in the warehouse; the model generates [[\"entity_id\", \"VARCHAR\"], "
-                         "[\"item_code\", \"VARCHAR\"]]: build again (concilium build): the "
-                         "relation is not what the project builds")  # fmt: skip
-    # the model changed since the project was generated: generate again
-    shutil.copytree(model.parent, tmp_path / "changed")
-    changed = tmp_path / "changed" / "model.toml"
-    edit(changed, lambda d: section(d, "dimensions", "member")["columns"].remove("name"))
-    r = check_dbt(load_model(changed), out)
-    assert any(x.startswith("dimension 'member': the model gives dim_member the columns ")
-               and "generate again" in x for x in r.violations)  # fmt: skip
-
-
-@pytest.mark.dbt
-def test_mq15_names_each_mart_version(built):
-    _, out, model, _ = built
-    g = joined_graph(load_model(model), out)
-    got = [r.asdict() for r in g.query(query_text("MQ15"))]
-    rels = {(str(r["mart"]), str(r["relation"]), str(r["materialized"]), str(r["latest"]))
-            for r in got}  # fmt: skip
-    assert rels == {("member", "dim_member_v1", "view", "1"), ("item", "dim_item_v1", "view", "1"),
-                    ("loan", "fct_loan_v1", "view", "1")}  # fmt: skip
-    member = [str(r["column"]) for r in got if str(r["mart"]) == "member"]
-    assert set(member) == {"entity_id", "email", "name", "joined_on", "signed_up_on"}
-    assert not any("deprecation" in r for r in got)
-
-
-@pytest.mark.dbt
-def test_contract_drift_fails_the_build(built, tmp_path):
-    """A mart's SQL that gives a column its contract does not declare, or another type, fails
-    dbt's contract: nothing is replaced."""
-    tmp, out, model, _ = built
-    p = tmp_path / "dbt"  # beside its library, as the project reads the files from ../library
-    shutil.copytree(model.parent, tmp_path / "library")
-    shutil.copytree(out, p, ignore=shutil.ignore_patterns("target", "logs", "warehouse*"))
-    model = tmp_path / "library" / "model.toml"
-    f = p / "models" / "marts" / "dim_item_v1.sql"
-    f.write_text(f.read_text(encoding="utf-8").replace(
-        'g."item_code" AS "item_code"', 'g."item_code" AS "item_code", 1 AS "extra"'),
-        encoding="utf-8")  # fmt: skip
-    g = p / "models" / "marts" / "fct_loan_v1.sql"
-    g.write_text(g.read_text(encoding="utf-8").replace(
-        'e."days" AS "days"', 'CAST(e."days" AS VARCHAR) AS "days"'), encoding="utf-8")  # fmt: skip
-    with pytest.raises(BuildFailed) as e:
-        build(model, db=tmp_path / "store.duckdb", dbt_dir=p, echo=quiet)
-    assert e.value.step == "dbt build"
-    text = str(e.value)
-    assert "dim_item" in text and "fct_loan" in text
-    assert not (p / "warehouse.duckdb").exists()
-
-
-@pytest.mark.dbt
 def test_type2_table_and_a_second_version_build(packages, tmp_path):
-    """A type 2 dimension (a row per golden row, keyed by entity id and valid_from), a fact
-    built as a table, and, after a model change, version 2 beside version 1: both built, the
-    fact's relationships test against the latest."""
+    """A type 2 dimension (a row per golden row, keyed by entity id and valid_from) whose key
+    is not personal (so it shows the survivor), a fact built as a table, and, after a model
+    change, version 2 beside version 1: both built, the fact's relationships test against the
+    latest."""
     lib = tmp_path / "library"
     path = accept(lib)
+    edit(path, lambda d: section(d, "hubs", "member").pop("personal"))
     edit(path, lambda d: section(d, "dimensions", "member").update(history="type2"))
     edit(path, lambda d: section(d, "facts", "loan").update(materialized="table"))
     out = tmp_path / "dbt"
@@ -426,6 +474,7 @@ def test_type2_table_and_a_second_version_build(packages, tmp_path):
     wh = out / "warehouse.duckdb"
     cols = [c for c, *_ in rows(wh, "DESCRIBE dim_member_v1")]
     assert cols[:4] == ["entity_id", "valid_from", "valid_to", "email"]
+    _business_key_is_the_survivor(tmp_path, out)
     n, current = rows(wh, "SELECT COUNT(*), COUNT(DISTINCT entity_id) FILTER (WHERE valid_to "
                           "IS NULL) FROM dim_member_v1")[0]  # fmt: skip
     assert current == done["load"]["member"]["entities"] and n >= current
@@ -464,3 +513,6 @@ def test_the_invoices_marts_build_end_to_end(packages, tmp_path):
     cols = [c for c, *_ in rows(wh, "DESCRIBE fct_invoice_line_v1")]
     assert cols[:2] == ["invoice_entity_id", "item_entity_id"]
     assert [c for c, *_ in rows(wh, "DESCRIBE dim_customer_v1")][:2] == ["entity_id", "tax_id"]
+    for h in ("customer", "invoice", "item"):  # every record in its key crosswalk
+        n = sum(v for (t, _), v in built["records"].items() if t == h)
+        assert rows(wh, f"SELECT COUNT(*), COUNT(entity_id) FROM {h}_keys") == [(n, n)], h
