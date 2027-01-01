@@ -268,7 +268,11 @@ def test_a_link_satellite_attribute_is_named_by_satellite_where_two_have_it():
     contains_all(f["why"], ["2 personal columns left out (late_fee, loan_web.channel)"])
     data["satellites"] += sats
     data["facts"] = [f]
-    assert check_model(parse_model(data, base_dir=LIBRARY)).violations == []
+    # the metric on late_fee is refused now (piece 4: no metric on a personal column), the rest pass
+    assert check_model(parse_model(data, base_dir=LIBRARY)).violations == [
+        "metric 'late_fees': measures late_fee, which is personal: a personal column is never in "
+        "a mart, so no metric measures it; measure another column"
+    ]
 
 
 def test_a_draft_without_one_row_per_says_the_fact_has_the_links_rows():

@@ -78,7 +78,7 @@ mdl:Metric
     a owl:Class ;
     rdfs:label "metric"@en ;
     rdfs:comment "A governed metric (defined in MetricFlow) that answers a competency question of the model, from one measure."@en ;
-    mdm:answers "MQ04" .
+    mdm:answers "MQ04", "MQ16" .
 
 mdl:Attribute
     a owl:Class ;
@@ -349,7 +349,7 @@ mdl:measure
     rdfs:range mdl:Attribute ;
     rdfs:label "measure"@en ;
     rdfs:comment "The attribute a metric aggregates: a column of a transaction link or a satellite."@en ;
-    mdm:answers "MQ04" .
+    mdm:answers "MQ04", "MQ16" .
 
 #################################################################
 # Datatype properties
@@ -373,7 +373,7 @@ mdl:timeDimension
     rdfs:range mdl:Attribute ;
     rdfs:label "time dimension"@en ;
     rdfs:comment "The date or timestamp attribute a metric is placed in time by."@en ;
-    mdm:answers "MQ04" .
+    mdm:answers "MQ04", "MQ16" .
 
 #################################################################
 # Datatype properties
@@ -397,7 +397,7 @@ mdl:groupBy
     rdfs:range mdl:Hub ;
     rdfs:label "group by"@en ;
     rdfs:comment "A hub the question asks the metric by."@en ;
-    mdm:answers "MQ04" .
+    mdm:answers "MQ04", "MQ16" .
 
 mdl:throughLink
     a owl:ObjectProperty ;
@@ -502,13 +502,13 @@ mdl:Dimension
     a owl:Class ;
     rdfs:label "dimension"@en ;
     rdfs:comment "An information mart's dimension: one golden view of one hub, projected. One row per entity of the hub (by stable entity id; with type 2 history, per change of Concilium's view); its columns are attributes of the hub's satellites as the golden view reconciles them. No expression and no personal attribute. Facts that use the hub use this one dimension (conformed)."@en ;
-    mdm:answers "MQ13", "MQ14" .
+    mdm:answers "MQ13", "MQ14", "MQ16" .
 
 mdl:Fact
     a owl:Class ;
     rdfs:label "fact"@en ;
     rdfs:comment "An information mart's fact: one link, projected at the link's grain (one row of the fact is one row of the link, its mdl:oneRowPer). Its columns are the link's payload columns or its satellites' attributes, and it uses a dimension for each hub the link joins. No expression: measures stay in the semantic layer."@en ;
-    mdm:answers "MQ13", "MQ14" .
+    mdm:answers "MQ13", "MQ14", "MQ16" .
 
 mdl:DimensionRole
     a owl:Class ;
@@ -522,7 +522,7 @@ mdl:dimensionOf
     rdfs:range mdl:Hub ;
     rdfs:label "dimension of"@en ;
     rdfs:comment "The hub a dimension projects."@en ;
-    mdm:answers "MQ13", "MQ14" .
+    mdm:answers "MQ13", "MQ14", "MQ16" .
 
 mdl:goldenView
     a owl:ObjectProperty ;

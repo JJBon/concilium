@@ -4,14 +4,17 @@
 # the id that holds its records now: itself, or the id that absorbed it in a merge); each link
 # that points to it, with the reconciled model (?linkRows) and the column (?entityColumn) whose
 # stable id each row follows, so that a merge or a split moves the row with nothing recomputed;
-# and each metric whose results follow, through the entity (?entity) of the link's semantic
-# model (?semanticModel) that joins the hub's on the stable id. The rows stay in the warehouse.
+# the fact of that link (?fact, its mart fct_<name>) with the role column (?factColumn) that
+# holds the same stable id; and each metric whose results follow, through the entity (?entity)
+# of the fact's semantic model (?semanticModel) that joins the dimension's on the stable id.
+# The rows stay in the warehouse.
 # Parameters: ?hub (optional)
 PREFIX mdl: <https://w3id.org/concilium/model#>
 PREFIX dbt: <https://w3id.org/concilium/dbt#>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 
-SELECT DISTINCT ?hub ?ids ?current ?link ?linkRows ?entityColumn ?metric ?semanticModel ?entity
+SELECT DISTINCT ?hub ?ids ?current ?link ?linkRows ?entityColumn ?fact ?factColumn ?metric
+       ?semanticModel ?entity
 WHERE {
   ?h a mdl:Hub ; rdfs:label ?hub .
   OPTIONAL {
@@ -27,10 +30,16 @@ WHERE {
       ?ec dbt:implements ?r ; dbt:role "entity_id" ; dbt:name ?entityColumn .
     }
     OPTIONAL {
-      ?sm a dbt:SemanticModel ; dbt:implements ?l ; dbt:name ?semanticModel ;
-          dbt:hasEntity ?fe ; dbt:hasMeasure ?ms .
-      ?fe dbt:implements ?r ; dbt:entityType "foreign" ; dbt:name ?entity .
-      ?mm a dbt:Metric ; dbt:usesMeasure ?ms ; dbt:name ?metric .
+      ?f a mdl:Fact ; mdl:factOf ?l ; mdl:usesDimension ?u . ?u mdl:reference ?r .
+      ?fm a dbt:Model ; dbt:implements ?f ; dbt:role "fact" ; dbt:name ?fact ; dbt:version ?v ;
+          dbt:latestVersion ?v ; dbt:hasColumn ?fc .
+      ?fc dbt:implements ?u ; dbt:name ?factColumn .
+      OPTIONAL {
+        ?sm a dbt:SemanticModel ; dbt:implements ?f ; dbt:name ?semanticModel ;
+            dbt:hasEntity ?fe ; dbt:hasMeasure ?ms .
+        ?fe dbt:implements ?u ; dbt:entityType "foreign" ; dbt:name ?entity .
+        ?mm a dbt:Metric ; dbt:usesMeasure ?ms ; dbt:name ?metric .
+      }
     }
   }
 }

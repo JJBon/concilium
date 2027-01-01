@@ -82,12 +82,12 @@ The three metrics are drafts too: accepting them confirms the drafted measure (Q
 ```bash
 concilium model generate .mdm-tutor/library/model.toml --out .mdm-tutor/library/dbt --seed
 ```
-<!-- expect: (from accepted elements): 41 models, 3 seeds -->
+<!-- expect: (from accepted elements): 35 models, 3 seeds -->
 
 `--seed` copies the three files into the project's `seeds/`, for `dbt seed`: the project holds
-its sample data, and its sources point at the seeded tables. 13 of the 41 models (the golden
-satellites, the reconciled, the semantic ones and the marts) are built from Concilium's export,
-and stay off until step 6 gives them one.
+its sample data, and its sources point at the seeded tables. 10 of the 35 models (the golden
+satellites, the reconciled ones and the marts) are built from Concilium's export, and stay off
+until step 6 gives them one.
 
 The draft also proposed three **information marts**, for people who query tables directly: a
 dimension per hub (`member`, with its satellites' attributes but the personal `phone`; `item`,
@@ -98,6 +98,10 @@ key, an email, is personal (the draft said so), so `dim_member` shows the stable
 the member's attributes, not the email; every record's key is in the key crosswalk
 `member_keys`. `dim_item` shows the item code. The fact has the stable entity id of each member
 and item (`member_entity_id`, `item_entity_id`).
+
+The marts are also where the metrics come from: MetricFlow's semantic models are on them, one
+per mart (`member` and `item` on the dimensions, `loan` on the fact, with its measures), so a
+person who queries `fct_loan_v1` in SQL and a person who asks MetricFlow read the same rows.
 
 ### 3. Build the vault with dbt
 
@@ -269,10 +273,11 @@ concilium build .mdm-tutor/library/model.toml --db .mdm-tutor/library/store.duck
 ```
 <!-- expect: 1/4 load: 505 records of 3 types -->
 <!-- expect: MetricFlow's checks passed -->
-<!-- expect: 4/4 check: the project matches the model (41 models, 3 semantic models, 3 metrics -->
+<!-- expect: 4/4 check: the project matches the model (35 models, 3 semantic models, 3 metrics -->
 
-Q4 asks for the late fees by member. MetricFlow answers it from the semantic layer, where a
-member is a stable entity id; ask for the member you just decided about:
+Q4 asks for the late fees by member. MetricFlow answers it from the semantic layer, on the
+marts: it sums `late_fee` in `fct_loan_v1` and joins `dim_member_v1` by the member's stable
+entity id (`member_entity_id`). Ask for the member you just decided about:
 
 ```bash
 cd .mdm-tutor/library/dbt
@@ -325,7 +330,8 @@ concilium model check .mdm-tutor/library/model.toml --dbt .mdm-tutor/library/dbt
 ## What to look for
 
 - **Nothing without a person.** `generate` refused the draft and named all 20 reasons; after
-  your `accept`, it wrote 41 models (the three marts among them) and the three metrics.
+  your `accept`, it wrote 35 models (the three marts among them) and the three metrics, which
+  MetricFlow computes from the marts.
 - **Resolved before hashing.** A missing key is resolved by name and phone before the vault
   hashes it (4 attendees), and a row that stays unknown is held and counted (1), so no row
   lands on datavault4dbt's "unknown" key.

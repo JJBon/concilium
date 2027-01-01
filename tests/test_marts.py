@@ -267,7 +267,9 @@ SHAPE_REFUSALS = {
     "no personal attribute in a fact": (
         _personal_fee,
         ["fact 'loan': projects late_fee, which loan marks personal: a personal attribute is "
-         "never a column of a mart (it stays in the vault and the golden satellite)"],
+         "never a column of a mart (it stays in the vault and the golden satellite)",
+         "metric 'late_fees': measures late_fee, which is personal: a personal column is never "
+         "in a mart, so no metric measures it; measure another column"],
     ),
     "fact references: a hub with no dimension": (
         lambda d: d["dimensions"].remove(dimension(d, "item")),
@@ -300,7 +302,12 @@ SHAPE_REFUSALS = {
     "a fact of a hub": (
         lambda d: fact(d).__setitem__("link", "member"),
         ["fact 'loan': is a fact of something that is not a link of the model (link = ...) "
-         "('member')"],
+         "('member')",
+         *(f"metric {m!r}: measures {c} of the link loan, and no fact of loan projects it: "
+           "metrics are computed from the information marts; add " + c + " to the columns of a "
+           "fact of loan, or a [[facts]] of it (model suggest drafts one)"
+           for m, c in (("average_loan_days", "days"), ("late_fees", "late_fee"),
+                        ("loans_per_month", "loan_id")))],
     ),
     "a mart with no evidence": (
         lambda d: dimension(d, "item").pop("why"),
@@ -428,11 +435,21 @@ def test_mq05_lists_the_marts_with_their_evidence():
 # ---------------------------------------------------------------------------- accepted
 
 
-def without_marts(path: Path) -> Path:
-    """The model at ``path`` with its marts taken out."""
+def without_marts(path: Path, metrics: bool = False) -> Path:
+    """The model at ``path`` with its marts taken out, and its metrics (computed from the marts,
+    piece 4: without a fact a metric is refused) unless ``metrics``."""
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     data.pop("dimensions", None)
     data.pop("facts", None)
+    if not metrics:
+        data.pop("metrics", None)
+    path.write_text(dump_model(data), encoding="utf-8")
+    return path
+
+
+def without_metrics(path: Path) -> Path:
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    data.pop("metrics", None)
     path.write_text(dump_model(data), encoding="utf-8")
     return path
 
@@ -448,15 +465,16 @@ def test_marts_are_elements_a_person_accepts(tmp_path):
 
 
 def test_model_generate_adds_the_marts_and_changes_nothing_else(tmp_path):
-    """The marts are generated (issue #41): their own files, and nothing else changes (the key
-    crosswalks are there with or without marts); nothing is left out. The member key (email)
+    """The marts are generated (issue #41): their own files and MetricFlow's semantic models on
+    them (piece 4), and nothing else changes (the key crosswalks are there with or without
+    marts); nothing is left out. Both without metrics: a metric is computed from a fact. The member key (email)
     is personal, so dim_member shows no key; were it not, the survivor each entity shows would
     be a model of its own (member_business_key: the hub has satellites, so its key is no
     golden value)."""
     from concilium.model_dbt import MARKER, generate
 
     plain = load_model(without_marts(accept(tmp_path / "plain")))
-    marts = load_model(accept(tmp_path / "marts"))
+    marts = load_model(without_metrics(accept(tmp_path / "marts")))
     assert plain.dimensions == () and len(marts.dimensions + marts.facts) == 3
     a = generate(plain, tmp_path / "dbt-plain", data_dir=tmp_path / "plain")
     b = generate(marts, tmp_path / "dbt-marts", data_dir=tmp_path / "plain")
@@ -473,6 +491,7 @@ def test_model_generate_adds_the_marts_and_changes_nothing_else(tmp_path):
         "models/marts/dim_member_v1.sql",
         "models/marts/dim_item_v1.sql",
         "models/marts/fct_loan_v1.sql",
+        "models/semantic/_semantic_models.yml",
     }
     assert set(ma["files"]) <= set(mb["files"])
     assert {f for f in ma["sha256"] if ma["sha256"][f] != mb["sha256"][f]} == set()

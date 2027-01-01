@@ -1,7 +1,8 @@
 """Phase 4's acceptance on the library example (issue #6): `concilium build` loads the store
 (the engine reconciles), exports it, builds the dbt project from the export (the business
-vault's golden satellites, the reconciled links, the semantic views) with MetricFlow's
-semantic models and metrics, and checks the project against the model through the ontology.
+vault's golden satellites, the reconciled links, the information marts) with MetricFlow's
+semantic models on the marts (issue #41) and its metrics, and checks the project against the
+model through the ontology.
 MetricFlow answers the metric questions of questions.md as answers.json says (MQ04); the golden
 satellite says which records a reconciled value came from and when it held (MQ07); a merge and
 a split decided by a person move the loans in late_fees, through the stable entity id (MQ08);
@@ -33,6 +34,7 @@ from concilium.ontology import query_text
 pytestmark = pytest.mark.dbt
 ANSWERS = json.loads((LIBRARY / "answers.json").read_text(encoding="utf-8"))
 QUESTION = "Records EV-025 (events) and M0057 (members): do they describe the same member?"
+METRICS = ("loans_per_month", "average_loan_days", "late_fees")
 
 
 def quiet(_line: str) -> None:
@@ -119,7 +121,7 @@ def test_the_golden_satellite_holds_one_current_row_per_stable_id(built):
     assert warehouse(out, "SELECT COUNT(*) FROM sat_member_golden WHERE valid_to IS NULL") == [
         (members,)
     ]
-    assert warehouse(out, "SELECT COUNT(*) FROM member_current") == [(members,)]
+    assert warehouse(out, "SELECT COUNT(*) FROM dim_member_v1") == [(members,)]
     # every reconciled value names the records it came from
     assert warehouse(
         out,
@@ -127,7 +129,11 @@ def test_the_golden_satellite_holds_one_current_row_per_stable_id(built):
     ) == [(0,)]
     # every stable id holds its records itself before any merge
     assert warehouse(out, "SELECT COUNT(*) FROM member_ids WHERE current_id <> entity_id") == [(0,)]
-    assert warehouse(out, "SELECT COUNT(*) FROM loan_facts") == [(300,)]
+    assert warehouse(out, "SELECT COUNT(*) FROM fct_loan_v1") == [(300,)]
+    # the semantic views are gone: MetricFlow reads the marts (issue #41)
+    views = {t for (t,) in warehouse(out, "SELECT table_name FROM information_schema.tables")}
+    assert not views & {"member_current", "item_current", "loan_facts", "member_rows",
+                        "item_rows", "loan_rows"}  # fmt: skip
 
 
 # ---------------------------------------------------------------------------- MQ04: metrics
@@ -189,8 +195,8 @@ def test_the_project_matches_the_model_and_every_semantic_node_traces_back(built
     found = [(str(x.kind), x.element, str(x.nodeKind) if x.nodeKind else None, x.node)
              for x in g.query(query_text("MQ11"))]  # fmt: skip
     assert [x for x in found if x[1] is None] == []  # nothing untraced
-    for kind, node_kind in (("metric", "metric"), ("hub", "semantic model"),
-                            ("link", "semantic model"), ("attribute", "measure")):  # fmt: skip
+    for kind, node_kind in (("metric", "metric"), ("dimension", "semantic model"),
+                            ("fact", "semantic model"), ("attribute", "measure")):  # fmt: skip
         done_ = {str(e) for k, e, nk, _ in found if k == kind and nk == node_kind}
         assert done_, (kind, node_kind)
     metrics = {str(e) for k, e, nk, _ in found if k == "metric" and nk == "metric"}
@@ -428,12 +434,28 @@ def test_mq07_and_mq08_say_where_the_answers_are(built):
     }  # fmt: skip
     rows = [r.asdict() for r in g.query(query_text("MQ08"))]
     member = {(str(r.get("ids")), str(r.get("current")), str(r.get("linkRows")),
-               str(r.get("entityColumn")), str(r.get("metric")), str(r.get("entity")))
+               str(r.get("entityColumn")), str(r.get("fact")), str(r.get("factColumn")),
+               str(r.get("metric")), str(r.get("semanticModel")), str(r.get("entity")))
               for r in rows if str(r["hub"]) == "member"}  # fmt: skip
     assert member == {
-        ("member_ids", "current_id", "loan_entities", "member_ref__entity_id", m, "member")
+        ("member_ids", "current_id", "loan_entities", "member_ref__entity_id", "fct_loan",
+         "member_entity_id", m, "loan", "member")
         for m in ("loans_per_month", "average_loan_days", "late_fees")
-    }
+    }  # fmt: skip
+
+
+def test_mq16_names_the_marts_and_columns_each_metric_reads(built):
+    """MQ16 (issue #41): each metric reads a column of the fact's mart, in time by another, and
+    is grouped by member through the fact's role column and the dimension's entity id."""
+    _, out, model, _ = built
+    g = joined_graph(load_model(model), out)
+    got = {tuple(str(x) for x in r) for r in g.query(query_text("MQ16"))}
+    fact = [(m, "measure", "loan", "fct_loan_v1", c) for m, c in (
+        ("loans_per_month", "loan_id"), ("average_loan_days", "days"), ("late_fees", "late_fee"))]  # fmt: skip
+    time = [(m, "time", "loan", "fct_loan_v1", "loaned_on") for m in METRICS]
+    by = [("late_fees", "by member", "loan", "fct_loan_v1", "member_entity_id"),
+          ("late_fees", "by member", "member", "dim_member_v1", "entity_id")]  # fmt: skip
+    assert got == {*fact, *time, *by}
 
 
 # ---------------------------------------------------------------------------- review 4
@@ -573,7 +595,7 @@ DRIFT = {  # p03, p03b, p07, p16: each changes an answer or what an answer means
     "measure_filter": _set([lambda d: _mt(d, "late_fees"), "type_params", "measure"],
                            {"name": "loan_late_fee_sum", "fill_nulls_with": 7}),
     "entity_expr": _set([lambda d: _sm(d, "loan"), _named("entities", "member"), "expr"],
-                        "item_code__entity_id"),
+                        "item_entity_id"),
     "dimension_expr": _set([lambda d: _sm(d, "member"), _named("dimensions", "name"), "expr"],
                            "joined_on"),
     "metric_grain": _set([lambda d: _mt(d, "late_fees"), "time_granularity"], "year"),
@@ -587,6 +609,8 @@ DRIFT = {  # p03, p03b, p07, p16: each changes an answer or what an answer means
     "renamed_metric": _set([lambda d: _mt(d, "late_fees"), "name"], "fees_total"),
     "disabled_metric": _set([lambda d: _mt(d, "average_loan_days"), "config", "enabled"], False),
     "model_ref": _set([lambda d: _sm(d, "loan"), "model"], "ref('nhl_loan')"),
+    # an older version of the mart, or the latest unpinned: not what the model generates
+    "model_version": _set([lambda d: _sm(d, "member"), "model"], "ref('dim_item', v=1)"),
 }  # fmt: skip
 
 
@@ -610,14 +634,14 @@ def test_s2_a_hand_edit_to_generated_sql_is_refused(built, tmp_path):
     nothing MetricFlow reads changed, is named; CRLF line ends are not an edit."""
     tmp, out, model, _ = built
     edited = _edited(out, tmp_path)
-    sql = edited / "models" / "semantic" / "member_current.sql"
+    sql = edited / "models" / "marts" / "dim_member_v1.sql"
     text = sql.read_text(encoding="utf-8")
     sql.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
     assert _parse(edited, tmp / "dbt" / EXPORT_NAME).returncode == 0
     assert check_dbt(load_model(model), edited).violations == []
-    sql.write_text(text.replace(" WHERE valid_to IS NULL", ""), encoding="utf-8")
+    sql.write_text(text.replace("\nWHERE g.valid_to IS NULL", ""), encoding="utf-8")
     assert check_dbt(load_model(model), edited).violations == [
-        "models/semantic/member_current.sql: not what was generated (edited by hand): edit the "
+        "models/marts/dim_member_v1.sql: not what was generated (edited by hand): edit the "
         "model and generate again"
     ]
 
@@ -644,8 +668,9 @@ def test_s5_a_project_that_disables_its_layers_is_refused(built, tmp_path):
 
 
 def test_s6_personal_attributes_are_no_dimension(built):
-    """S6: the satellites' phone is personal (suggest drafts it so): the hub's view and
-    semantic model have no phone, and the business key is no fallback dimension."""
+    """S6: the satellites' phone is personal (suggest drafts it so), and so is the member's key
+    (email): the dimension mart and its semantic model have neither, and MetricFlow cannot list
+    them."""
     tmp, out, model, _ = built
     m = load_model(model)
     assert {s.name: s.personal for s in m.satellites} == {
@@ -655,8 +680,11 @@ def test_s6_personal_attributes_are_no_dimension(built):
     semantic = json.loads((out / "target" / "semantic_manifest.json").read_text("utf-8"))
     dims = {sm["name"]: {d["name"] for d in sm["dimensions"]} for sm in
             semantic["semantic_models"]}  # fmt: skip
-    assert "phone" not in dims["member"] and "name" in dims["member"]
-    assert "phone" not in (out / "models" / "semantic" / "member_current.sql").read_text("utf-8")
+    assert "name" in dims["member"] and not {"phone", "email"} & dims["member"]
+    assert not {"phone", "email"} & {ms["expr"] for sm in semantic["semantic_models"]
+                                     for ms in sm.get("measures", [])}  # fmt: skip
+    mart = (out / "models" / "marts" / "dim_member_v1.sql").read_text("utf-8")
+    assert "phone" not in mart and "email" not in mart
     ignored = (out / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert {"*.duckdb", "target/", "dbt_packages/"} <= set(ignored)  # the data stays out of git
 

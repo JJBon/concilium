@@ -19,7 +19,7 @@ from pathlib import Path
 
 import duckdb
 import pytest
-from dbt_run import dbt, library_project, place_packages
+from dbt_run import dbt, library_project, mf_rows, place_packages
 from library_accepted import PERSON, accept
 
 from concilium.build import EXPORT_NAME, BuildFailed, build, export_vars
@@ -296,11 +296,14 @@ def test_the_check_refuses_a_mart_edited_added_or_removed_by_hand(built, tmp_pat
     _, out, model, _ = built
     m = load_model(model)
 
-    def check(change) -> list[str]:
+    def check(change, parsed: bool = True) -> list[str]:
         p = tmp_path / f"p{len(list(tmp_path.iterdir()))}"
         shutil.copytree(out, p, ignore=shutil.ignore_patterns("target", "logs"))
         change(p / "models" / "marts")
         done = dbt(p, "parse", "--vars", export_vars(p / EXPORT_NAME))
+        if not parsed:  # dbt refuses it before the check: its output is the answer
+            assert done.returncode != 0
+            return [done.stdout]
         assert done.returncode == 0, done.stdout[-2000:]
         return check_dbt(m, p, warehouse=p / "warehouse.duckdb").violations
 
@@ -330,9 +333,26 @@ def test_the_check_refuses_a_mart_edited_added_or_removed_by_hand(built, tmp_pat
                   "concilium_personal: false"))  # fmt: skip
     assert any("member_keys" in x and "its personal is false in the project; the model "
                "generates true" in x for x in v)  # fmt: skip
-    v = check(lambda d: (d / "dim_item_v1.sql").unlink())
+    # a mart removed by hand: MetricFlow's semantic model on it no longer parses (piece 4)
+    v = check(lambda d: (d / "dim_item_v1.sql").unlink(), parsed=False)
+    assert (
+        "Semantic_Model 'semantic_model.library.item' (models/semantic/_semantic_models.yml) "
+        "depends on a node named 'dim_item' with version '1' which was not found" in v[0]
+    )
+
+    def no_item(d: Path):  # the mart, and the semantic model on it, both removed by hand
+        import yaml  # dbt's dependency
+
+        (d / "dim_item_v1.sql").unlink()
+        yml = d.parent / "semantic" / "_semantic_models.yml"
+        sem = yaml.safe_load(yml.read_text(encoding="utf-8"))
+        sem["semantic_models"] = [x for x in sem["semantic_models"] if x["name"] != "item"]
+        yml.write_text(yaml.safe_dump(sem, sort_keys=False), encoding="utf-8")
+
+    v = check(no_item)
     assert "dimension 'item': has no dbt model in the dbt project (an information mart: " \
            "dim_<name> or fct_<name>): edit the model and generate again" in v  # fmt: skip
+    assert "dimension 'item': has no semantic model in the dbt project" in v, v
 
     def extra_column(d: Path):  # the warehouse holds a relation its contract does not say
         con = duckdb.connect(str(d.parent.parent / "warehouse.duckdb"))
@@ -482,11 +502,35 @@ def test_type2_table_and_a_second_version_build(packages, tmp_path):
                     "GROUP BY ALL HAVING COUNT(*) > 1)") == [(0,)]  # fmt: skip
     kinds = dict(rows(wh, "SELECT table_name, table_type FROM information_schema.tables"))
     assert kinds["fct_loan_v1"] == "BASE TABLE" and kinds["dim_member_v1"] == "VIEW"
-    # a change to the fact: version 2 beside version 1
-    edit(path, lambda d: section(d, "facts", "loan")["columns"].remove("late_fee"))
+    # MetricFlow's slowly changing dimension: by the entity every loan counts; by an attribute,
+    # a loan joins the version valid at its date, and the versions are processing time (from
+    # the first build on), so the library's loans, dated before it, find none (docs/modelling.md)
+    by = mf_rows(out, tmp_path / "by.csv", "--metrics", "loans_per_month", "--group-by", "member")
+    assert sum(int(r["loans_per_month"]) for r in by) == 300 and all(r["member"] for r in by)
+    attr = mf_rows(out, tmp_path / "attr.csv", "--metrics", "loans_per_month", "--group-by",
+                   "member__email")  # fmt: skip
+    assert [(r["member__email"], r["loans_per_month"]) for r in attr] == [("", "300")]
+
+    # a change to the fact: version 2 beside version 1 (its metric goes too: no fact projects it)
+    def change(d):
+        section(d, "facts", "loan")["columns"].remove("late_fee")
+        d["metrics"] = [x for x in d["metrics"] if x["name"] != "late_fees"]
+
+    edit(path, change)
     gen = generate(load_model(path), out, data_dir=lib)
     assert gen["marts"]["fct_loan"] == 2
     build(path, db=tmp_path / "store.duckdb", dbt_dir=out, echo=quiet)
+    # MetricFlow moves to version 2; a semantic model pinned back to version 1 is refused
+    yml = out / "models" / "semantic" / "_semantic_models.yml"
+    text = yml.read_text(encoding="utf-8")
+    assert "ref('fct_loan', v=2)" in text and "ref('fct_loan', v=1)" not in text
+    yml.write_text(text.replace("ref('fct_loan', v=2)", "ref('fct_loan', v=1)"), encoding="utf-8")
+    assert dbt(out, "parse", "--vars", export_vars(out / EXPORT_NAME)).returncode == 0
+    assert "fact 'loan': its semantic model loan is not over the latest version of its mart " \
+           "(its dbt model fct_<name>, pinned: ref('fct_<name>', v=<latest>))" in \
+           check_dbt(load_model(path), out).violations  # fmt: skip
+    yml.write_text(text, encoding="utf-8")
+    assert dbt(out, "parse", "--vars", export_vars(out / EXPORT_NAME)).returncode == 0
     v1 = [c for c, *_ in rows(wh, "DESCRIBE fct_loan_v1")]
     v2 = [c for c, *_ in rows(wh, "DESCRIBE fct_loan_v2")]
     assert "late_fee" in v1 and "late_fee" not in v2

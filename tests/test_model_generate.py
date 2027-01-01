@@ -10,7 +10,7 @@ from library_accepted import LIBRARY, accept
 from concilium import cli
 from concilium.datatypes import strict_sql
 from concilium.model import load_model
-from concilium.model_dbt import MARKER, GenerateRefused, generate, plan, render
+from concilium.model_dbt import MARKER, SEMANTIC, GenerateRefused, generate, plan, render
 
 
 @pytest.fixture
@@ -130,7 +130,8 @@ def test_every_node_names_the_element_it_implements(accepted, tmp_path):
             "item": f"{base}hub/item",
         }.get(owner, f"{base}source/{s['name']}")
         assert s["config"]["meta"]["concilium"] == want, s["name"]
-    assert len(models) == 41 and len(tests) > 40
+    # 35: the semantic views are gone (#41): MetricFlow reads the marts
+    assert len(models) == 35 and len(tests) > 40
     # the semantic layer: every semantic model, entity, dimension, measure and metric too
     sem = w.data["models/semantic/_semantic_models.yml"]
     for sm in sem["semantic_models"]:
@@ -186,7 +187,13 @@ def test_the_project_runs_on_utc_offline_with_the_pinned_packages(accepted, tmp_
     }
     sem = {m["name"]: m for m in w.data["models/semantic/_semantic.yml"]["models"]}
     assert sem["metricflow_time_spine"]["time_spine"] == {"standard_granularity_column": "date_day"}
-    assert "NOT IN ('" + "0" * 32 in w.files["models/semantic/loan_rows.sql"]  # no ghost rows
+    # the semantic layer is on the marts (#41): models/semantic holds the time spine alone
+    assert sorted(f for f in w.files if f.startswith("models/semantic/")) == [
+        "models/semantic/_semantic.yml", "models/semantic/_semantic_models.yml",
+        "models/semantic/metricflow_time_spine.sql"]  # fmt: skip
+    models = {s["name"]: s["model"] for s in w.data[SEMANTIC]["semantic_models"]}
+    assert models == {"member": "ref('dim_member', v=1)", "item": "ref('dim_item', v=1)",
+                      "loan": "ref('fct_loan', v=1)"}  # fmt: skip
 
 
 def test_generate_writes_the_same_project_again_and_removes_what_is_gone(tmp_path):
@@ -219,7 +226,7 @@ def test_cli_generate(tmp_path, capsys):
     out = tmp_path / "dbt"
     assert cli.main(["model", "generate", str(path), "--out", str(out)]) == 0
     text = capsys.readouterr().out
-    assert re.search(r"from accepted elements\): 41 models", text)
+    assert re.search(r"from accepted elements\): 35 models", text)
     assert "left out" not in text  # the information marts are generated too (issue #41)
     draft = tmp_path / "draft"
     args = ["model", "generate", str(LIBRARY / "model.toml"), "--out", str(draft)]

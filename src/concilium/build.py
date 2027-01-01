@@ -7,10 +7,10 @@
 2. **export**: the store's golden satellites, references and stable ids to a separate file
    (``concilium export``; default ``DIR/concilium-export.duckdb``), which dbt reads;
 3. **dbt build** in DIR with that export: staging, raw vault, business vault (golden
-   satellites, point-in-time tables), reconciled, semantic; then ``mf validate-configs``,
+   satellites, point-in-time tables), reconciled, marts, semantic; then ``mf validate-configs``,
    MetricFlow's own checks of the semantic models and metrics;
 4. **check**: the project against the model, through the ontology (``concilium model check
-   --dbt``): vault, reconciled and semantic layers.
+   --dbt``): vault, reconciled, marts and semantic layers.
 
 Before step 1, the model is checked as ``concilium model generate`` checks it (well formed,
 accepted by a person: issue #36); nothing is loaded from a model that cannot be generated, and

@@ -2,8 +2,8 @@
 # On the model's graph joined with its dbt project (concilium.dbt_check.joined_graph), parsed
 # with an export: for each attribute of a hub, where the answer is. The golden satellite
 # (?golden) holds the reconciled value (?column) by stable entity id (?key), the records behind
-# it (?records) and when Concilium held it (?from, ?to); the semantic model's dimension
-# (?dimension) gives the current value to metrics; the point-in-time table (?pit), each source
+# it (?records) and when Concilium held it (?from, ?to); the dimension of the semantic model
+# of the hub's information mart (?semanticModel, over dim_<name>) gives its value to metrics; the point-in-time table (?pit), each source
 # satellite's version as of a business date. ?from and ?to are processing times (when Concilium
 # reconciled the value, not when it was true in the sources: issue #34), so D is a time
 # Concilium held a value; for a business date, read the point-in-time table. The rows stay in
@@ -29,8 +29,9 @@ WHERE {
   ?fc dbt:role "valid_from" ; dbt:name ?from .
   ?tc dbt:role "valid_to" ; dbt:name ?to .
   OPTIONAL {
-    ?sm a dbt:SemanticModel ; dbt:implements ?h ; dbt:role "hub" ; dbt:name ?semanticModel ;
-        dbt:hasDimension ?d .
+    ?mart a mdl:Dimension ; mdl:dimensionOf ?h .
+    ?sm a dbt:SemanticModel ; dbt:implements ?mart ; dbt:role "dimension" ;
+        dbt:name ?semanticModel ; dbt:hasDimension ?d .
     ?d dbt:name ?dimension . FILTER (STR(?dimension) = STR(?attribute))
   }
   OPTIONAL {

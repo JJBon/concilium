@@ -2,7 +2,8 @@
 # question does each answer?
 # On the model's graph; on the model joined with its dbt project
 # (concilium.dbt_check.joined_graph), also the MetricFlow metric that implements each, its
-# measure and the semantic model that holds it (unbound on the model alone).
+# measure and the semantic model that holds it: the one of a fact of the measured link, over
+# its information mart (unbound on the model alone).
 # Parameters: none
 PREFIX mdl: <https://w3id.org/concilium/model#>
 PREFIX mdm: <https://w3id.org/concilium/core#>

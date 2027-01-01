@@ -37,13 +37,14 @@ it holds, per element of the model (docs/modelling.md, "Generating the dbt proje
   joins stable ids; and, for a hub with a dimension whose key is not a golden value (a hub with
   satellites), ``<hub>_business_key``: the key each stable entity shows, chosen by the same
   survivorship as the hub's golden values (``source_precedence``, then ``most_recent``);
-- ``models/semantic``: views without datavault4dbt's ghost records for each hub and link,
-  MetricFlow's time spine, and with an export the views MetricFlow's semantic models are on
-  (``<hub>_current``, ``<link>_facts``; never a vault table), and ``_semantic_models.yml``: a
-  semantic model per hub (its entity keyed by stable entity id, its golden values as
-  dimensions) and per reconciled link (an entity per hub it joins, the measures), and a simple
-  metric per accepted ``[[metrics]]`` element. Everything built from the export is off without
-  one (``var('concilium_export')``), so the vault builds without Concilium;
+- ``models/semantic``: MetricFlow's time spine, and, with an export, ``_semantic_models.yml``:
+  MetricFlow's semantic models on the information marts (never on a vault table or a view of
+  its own): one per dimension (its entity the hub, keyed by stable entity id, its columns as
+  dimensions; a type 2 dimension's validity window) and per fact (a foreign entity per role,
+  its text and dates as dimensions, the measures the metrics use), and a simple metric per
+  accepted ``[[metrics]]`` element, computed from the fact that projects its column.
+  Everything built from the export is off without one (``var('concilium_export')``), so the
+  vault builds without Concilium;
 - ``models/marts``: with an export, the information marts: a dbt model per ``[[dimensions]]``
   (``dim_<name>``: one row per stable entity id, type 1, or per golden row, type 2, with the
   hub's business key and the projected columns) and per ``[[facts]]`` (``fct_<name>``: one row
@@ -64,9 +65,10 @@ Only accepted elements (``accepted_by``) are generated, and only when nothing th
 left out; while an element to be generated has an ``ask`` or is a ``draft``, nothing is written
 and the blocking elements are named, unless ``allow_drafts`` (which also takes elements nobody
 accepted yet, for a first look). Data Vault bridge tables and metrics on a link's satellite are
-not generated yet, and are listed as left out. MetricFlow needs no bridge to slice a metric by
-a hub: a link's semantic model is its bridge (junction) model, with a foreign entity per hub, and
-MetricFlow joins foreign to primary. A metric at one hub's grain sliced by another hub's
+not generated yet, and are listed as left out, as is a metric with no time (MetricFlow puts
+every measure in time by a column of its semantic model, and a mart has no load time).
+MetricFlow needs no bridge to slice a metric by a hub: a fact's semantic model is its bridge
+(junction) model, with a foreign entity per role, and MetricFlow joins foreign to primary. A metric at one hub's grain sliced by another hub's
 dimension through a link (members by borrowed item category) would be a fan-out MetricFlow
 refuses; it needs a declared pre-aggregation (issue #33, ``[[rollups]]``).
 """
@@ -240,22 +242,29 @@ def plan(model: Model, *, allow_drafts: bool = False) -> Plan:
         facts.append(f)
     metrics = []
     for mt in model.metrics:
-        owner = mt.of
+        fact = None
         if mt.of_kind == "satellite":
             sat = next((s for s in sats if s.name == mt.of), None)
             if sat is not None and sat.parent not in have_h:
                 left.append(f"metric {mt.name!r}: it measures a satellite of the link "
                             f"{sat.parent!r}; metrics on a link's satellite are not generated yet")  # fmt: skip
                 continue
-            owner = sat.parent if sat is not None else mt.of
             needs = [("satellite", mt.of, have_sat)]
         else:
+            # the metric is computed from the information marts: its measure is in the
+            # semantic model of the fact that projects its column (the model shapes refuse a
+            # metric no fact of its link projects)
+            fact = metric_fact(model, mt)
             needs = [("link", mt.of, have_l)]
+            if fact is not None:
+                needs.append(("fact", fact.name, {f.name for f in facts}))
         if not ok("metric", mt, [*needs, *(("hub", h, have_h) for h in mt.by)]):
             continue
-        if mt.of_kind == "link" and owner not in reconciled:
-            left.append(f"metric {mt.name!r}: its link {owner!r} has no reconciled rows (its "
-                        "source's record id has several columns)")  # fmt: skip
+        if mt.of_kind == "link" and fact is not None and not mt.time:
+            left.append(f"metric {mt.name!r}: it has no time, and MetricFlow puts every measure "
+                        f"in time by a date of its semantic model: the fact {fact.name!r} has no "
+                        "load time (a mart holds only the model's columns); name one of its date "
+                        'or timestamp columns (time = "<column>")')  # fmt: skip
             continue
         bad = [n for n in (mt.name, mt.column, *mt.by) if not _mf_name(n)]
         if bad:
@@ -358,40 +367,21 @@ def generated_names(model: Model) -> list[tuple[str, str, str, str, Any]]:
                  if hub in hubs and _looked_up(model, lk, hubs[hub], col)}  # fmt: skip
     for h in model.hubs:
         who = f"hub {h.name!r}"
-        for name in (hub_model(h.name), f"{h.name}_rows", golden_model(h.name),
-                     f"{h.name}_ids", hub_view(h.name)):  # fmt: skip
+        for name in (hub_model(h.name), golden_model(h.name), f"{h.name}_ids"):
             dbt(name, who)
         if h.when_key_missing:
             dbt(f"key_{h.name}", who)
         if h.name in looked_up:
             dbt(f"keys_{h.name}", who)
-        out.append(("semantic model", h.name, "MetricFlow semantic model", who, who))
-        element(h.name, "entity", who)
-        element(HUB_TIME, "dimension", who)
-        for a, (_dt, sat) in hub_dimensions(model, h).items():
-            element(a, "dimension", f"attribute {a!r} of satellite {sat!r}")
     for lk in model.links:
         who = f"link {lk.name!r}"
         dbt(link_model(lk), who)
-        dbt(f"{lk.name}_rows", who)
         for col in lk.columns:
             if lk.refers_to.get(col):
                 dbt(f"ref_{lk.name}__{col}", who)
         if lk.source not in sources or not _reconciled_link(model, lk):
             continue
         dbt(f"{lk.name}_entities", who)
-        dbt(link_view(lk.name), who)
-        out.append(("semantic model", lk.name, "MetricFlow semantic model", who, who))
-        element(lk.name, "entity", who)
-        seen = {lk.name}
-        for col, hub in zip(lk.columns, lk.hubs, strict=False):
-            element(hub if hub not in seen else col, "entity", who)
-            seen.add(hub if hub not in seen else col)
-        element(LINK_TIME, "dimension", who)
-        if lk.kind == "transaction":
-            for a, dt in lk.payload.items():
-                if a not in lk.personal and _known_type(dt) in ("text", "date", "timestamp"):
-                    element(a, "dimension", f"attribute {a!r} of link {lk.name!r}")
     for s in model.satellites:
         who = f"satellite {s.name!r}"
         dbt(sat_model(s.name), who)
@@ -405,6 +395,40 @@ def generated_names(model: Model) -> list[tuple[str, str, str, str, Any]]:
             dbt(business_key_model(h.name), f"hub {h.name!r}")
     for e in (*model.dimensions, *model.facts):
         dbt(mart_model(e), f"{'dimension' if isinstance(e, Dimension) else 'fact'} {e.name!r}")
+    # the semantic layer, on the marts: a semantic model per dimension and fact, its entities
+    # (an entity name is one hub's, or one fact's own) and dimensions
+    links = {lk.name: lk for lk in model.links}
+    for d in model.dimensions:
+        if d.hub not in hubs:  # not of a hub: the shapes refuse it, no name to compare
+            continue
+        who = f"dimension {d.name!r}"
+        out.append(("semantic model", d.name, "MetricFlow semantic model", who, who))
+        element(d.hub, "entity", who, ("entity", d.hub))
+        if d.history == "type2":
+            element(f"{d.name}_version", "entity", who, ("entity", who))
+        for r in dimension_roles(model, d) if d.history != "type2" else ():
+            element(r, "entity", who, ("entity", d.hub))
+        h = hubs[d.hub]
+        roles = {d.hub, *dimension_roles(model, d)}
+        keys = [k for k in h.business_key if k not in h.personal and k not in roles]
+        for c in [*(("valid_from", "valid_to") if d.history == "type2" else ()), *keys,
+                  *d.columns]:  # fmt: skip
+            element(c, "dimension", f"column {c!r} of dimension {d.name!r}")
+    for f in model.facts:
+        who = f"fact {f.name!r}"
+        out.append(("semantic model", f.name, "MetricFlow semantic model", who, who))
+        element(f.name, "entity", who, ("entity", who))
+        for r in fact_roles(model, f):
+            element(r.role, "entity", who, ("entity", r.hub))
+        lk = links.get(f.link)
+        for c in f.columns:
+            owner, _, col = c.rpartition(".")
+            dt = (lk.payload.get(col) if lk and not owner else None) or next(
+                (s.attributes[col] for s in model.satellites
+                 if s.parent == f.link and (not owner or s.name == owner) and col in s.attributes),
+                None)  # fmt: skip
+            if dt and _known_type(dt) in ("text", "date", "timestamp"):
+                element(col, "dimension", f"column {col!r} of fact {f.name!r}")
     names = measure_names(model)
     for mt in model.metrics:
         key = (_measure_owner(model, mt), mt.of_kind, mt.of, mt.column, mt.agg, _measure_time(mt))
@@ -786,9 +810,10 @@ def render(
                     w.files[rel] = f"{head}\n{deps}{body}"
     _raw_vault(w, m, iri)
     _business_vault(w, m, iri)
-    _semantic(w, m, iri)
+    _semantic(w, m)
     _reconciled(w, m, iri)
     _marts(w, m, iri, versions)
+    _semantic_models(w, m, iri, versions)
     return p, w
 
 
@@ -1892,31 +1917,8 @@ def _business_vault(w: _Writer, m: Model, iri: _Iris) -> None:
 # ---------------------------------------------------------------------------- semantic, reconciled
 
 
-def _semantic(w: _Writer, m: Model, iri: _Iris) -> None:
-    """The ghost-free views of each hub and link, the time spine, and (from an export) the
-    views MetricFlow's semantic models are on, with the semantic models and metrics."""
-    docs: list[dict] = []
-    for h in m.hubs:
-        hk = hub_hk(h.name)
-        w.add(
-            f"models/semantic/{h.name}_rows.sql",
-            f"-- hub {h.name} without datavault4dbt's ghost records\n"
-            f"SELECT * FROM {{{{ ref('{hub_model(h.name)}') }}}} WHERE {NOT_GHOST.format(col=hk)}",
-            "--",
-        )
-        docs.append({"name": f"{h.name}_rows", "config": _meta(iri.hub(h.name), "semantic_view")})
-    for lk in m.links:
-        hk = link_hk(lk.name)
-        w.add(
-            f"models/semantic/{lk.name}_rows.sql",
-            f"-- link {lk.name} without ghost records (a row whose hub is unknown stays: it is "
-            "counted, under no member)\n"
-            f"SELECT * FROM {{{{ ref('{link_model(lk)}') }}}} WHERE {NOT_GHOST.format(col=hk)}",
-            "--",
-        )
-        docs.append(
-            {"name": f"{lk.name}_rows", "config": _meta(iri.link(lk.name), "semantic_view")}
-        )
+def _semantic(w: _Writer, m: Model) -> None:
+    """MetricFlow's time spine (the semantic models are on the information marts)."""
     w.add(
         "models/semantic/metricflow_time_spine.sql",
         "-- MetricFlow's time spine\n"
@@ -1925,23 +1927,15 @@ def _semantic(w: _Writer, m: Model, iri: _Iris) -> None:
         "DATE '2040-12-31', INTERVAL 1 DAY) AS t(d)",
         "--",
     )
-    docs.append(
-        {
-            "name": "metricflow_time_spine",
-            "config": _meta(m.base, "time_spine"),
-            "time_spine": {"standard_granularity_column": "date_day"},
-            "columns": [
-                {
-                    "name": "date_day",
-                    "granularity": "day",
-                    "config": _meta(m.base, "time_spine"),
-                }
-            ],
-        }
-    )
-    docs += _semantic_views(w, m, iri)
-    w.yml("models/semantic/_semantic.yml", ({"version": 2, "models": docs}))
-    _semantic_models(w, m, iri)
+    doc = {
+        "name": "metricflow_time_spine",
+        "config": _meta(m.base, "time_spine"),
+        "time_spine": {"standard_granularity_column": "date_day"},
+        "columns": [
+            {"name": "date_day", "granularity": "day", "config": _meta(m.base, "time_spine")}
+        ],
+    }
+    w.yml("models/semantic/_semantic.yml", {"version": 2, "models": [doc]})
 
 
 # ---------------------------------------------------------------------------- from the export
@@ -1971,20 +1965,6 @@ def _hub_attributes(m: Model, h: Hub) -> dict[str, str]:
             for a, dt in s.attributes.items():
                 out.setdefault(a, dt)
     return out or {k: "text" for k in h.business_key}
-
-
-def hub_dimensions(m: Model, h: Hub) -> dict[str, tuple[str, str]]:
-    """A hub's dimensions in the semantic layer: each attribute of its satellites that no
-    satellite marks ``personal``, with its datatype and the satellite it is first in (a hub
-    with no satellite has none: its business key is not shown)."""
-    out: dict[str, tuple[str, str]] = {}
-    personal = {a for s in m.satellites if s.parent == h.name for a in s.personal}
-    for s in m.satellites:
-        if s.parent == h.name:
-            for a, dt in s.attributes.items():
-                if a not in personal:
-                    out.setdefault(a, (dt, s.name))
-    return out
 
 
 def _export_tables(m: Model, iri: _Iris) -> list[dict]:
@@ -2165,89 +2145,43 @@ def _reconciled(w: _Writer, m: Model, iri: _Iris) -> None:
 MF_AGG = {"count": "count", "count_distinct": "count_distinct", "sum": "sum",
           "average": "average", "min": "min", "max": "max", "median": "median",
           "sum_boolean": "sum_boolean"}  # fmt: skip
-HUB_TIME = "reconciled_at"  # a hub's time dimension: since when its current values hold
-LINK_TIME = "loaded_at"  # a link's: its row's load time
+SEMANTIC = "models/semantic/_semantic_models.yml"  # MetricFlow's semantic models and metrics
 
 
-def hub_view(h: str) -> str:
-    return f"{h}_current"
-
-
-def link_view(lk: str) -> str:
-    return f"{lk}_facts"
-
-
-def _dimension_type(datatype: str) -> str:
-    return "time" if parse_datatype(datatype) in ("date", "timestamp") else "categorical"
-
-
-def _semantic_views(w: _Writer, m: Model, iri: _Iris) -> list[dict]:
-    """The views MetricFlow's semantic models are on (from an export, as the reconciled layer):
-    ``<hub>_current``, a hub's current reconciled values, one row per stable entity id, and
-    ``<link>_facts``, a reconciled link's rows with the stable ids it points to."""
-    docs = []
-    on = f"{{{{ config(enabled={EXPORT_ON}) }}}}\n"
-    for h in m.hubs:
-        attrs = "".join(f", {_qi(a)}" for a in hub_dimensions(m, h))
-        w.add(
-            f"models/semantic/{hub_view(h.name)}.sql",
-            f"-- hub {h.name}: one row per stable entity id, with its current reconciled values "
-            "(a semantic model goes here;\n-- personal attributes are not here: MetricFlow "
-            "cannot list them)\n" + on +
-            f"SELECT entity_id, CAST(valid_from AS DATE) AS {HUB_TIME}{attrs}\n"
-            f"FROM {{{{ ref('{golden_model(h.name)}') }}}} WHERE valid_to IS NULL",
-            "--",
-        )  # fmt: skip
-        h_iri = iri.hub(h.name)
-        docs.append({
-            "name": hub_view(h.name), "config": _meta(h_iri, "semantic_hub"),
-            # one row per stable id, or every metric by this hub would fan out
-            "columns": [_col("entity_id", h_iri, "entity_id",
-                             tests=[_test("unique", h_iri), _test("not_null", h_iri)])],
-        })  # fmt: skip
-    for lk in m.links:
-        if not _reconciled_link(m, lk):
-            continue
-        w.add(
-            f"models/semantic/{link_view(lk.name)}.sql",
-            f"-- link {lk.name}: each row with the stable entity ids it points to (a semantic "
-            "model goes here)\n" + on +
-            f"SELECT * REPLACE (CAST(loaded_at AS DATE) AS loaded_at) FROM "
-            f"{{{{ ref('{lk.name}_entities') }}}}",
-            "--",
-        )  # fmt: skip
-        l_iri = iri.link(lk.name)
-        rid = next(x for x in m.sources if x.name == lk.source).record_id[0]
-        docs.append({
-            "name": link_view(lk.name), "config": _meta(l_iri, "semantic_link"),
-            # one row per record id: a row counted twice would count twice in every metric
-            "columns": [_col(rid, l_iri, "record_id",
-                             tests=[_test("unique", l_iri), _test("not_null", l_iri)])],
-        })  # fmt: skip
-    return docs
+def metric_fact(m: Model, mt) -> Fact | None:
+    """The fact a metric's measure is in: the first fact of its link (in the model's order)
+    that projects its column and its time, by name. None for a metric on a satellite, or when
+    no fact of its link projects them (the model shapes refuse that)."""
+    if mt.of_kind != "link":
+        return None
+    for f in m.facts:
+        names = {c.rpartition(".")[2] for c in f.columns if "." not in c}
+        if f.link == mt.of and mt.column in names and (mt.time is None or mt.time in names):
+            return f
+    return None
 
 
 def _measure_owner(m: Model, mt) -> str:
-    """The semantic model a metric's measure is in: its link, or its satellite's hub."""
+    """What a metric's measure is named after: its link (the fact's semantic model holds it)."""
     if mt.of_kind == "link":
         return mt.of
     return next((s.parent for s in m.satellites if s.name == mt.of), mt.of)
 
 
 def _measure_time(mt) -> str:
-    return mt.time or (LINK_TIME if mt.of_kind == "link" else HUB_TIME)
+    return mt.time or ""
 
 
 def measure_names(m: Model) -> dict[str, str]:
     """The MetricFlow measure of each metric, by the metric's name. A measure is one attribute's
-    aggregation in time by one dimension, named ``<semantic model>_<column>_<aggregation>``:
-    qualified by the link (or the hub) it is in, since MetricFlow needs measure names unique
-    across semantic models and two links can share a column name (issue #35; ``credit_note``
-    and ``accrual`` both have ``amount``: ``credit_note_amount_sum``, ``accrual_amount_sum``).
-    The same column and aggregation in another time adds ``_by_<time>``. Metrics that measure
-    the same attribute the same way in the same time share one measure. The metric names stay
-    as the model declares them: they are what people query. A name that two measures would
-    still share is refused by the model check (``name_collisions``)."""
+    aggregation in time by one dimension, named ``<link>_<column>_<aggregation>``: qualified by
+    the link it measures, since MetricFlow needs measure names unique across semantic models
+    and two links can share a column name (issue #35; ``credit_note`` and ``accrual`` both have
+    ``amount``: ``credit_note_amount_sum``, ``accrual_amount_sum``). The same column and
+    aggregation in another time adds ``_by_<time>``. Metrics that measure the same attribute
+    the same way in the same time share one measure. The metric names stay as the model
+    declares them: they are what people query. A name that two measures would still share is
+    refused by the model check (``name_collisions``)."""
     named: dict[tuple, str] = {}
     out = {}
     for mt in m.metrics:
@@ -2262,28 +2196,78 @@ def measure_names(m: Model) -> dict[str, str]:
     return out
 
 
-def _semantic_models(w: _Writer, m: Model, iri: _Iris) -> None:
-    """MetricFlow's semantic models and metrics (``_semantic_models.yml``): an entity per hub,
-    keyed by stable entity id, with its current reconciled values as dimensions; a semantic
-    model per reconciled link, its foreign entities the stable ids it points to, its dates and
-    text as dimensions; a measure per (attribute, aggregation, time) the metrics use, named by
-    ``measure_names``; a simple metric per ``[[metrics]]`` element. Each names its element
-    (``meta.concilium``)."""
-    measures: dict[str, list[dict]] = {}  # by semantic model
+def _time_type(sql: str) -> bool:
+    t = _norm_type(sql)
+    return t == "DATE" or t.startswith("TIMESTAMP")
+
+
+def dimension_roles(m: Model, d: Dimension) -> list[str]:
+    """The roles other than its hub's name under which facts use a dimension (a hub a link
+    joins twice: each role is the link's column): each is an entity of the dimension's
+    semantic model too, so that MetricFlow joins each role column of the fact to it."""
+    out: list[str] = []
+    for f in m.facts:
+        for r in fact_roles(m, f):
+            if r.dimensions and r.dimensions[0] == d.name and r.role != d.hub and r.role not in out:
+                out.append(r.role)
+    return out
+
+
+def semantic_dimensions(m: Model, e: Dimension | Fact, iri: _Iris | None = None
+                        ) -> list[tuple[MartColumn, str]]:  # fmt: skip
+    """The mart's columns that are MetricFlow dimensions of its semantic model, each with its
+    type (time or categorical). A dimension's: every column but the entity id (type 2: its
+    valid_from and valid_to are the validity window); a fact's: its text, date and timestamp
+    columns (numbers are what measures aggregate), not its role columns (entities). A mart
+    has no personal column, so no personal dimension. A business key part named like an entity
+    of the semantic model (the hub ``invoice`` keyed by ``invoice``) is no dimension: MetricFlow
+    gives a name one kind, and the entity (one per stable entity id) already groups by it."""
+    out = []
+    entities = {e.hub, *dimension_roles(m, e)} if isinstance(e, Dimension) else set()
+    for c in mart_columns(m, e, iri):
+        if c.role in ("entity_id", "role_entity_id"):
+            continue
+        if c.role == "business_key" and c.name in entities:
+            continue
+        if isinstance(e, Dimension):
+            out.append((c, "time" if _time_type(c.data_type) else "categorical"))
+        elif _time_type(c.data_type):
+            out.append((c, "time"))
+        elif _norm_type(c.data_type) == "VARCHAR":
+            out.append((c, "categorical"))
+    return out
+
+
+def _semantic_models(w: _Writer, m: Model, iri: _Iris, versions: dict[str, dict] | None
+                     ) -> None:  # fmt: skip
+    """MetricFlow's semantic models and metrics (``_semantic_models.yml``), on the information
+    marts (the latest version of each, pinned: ``ref('dim_member', v=1)``), never on a vault
+    table. A semantic model per dimension: its entity the hub (primary; natural for type 2,
+    whose ``valid_from`` and ``valid_to`` are MetricFlow's validity window), keyed by the
+    stable entity id, and each role facts use it under as another entity; its columns as
+    dimensions. A semantic model per fact: a foreign entity per role (``<role>_entity_id``),
+    its text and dates as dimensions, and a measure per (attribute, aggregation, time) the
+    metrics use, named by ``measure_names``. A simple metric per ``[[metrics]]`` element, its
+    measure in the semantic model of the fact that projects its column (``metric_fact``).
+    Each names its element (``meta.concilium``)."""
+    versions = versions if versions is not None else fresh_versions(m)
+    measures: dict[str, list[dict]] = {}  # by fact
     metrics = []
     names = measure_names(m)
     for mt in m.metrics:
-        owner, time = _measure_owner(m, mt), _measure_time(mt)
+        fact = metric_fact(m, mt)
+        if fact is None:  # plan leaves such a metric out
+            continue
         a_iri = iri.attribute(mt.of_kind, mt.of, mt.column)
         name = names[mt.name]
-        have = measures.setdefault(owner, [])
+        have = measures.setdefault(fact.name, [])
         if not any(x["name"] == name for x in have):
             have.append(
                 {
                     "name": name,
                     "agg": MF_AGG[mt.agg],
                     "expr": mt.column,
-                    "agg_time_dimension": time,
+                    "agg_time_dimension": mt.time,
                     "config": _meta(a_iri, "measure"),
                 }
             )
@@ -2300,80 +2284,74 @@ def _semantic_models(w: _Writer, m: Model, iri: _Iris) -> None:
             metric["time_granularity"] = mt.grain
         metric["config"] = _meta(iri("metric", mt.name), "metric")
         metrics.append(metric)
+
+    def ref(e: Dimension | Fact) -> str:
+        name = mart_model(e)
+        latest = (versions.get(name) or fresh_versions(m)[name])["latest"]
+        return f"ref('{name}', v={int(latest)})"
+
     sms = []
-    for h in m.hubs:
-        h_iri = iri.hub(h.name)
-        dims = [_time_dim(HUB_TIME, h_iri, "reconciled_at")]
-        for a, (dt, sat) in hub_dimensions(m, h).items():
-            dims.append(
-                _dim(a, _dimension_type(dt), iri.attribute("satellite", sat, a), "dimension")
-            )
+    for d in m.dimensions:
+        d_iri = iri("dimension", d.name)
+        type2 = d.history == "type2"
+        entities = [{"name": d.hub, "type": "natural" if type2 else "primary",
+                     "expr": "entity_id", "config": _meta(d_iri, "entity")}]  # fmt: skip
+        if not type2:  # MetricFlow takes no other entity beside a validity window
+            entities += [{"name": r, "type": "unique", "expr": "entity_id",
+                          "config": _meta(d_iri, "role_entity")}
+                         for r in dimension_roles(m, d)]  # fmt: skip
+        dims = []
+        for c, kind in semantic_dimensions(m, d, iri):
+            x = _dim(c.name, kind, c.iri, "dimension" if c.role not in ("valid_from", "valid_to")
+                     else c.role)  # fmt: skip
+            if type2 and c.role in ("valid_from", "valid_to"):
+                x["type_params"]["validity_params"] = {"is_start": c.role == "valid_from",
+                                                       "is_end": c.role == "valid_to"}  # fmt: skip
+            dims.append(x)
+        rows = ("every golden row of each stable entity id, valid from valid_from to valid_to "
+                "(when Concilium held it: processing time)" if type2 else
+                "one row per stable entity id (a merge or a split moves what points to it)")  # fmt: skip
         sm: dict[str, Any] = {
-            "name": h.name,
-            "description": f"hub {h.name}: an entity per stable entity id (a merge or a split "
-            "moves what points to it), with its current reconciled values",
-            "model": f"ref('{hub_view(h.name)}')",
-            "entities": [
-                {
-                    "name": h.name,
-                    "type": "primary",
-                    "expr": "entity_id",
-                    "config": _meta(h_iri, "entity"),
-                }  # fmt: skip
-            ],
+            "name": d.name,
+            "description": f"dimension {d.name} of hub {d.hub} ({mart_model(d)}): {rows}",
+            "model": ref(d),
+            # a type 2 dimension's rows are versions of its entities: MetricFlow names its
+            # dimensions by the natural entity, and needs a primary one for the model itself
+            **({"primary_entity": f"{d.name}_version"} if type2 else {}),
+            "entities": entities,
             "dimensions": dims,
+            "config": _meta(d_iri, "dimension"),
         }
-        if measures.get(h.name):
-            sm["measures"] = measures[h.name]
-        sm["config"] = _meta(h_iri, "hub")
         sms.append(sm)
-    for lk in m.links:
-        if not _reconciled_link(m, lk):
-            continue
-        l_iri = iri.link(lk.name)
-        entities = [
-            {
-                "name": lk.name,
-                "type": "primary",
-                "expr": link_hk(lk.name),
-                "config": _meta(l_iri, "entity"),
-            }  # fmt: skip
+    for f in m.facts:
+        f_iri = iri("fact", f.name)
+        entities = [{"name": r.role, "type": "foreign", "expr": role_column(r.role),
+                     "config": _meta(iri("fact", f.name, "reference", str(r.position)), "entity")}
+                    for r in fact_roles(m, f)]  # fmt: skip
+        dims = [
+            _dim(c.name, kind, c.iri, "dimension") for c, kind in semantic_dimensions(m, f, iri)
         ]
-        seen = {lk.name}
-        for i, (col, hub) in enumerate(zip(lk.columns, lk.hubs, strict=True), start=1):
-            name = hub if hub not in seen else col
-            seen.add(name)
-            entities.append(
-                {
-                    "name": name,
-                    "type": "foreign",
-                    "expr": f"{col}__entity_id",
-                    "config": _meta(iri("link", lk.name, "reference", str(i)), "entity"),
-                }
-            )
-        dims = [_time_dim(LINK_TIME, l_iri, "loaded_at")]
-        if lk.kind == "transaction":
-            for a, dt in lk.payload.items():
-                if parse_datatype(dt) in ("text", "date", "timestamp") and a not in lk.personal:
-                    dims.append(
-                        _dim(a, _dimension_type(dt), iri.attribute("link", lk.name, a), "dimension")
-                    )
         sm = {
-            "name": lk.name,
-            "description": f"{lk.kind} link {lk.name}: each row, with the stable entity ids of "
-            f"{', '.join(lk.hubs)}",
-            "model": f"ref('{link_view(lk.name)}')",
+            "name": f.name,
+            "description": f"fact {f.name} of link {f.link} ({mart_model(f)}): each row, with "
+            f"the stable entity ids of {', '.join(r.role for r in fact_roles(m, f))}",
+            "model": ref(f),
+            # a fact's rows have no key of their own column: MetricFlow names its dimensions by
+            # the fact (loan__loaned_on)
+            "primary_entity": f.name,
             "entities": entities,
             "dimensions": dims,
         }
-        if measures.get(lk.name):
-            sm["measures"] = measures[lk.name]
-        sm["config"] = _meta(l_iri, "link")
+        if measures.get(f.name):
+            sm["measures"] = measures[f.name]
+        sm["config"] = _meta(f_iri, "fact")
         sms.append(sm)
+    if not sms:
+        return
     data: dict[str, Any] = {"version": 2, "semantic_models": sms}
     if metrics:
         data["metrics"] = metrics
-    w.yml("models/semantic/_semantic_models.yml", data)
+    w.yml(SEMANTIC, data)
 
 
 def _dim(name: str, kind: str, e_iri, role: str) -> dict[str, Any]:
@@ -2382,10 +2360,6 @@ def _dim(name: str, kind: str, e_iri, role: str) -> dict[str, Any]:
         d["type_params"] = {"time_granularity": "day"}
     d["config"] = _meta(e_iri, role)
     return d
-
-
-def _time_dim(name: str, e_iri, role: str) -> dict[str, Any]:
-    return _dim(name, "time", e_iri, role)
 
 
 def _unresolved_entity_test(r_iri, col: str) -> dict:

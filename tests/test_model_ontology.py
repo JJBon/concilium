@@ -79,7 +79,7 @@ def test_the_design_vocabulary_is_there():
         assert term in names, term
 
 
-def test_queries_for_mq01_to_mq08_and_mq11_to_mq15():
-    for i in (1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15):
+def test_queries_for_mq01_to_mq08_and_mq11_to_mq16():
+    for i in (1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16):
         q = ontology_dir() / "queries" / f"mq{i:02d}.rq"
         assert q.read_text(encoding="utf-8").startswith(f"# MQ{i:02d} "), q
