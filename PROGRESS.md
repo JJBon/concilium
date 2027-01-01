@@ -2,7 +2,7 @@
 
 A short log of what is done and what is next. Newest first.
 
-## Next, after 0.1.0a1
+## Next, after 0.2.0a1
 
 1. **An authorisation hook.** `authorize(person, action, resource)`, called before every read,
    suggestion and decision (CLI, Python and the MCP server), so the application decides who may
@@ -12,6 +12,25 @@ A short log of what is done and what is next. Newest first.
    changes nothing and says which action was refused. Each decision records the grant it was
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
+
+## 0.2.0a1 (2027-01-01): the first release on PyPI
+
+The first real release (PyPI had only a name placeholder, 0.0.1a0; 0.1.0a1 was prepared but never
+published). An alpha: the API and file formats may still change. Python 3.11-3.13, Linux, macOS
+and Windows.
+
+- **The engine:** blocking, declared match rules with named normalisers, key and look-alike
+  guards, an optional probabilistic tier through Splink, clusters into stable entity ids,
+  survivorship, golden views, conflicts and possible duplicates for a person, decisions with
+  lineage (PROV-O), batch and incremental loads, and an MCP server for agents.
+- **Modelling, the Graph-Governed Data Vault:** `profile`, `model suggest` (hubs, links,
+  satellites, `one_row_per`, metrics, and drafted dimensions and facts), the model as RDF checked
+  by SHACL shapes, `model generate` (a dbt project: datavault4dbt on DuckDB through a shipped
+  shim, the business vault, MetricFlow semantic models), `model check --dbt` (the manifest read
+  back and compared with the model), and `concilium build`. A person accepts every element
+  before anything is generated.
+- **Not yet:** information marts are drafted and checked but not generated (#41); incremental
+  marts wait for #32; tools for agents to query the graph are #46.
 
 ## 2027-01-01: `model suggest` drafts information marts (#41, piece 2)
 

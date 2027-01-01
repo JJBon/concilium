@@ -1,6 +1,6 @@
 name: publish
 
-# Publishes to PyPI when a version tag (v0.1.0a1, v0.1.0, ...) is pushed. No token: PyPI trusts
+# Publishes to PyPI when a version tag (v0.2.0a1, v0.2.0, ...) is pushed. No token: PyPI trusts
 # this workflow through trusted publishing (OIDC). Set it up once on pypi.org, project
 # "concilium", Publishing: owner JJBon, repository concilium, workflow publish.yml,
 # environment pypi. The GitHub environment "pypi" can require a reviewer before each release.

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "concilium"
-version = "0.1.0a1"
+version = "0.2.0a1"
 description = "Concilium: an embeddable, ontology-driven master data management engine."
 readme = "README.md"
 license = "Apache-2.0"
