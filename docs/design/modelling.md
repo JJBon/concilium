@@ -9,8 +9,9 @@ repository.
 
 Concilium should take data it has never seen, **suggest how to model it** as a Data Vault, **suggest
 how to steward it**, **reconcile it**, and offer it through a **semantic layer of governed metrics**.
-The person reviews each suggestion; nothing is generated until they accept it. There is no separate
-star schema: metrics are defined on a thin business vault over the raw vault.
+The person reviews each suggestion; nothing is generated until they accept it. No star schema is
+designed by hand: metrics are defined on a thin business vault over the raw vault, and tables for
+consumers outside the semantic layer are generated from the model (section 15).
 
 | Concilium does | Concilium does not |
 |---|---|
@@ -365,7 +366,8 @@ Recorded after the fourth review of phase 4:
 ## 12. Open questions for the maintainer
 
 Decided: dbt Core on `dbt-duckdb`; datavault4dbt for the vault, with a DuckDB shim; MetricFlow for the
-semantic layer; no star schema; every dbt output checked against the ontology (section 7).
+semantic layer; no hand-designed star schema, only information marts generated from the model
+(section 15); every dbt output checked against the ontology (section 7).
 
 1. TOML as the edited form and RDF as the canonical export (proposed), or RDF (Turtle) as the edited
    form?
@@ -410,3 +412,36 @@ The pieces exist separately: Data Vault as dbt packages (datavault4dbt, Automate
 validation. What this design adds is one loop: an agent proposes the model with its evidence, a person
 decides, the ontology checks the model and every generated dbt artifact, and Concilium reconciles the
 hubs between the raw vault and the metrics.
+
+## 15. Information marts (roadmap, #41)
+
+Decided 2026-12-31. The semantic layer stays the contract, but open-source MetricFlow only generates
+SQL, and dbt's saved-query exports run only on the dbt platform, so consumers that query tables
+directly (SQL users, BI tools that don't read a semantic layer) have nothing shaped for them. A star
+schema designed and maintained by hand would fix a shape that consumers then build on, and which the
+model could no longer change without breaking them. Concilium generates information marts instead,
+under rules that keep them reversible:
+
+- **Projections of the model, never a second source of truth.** Dimensions come from a golden hub and
+  its satellites (one golden view); facts come from links or non-historized links, at the link's
+  grain, so there is no grain shift. This is the usual Data Vault 2.0 information mart. Marts hold no
+  calculations: measures stay in the semantic layer, which moves onto the marts.
+- **Checked like every other node:** `meta.concilium` IRIs, enforced dbt model contracts generated from
+  the ontology, and the built columns compared with what the ontology expects.
+- **Versions, not changes in place:** a model change adds a new dbt model version beside the old one,
+  which gets a deprecation date.
+- **Conformed dimensions, with roles:** facts that reference the same hub use the same dimension, under
+  a named role where one fact references it twice.
+- **Type 1 by default, Type 2 opt-in.** Golden `valid_from` / `valid_to` record when Concilium's view
+  changed, not business time. After a split, history is restated: a split corrects an error.
+- **What one row is, declared and tested** (`one_row_per`, #40), so a key smaller than the real grain
+  fails the build.
+
+**How they are updated,** each step only when the previous one is too slow: views (nothing to
+update); tables rebuilt in full inside the all-or-nothing build; then incremental tables keyed on the
+entity, not on time. A load date misses a steward's merge, split or revised decision, which changes
+a dimension row and the entity a fact points to without any new satellite row, and it misses late rows
+while `ldts` is the business date (#34). The engine therefore writes a change set at each build (the
+entities whose records, membership or decisions changed), and the marts delete and reinsert those
+entities' rows. An incremental result must equal a full rebuild row for row in tests. Incremental marts
+wait for #32.
