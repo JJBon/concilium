@@ -4,7 +4,7 @@ from .backend import Backend, DuckDBBackend, WriterBusy
 from .config import ConfigError, EntityType
 from .engine import DefinitionChanged, Engine, GuardError, Model, Person
 
-__version__ = "0.1.0a1"
+__version__ = "0.2.0a1"
 
 __all__ = [
     "Backend",
