@@ -301,9 +301,10 @@ consumer into it. See [docs/ingest.md](https://github.com/JJBon/concilium/blob/m
 `concilium model suggest members.csv events.csv loans.csv --questions questions.md` profiles the
 files together (shapes and datatypes, unique row ids and versions, which values of one file are
 found in another, in the engine's normal form) and drafts a `model.toml`: hubs and their business
-keys, transaction links for files of events, satellites, a point-in-time table, data checks, and
-draft metrics for the questions that ask for a count, sum or average. Every element has a `why`
-from the measured evidence; weak evidence becomes an `ask` for the person instead of a choice.
+keys, transaction links for files of events, satellites, a point-in-time table, information
+marts (a dimension per hub, a fact per link), data checks, and draft metrics for the questions
+that ask for a count, sum or average. Every element has a `why` from the measured evidence;
+weak evidence becomes an `ask` for the person instead of a choice.
 `concilium model check model.toml` maps the model onto RDF (the `mdl:` vocabulary) and checks it
 with SHACL shapes (every hub has a key, every link joins hubs that exist, every metric measures a
 declared column and answers a question, every element has evidence), then the columns it names

@@ -9,11 +9,12 @@ After steps 1 and 2 of SKILL.md (the data is allowed; the questions are written 
    (or the MCP `model_suggest` tool, which returns the TOML: write it to `model.toml` only if the
    person wants the file). It profiles the files together (`concilium profile FILE...` shows the
    same facts) and writes a draft: sources, hubs, links, satellites, a point-in-time table,
-   checks and draft metrics, each with a `why`. It shows no values and calls no model. Tell the
+   information marts (a dimension per hub, a fact per link), checks and draft metrics, each
+   with a `why`. It shows no values and calls no model. Tell the
    person what it found in two or three sentences: how many hubs, links and satellites, and how
    many open questions.
 2. **One element at a time**, in this order: sources, hubs, links, satellites, the business
-   vault, metrics, then the checks together. For each one say what it is in plain words (a hub
+   vault, the marts, metrics, then the checks together. For each one say what it is in plain words (a hub
    is a kind of thing with a key the systems share; a link joins hubs, a transaction link is an
    event that is never updated; a satellite is the descriptive columns of one hub from one
    system, with their history), then its `why` in your own words, then ask: "Keep it as it is,
@@ -21,6 +22,9 @@ After steps 1 and 2 of SKILL.md (the data is allowed; the questions are written 
    hub `member` is keyed by `email`: it is filled on every member row and on 88% of event
    rows, one person per value, and 20 emails are in both systems (one of them only when case
    is ignored, so it is compared normalised). The name is not a key: two members share one. Right?"
+   A mart is a table for people who query tables directly: a dimension shows one hub's
+   reconciled attributes (never a personal one), a fact one link's rows at the link's grain.
+   Its `why` ends with the question to ask: are these the columns consumers need?
 3. **Each `ask` is the person's question, not yours.** Read it out with the evidence and the
    options; never pick one yourself. If the evidence is weak, say so ("only 60% of the orders
    name a known customer").

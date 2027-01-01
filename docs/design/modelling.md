@@ -178,6 +178,7 @@ words, and the person accepts, edits or drops it, one at a time (as the `mdm-mod
 | satellite | descriptive columns of one hub from one source; columns that change together go together |
 | point-in-time table | a hub with more than one satellite, or values that change over time |
 | bridge | a Data Vault bridge table: a pre-joined path across hubs and links, for performance and BI (a metric across a link at another hub's grain needs a rollup instead, #33) |
+| information marts (#41) | a dimension per hub (its golden view `current`, type 1, its satellites' attributes that are not personal) and a fact per link (its payload and satellites' attributes, but its hub references and personal ones), each with a `why` that asks whether those are the columns consumers need (section 15) |
 | metric | a question in `questions.md` that asks for a count, sum, average or rate, matched to a measure; the agent drafts it and the person accepts it, since a question's meaning cannot be measured |
 | data tests | datatype and required-ness from the profile (with the share of rows that break them today) |
 | stewardship | see section 8 |
@@ -436,6 +437,8 @@ under rules that keep them reversible:
   changed, not business time. After a split, history is restated: a split corrects an error.
 - **What one row is, declared and tested** (`one_row_per`, #40), so a key smaller than the real grain
   fails the build.
+- **Drafted, then accepted:** `model suggest` drafts a dimension per hub and a fact per link
+  (section 6), and a person accepts each one; nobody designs a star schema by hand.
 
 **How they are updated,** each step only when the previous one is too slow: views (nothing to
 update); tables rebuilt in full inside the all-or-nothing build; then incremental tables keyed on the

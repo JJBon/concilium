@@ -82,6 +82,7 @@ applies deterministic rules to that profile (no model call, no network):
 | a **satellite** | the descriptive columns of one hub from one source |
 | **what one row is** (`one_row_per`) | on a link or satellite: of the file's columns that look like keys (codes, emails, dates, key-named integers; filled on half the rows or more), the smallest set of at most 3 that no two current rows share, among the element's own columns, the one with the most hub references first (a reference is named by its hub, a satellite's key by its parent); with none, the file's row id when it is one of the element's columns. Its `why` gives the count, and that a sample can be unique by chance |
 | a **point-in-time** table | a hub with two or more satellites, or with versions |
+| **information marts** | a dimension per hub (its satellites' attributes that are not personal, type 1) and a fact per link (its payload but its hub references and personal columns), section 7 |
 | a **metric** (a draft) | a question asking "how many", "how much", "total" or "average", matched by its words to a measure of a transaction link, its date and grain ("each month") and its hub ("by member") |
 | **checks** | each attribute's datatype and whether it is filled on every row today |
 
@@ -406,11 +407,11 @@ it must be well formed, and its elements accepted by a person. A model nobody ha
 (a draft, as the examples are committed) stops the build with what `generate` says, exit 2:
 
 ```
-error: model: the model model.toml cannot be built yet (30); nothing was loaded:
+error: model: the model model.toml cannot be built yet (37); nothing was loaded:
   - no hub can be generated
   - source 'customers': not accepted by a person (accepted_by)
   ...
-  ... and 22 more (concilium model generate lists each one)
+  ... and 29 more (concilium model generate lists each one)
 29 elements are not accepted by a person: a person reviews each one and sets accepted_by = "<their name>" on the ones they accept (concilium model check counts them)
 ```
 
@@ -525,16 +526,18 @@ checked, unless `--vault-only` asks for the vault alone. `--tests` lists, per at
 broke each at the last run (from `target/run_results.json`; MQ06). The Python form is
 `concilium.dbt_check.check_dbt(model, directory, vault_only=False)`.
 
-## 7. Information marts: declared, not generated yet
+## 7. Information marts: drafted and checked, not generated yet
 
 Some consumers query tables directly (SQL users, BI tools that do not read a semantic layer).
 For them a model declares **information marts**: dimensions from golden hubs, facts from links.
 They are projections of the model, never a second source of truth, and never designed by hand
-(issue #41; the rules are in [the design](design/modelling.md), section 15). This piece is the
-model file and its checks only: `model check` checks the marts, MQ13 and MQ14 answer them, and
-`model generate` lists them as left out (`information marts are not generated yet`) and writes
-the same project as without them. `model suggest` does not draft them yet; a later piece does,
-and another generates them as dbt views with contracts and versions.
+(issue #41; the rules are in [the design](design/modelling.md), section 15). `model suggest`
+drafts them, a person accepts them like any other element, `model check` checks them, and MQ13
+and MQ14 answer them. Nothing generates them yet: `model generate` lists them as left out
+(`information marts are not generated yet`) and writes the same project as without them; a
+later piece generates them as dbt views with contracts and versions.
+
+`model suggest` drafts, on the library (`examples/library/model.toml`; the `why`s shortened):
 
 ```toml
 [[dimensions]]
@@ -543,20 +546,40 @@ hub = "member"                      # one hub of the model
 view = "current"                    # its golden view (every hub of a model has one: current)
 columns = ["name", "joined_on", "signed_up_on"]   # attributes of the hub's satellites
 history = "type1"                   # or "type2": every golden row, not only the current one
-why = "the hub member's reconciled attributes; phone is personal, so it is left out"
+why = "the hub member's reconciled attributes, one column per name as its golden view current reconciles them: name (from member_members and member_events), joined_on (from member_members), signed_up_on (from member_events); 1 personal attribute left out (phone): ...; history type 1 (the current golden row of each entity), the default: type 2 (every golden row) is opt-in (are these the columns consumers need?)"
 
 [[dimensions]]
 name = "item"
 hub = "item"
+view = "current"
 columns = []                        # a hub with no satellite: its stable entity ids only
-why = "so that the fact loan can use the hub item"
+history = "type1"
+why = "the hub item has no satellite: its dimension holds its stable entity ids only; used by the fact loan; ..."
 
 [[facts]]
 name = "loan"
 link = "loan"                       # a link or a transaction link
 columns = ["loan_id", "loaned_on", "days", "late_fee"]   # its payload (or its satellites')
-why = "the loans at the link's grain"
+why = "the transaction link loan at its grain: one row per member, item and loaned_on (the link's one_row_per); its columns loan_id, loaned_on, days and late_fee; it uses the dimension member as member (through member_ref) and item as item (through item_code) (are these the columns consumers need?)"
 ```
+
+The rules of the draft:
+
+- **A dimension per hub**, named after it, on its golden view `current`, with `history =
+  "type1"` (type 2 is the person's choice). Its columns are its satellites' attributes, in their
+  order, each name once (the golden view reconciles an attribute by name, whatever satellite it
+  came from). A name that any of them marks `personal` is left out, and the `why` says how many
+  were; a hub with no satellite gets `columns = []`, its stable entity ids only.
+- **A fact per link** (and transaction link), named after it. Its columns are its payload
+  columns and its satellites' attributes (`satellite.attribute` where a name is in more than
+  one), but the link's references to its hubs, which the fact uses through their dimensions,
+  and personal ones. On the invoices, `invoice_no` is both the invoices' row id and the link
+  `invoice_customer`'s reference to the hub `invoice`, so the fact `invoice_customer` has
+  `issued_on`, `due_on` and `total`, and its `why` says `invoice_no` is left out. The `why`
+  names the grain (the link's `one_row_per`) and the roles it uses each dimension under.
+- Nothing is accepted and there is no `ask`: as for `one_row_per`, the question for the person
+  is in the `why` (are these the columns consumers need?). The draft passes the shapes below: a
+  test runs `suggest` then `check` on both examples and seeded variants.
 
 - **A dimension** is one golden view of one hub: one row per entity (by stable entity id), and
   its columns are attributes of the hub's satellites as the golden view reconciles them, one
@@ -652,5 +675,5 @@ to, through a merge and a split.
 MQ13 (`mq13.rq`) says which dimensions a fact uses, under which roles and through which column
 of its link, and MQ14 (`mq14.rq`) which satellite or link each column of a dimension or fact
 comes from and whether any of it is personal, both from the model alone (section 7;
-`tests/test_marts.py` checks them against the library's answer key, on the draft marts of
-`tests/fixtures/library-marts.toml`).
+`tests/test_marts.py` and `tests/test_marts_suggest.py` check them against the library's answer
+key, on the marts `model suggest` drafts).
