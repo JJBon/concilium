@@ -82,10 +82,10 @@ The three metrics are drafts too: accepting them confirms the drafted measure (Q
 ```bash
 concilium model generate .mdm-tutor/library/model.toml --out .mdm-tutor/library/dbt --seed
 ```
-<!-- expect: (from accepted elements): 40 models, 3 seeds -->
+<!-- expect: (from accepted elements): 41 models, 3 seeds -->
 
 `--seed` copies the three files into the project's `seeds/`, for `dbt seed`: the project holds
-its sample data, and its sources point at the seeded tables. 12 of the 40 models (the golden
+its sample data, and its sources point at the seeded tables. 13 of the 41 models (the golden
 satellites, the reconciled, the semantic ones and the marts) are built from Concilium's export,
 and stay off until step 6 gives them one.
 
@@ -93,9 +93,11 @@ The draft also proposed three **information marts**, for people who query tables
 dimension per hub (`member`, with its satellites' attributes but the personal `phone`; `item`,
 its stable ids only) and a fact per link (`loan`, at the link's grain). You accepted them with
 the rest, so `generate` wrote them too, in `models/marts/`: `dim_member`, `dim_item` and
-`fct_loan`, views with enforced contracts, each at version 1 (`dim_member_v1`). A dimension
-shows the hub's business key as survivorship chose it (`email`, as a golden value is); the fact
-has the stable entity id of each member and item (`member_entity_id`, `item_entity_id`).
+`fct_loan`, views with enforced contracts, each at version 1 (`dim_member_v1`). The member's
+key, an email, is personal (the draft said so), so `dim_member` shows the stable entity id and
+the member's attributes, not the email; every record's key is in the key crosswalk
+`member_keys`. `dim_item` shows the item code. The fact has the stable entity id of each member
+and item (`member_entity_id`, `item_entity_id`).
 
 ### 3. Build the vault with dbt
 
@@ -267,7 +269,7 @@ concilium build .mdm-tutor/library/model.toml --db .mdm-tutor/library/store.duck
 ```
 <!-- expect: 1/4 load: 505 records of 3 types -->
 <!-- expect: MetricFlow's checks passed -->
-<!-- expect: 4/4 check: the project matches the model (40 models, 3 semantic models, 3 metrics -->
+<!-- expect: 4/4 check: the project matches the model (41 models, 3 semantic models, 3 metrics -->
 
 Q4 asks for the late fees by member. MetricFlow answers it from the semantic layer, where a
 member is a stable entity id; ask for the member you just decided about:
@@ -323,7 +325,7 @@ concilium model check .mdm-tutor/library/model.toml --dbt .mdm-tutor/library/dbt
 ## What to look for
 
 - **Nothing without a person.** `generate` refused the draft and named all 20 reasons; after
-  your `accept`, it wrote 40 models (the three marts among them) and the three metrics.
+  your `accept`, it wrote 41 models (the three marts among them) and the three metrics.
 - **Resolved before hashing.** A missing key is resolved by name and phone before the vault
   hashes it (4 attendees), and a row that stays unknown is held and counted (1), so no row
   lands on datavault4dbt's "unknown" key.

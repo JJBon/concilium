@@ -44,8 +44,20 @@ named), and with the warehouse each built relation with its contract (`concilium
 does). The build also compares each dimension's entities with the engine's and each fact's rows
 with its link's. The marts count as generated elements: a draft nobody accepted says 36
 elements not accepted, as `model check` does. MQ15 says which versions implement each mart.
-The library now gives 40 models with an export (lesson 14 updated). MetricFlow stays on the
+The library now gives 41 models with an export (lesson 14 updated). MetricFlow stays on the
 semantic views (piece 4 moves it).
+
+A hub's business key can be personal (`personal = ["email"]` on the hub, as on satellites and
+links; `mdl:personal` on its key part): a dimension then shows the stable entity id, never the
+key. `model suggest` drafts a key personal when it looks so (an email, or a name that says
+phone, address and the like), with the reason, so the library's member key is personal in the
+committed draft and `dim_member` has no email. Every hub has a **key crosswalk**,
+`models/reconciled/<hub>_keys`: one row per source record (entity_id now, after merges and
+splits; source; record id; the key as the source gives it; observed_at), a personal key
+marked `concilium_personal` in its meta, unique on source and record id, checked node by node
+like a mart; `<hub>_business_key` now chooses the survivor from it. A repeating column that
+looks personal (a contact phone in transfers) is no longer drafted as a hub of its own: it
+stays in the link's payload, drafted personal (issue #49).
 
 ## 0.2.0a1 (2027-01-01): the first release on PyPI
 
