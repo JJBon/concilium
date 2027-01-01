@@ -13,7 +13,7 @@
 # onto RDF one to one (concilium.model.model_graph).
 #
 # Like the core, it is the lightest vocabulary that answers the modelling competency questions
-# (MQ01-MQ12 in competency-questions.md): every term names the questions that need it with
+# (MQ01-MQ14 in competency-questions.md): every term names the questions that need it with
 # mdm:answers. It reuses the core's mdm:Source and PROV-O for who accepted an element. Domain and
 # range are stated only where they are one class; the closed-world checks are the shapes in
 # model-shapes.ttl. An element whose name refers to nothing declared has no type, which the
@@ -493,3 +493,94 @@ mdl:allowedValue
     rdfs:label "allowed value"@en ;
     rdfs:comment "One of the values the attribute may take."@en ;
     mdm:answers "MQ06" .
+
+#################################################################
+# Information marts (issue #41): projections of the model
+#################################################################
+
+mdl:Dimension
+    a owl:Class ;
+    rdfs:label "dimension"@en ;
+    rdfs:comment "An information mart's dimension: one golden view of one hub, projected. One row per entity of the hub (by stable entity id; with type 2 history, per change of Concilium's view); its columns are attributes of the hub's satellites as the golden view reconciles them. No expression and no personal attribute. Facts that use the hub use this one dimension (conformed)."@en ;
+    mdm:answers "MQ13", "MQ14" .
+
+mdl:Fact
+    a owl:Class ;
+    rdfs:label "fact"@en ;
+    rdfs:comment "An information mart's fact: one link, projected at the link's grain (one row of the fact is one row of the link, its mdl:oneRowPer). Its columns are the link's payload columns or its satellites' attributes, and it uses a dimension for each hub the link joins. No expression: measures stay in the semantic layer."@en ;
+    mdm:answers "MQ13", "MQ14" .
+
+mdl:DimensionRole
+    a owl:Class ;
+    rdfs:label "dimension role"@en ;
+    rdfs:comment "One hub a fact's link joins, as the fact uses it: the link's reference, the dimension of that hub, and the role it is used under (the hub's name, or the link's column when the link joins the hub more than once)."@en ;
+    mdm:answers "MQ13" .
+
+mdl:dimensionOf
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:Dimension ;
+    rdfs:range mdl:Hub ;
+    rdfs:label "dimension of"@en ;
+    rdfs:comment "The hub a dimension projects."@en ;
+    mdm:answers "MQ13", "MQ14" .
+
+mdl:goldenView
+    a owl:ObjectProperty ;
+    rdfs:range mdm:View ;
+    rdfs:label "golden view"@en ;
+    rdfs:comment "A golden view Concilium keeps of a hub (every hub of a model has one, current), or the one a dimension projects, which is one of its hub's."@en ;
+    mdm:answers "MQ13", "MQ14" .
+
+mdl:history
+    a owl:DatatypeProperty ;
+    rdfs:domain mdl:Dimension ;
+    rdfs:range xsd:string ;
+    rdfs:label "history"@en ;
+    rdfs:comment "How a dimension keeps its hub's changes: type1 (default), each entity's current golden row; type2, every golden row, keyed by entity and valid_from. Golden valid_from and valid_to say when Concilium's view changed, not business time."@en ;
+    mdm:answers "MQ14" .
+
+mdl:projects
+    a owl:ObjectProperty ;
+    rdfs:range mdl:Attribute ;
+    rdfs:label "projects"@en ;
+    rdfs:comment "An attribute a dimension or fact has as a column, unchanged: of a dimension, an attribute of one of its hub's satellites (every satellite attribute of that name, which the golden view reconciles into one value); of a fact, a payload column of its link or an attribute of one of the link's satellites. Never a personal attribute."@en ;
+    mdm:answers "MQ14" .
+
+mdl:factOf
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:Fact ;
+    rdfs:label "fact of"@en ;
+    rdfs:comment "The link (or transaction link) a fact projects, whose grain is the fact's."@en ;
+    mdm:answers "MQ13", "MQ14" .
+
+mdl:usesDimension
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:Fact ;
+    rdfs:range mdl:DimensionRole ;
+    rdfs:label "uses dimension"@en ;
+    rdfs:comment "One hub the fact's link joins, with the dimension the fact uses for it and its role."@en ;
+    mdm:answers "MQ13" .
+
+mdl:role
+    a owl:DatatypeProperty ;
+    rdfs:domain mdl:DimensionRole ;
+    rdfs:range xsd:string ;
+    rdfs:label "role"@en ;
+    rdfs:comment "The name a fact uses a dimension under: the hub's name when the link joins it once, the link's column (its `from` column) when it joins it more than once, such as payer and payee. Distinct within a fact."@en ;
+    mdm:answers "MQ13" .
+
+mdl:dimension
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:DimensionRole ;
+    rdfs:range mdl:Dimension ;
+    rdfs:label "dimension"@en ;
+    rdfs:comment "The dimension a fact uses for one hub its link joins: the model's one dimension of that hub."@en ;
+    mdm:answers "MQ13" .
+
+mdl:reference
+    a owl:ObjectProperty ;
+    rdfs:domain mdl:DimensionRole ;
+    rdfs:range mdl:Reference ;
+    rdfs:label "reference"@en ;
+    rdfs:comment "The reference of the fact's link (the hub and the link's column) that a dimension role is for."@en ;
+    mdm:answers "MQ13" .

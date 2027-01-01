@@ -15,7 +15,7 @@ SELECT ?kind ?element ?evidence ?question ?acceptedBy WHERE {
   VALUES (?type ?kind) {
     (mdm:Source "source") (mdl:Hub "hub") (mdl:Link "link") (mdl:TransactionLink "link")
     (mdl:Satellite "satellite") (mdl:PointInTime "point-in-time") (mdl:Bridge "bridge")
-    (mdl:Metric "metric") (mdl:Check "check")
+    (mdl:Dimension "dimension") (mdl:Fact "fact") (mdl:Metric "metric") (mdl:Check "check")
   }
   OPTIONAL { ?e mdl:answers/skos:notation ?question }
   OPTIONAL { ?e mdl:acceptedBy/rdfs:label ?acceptedBy }

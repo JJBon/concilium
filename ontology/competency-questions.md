@@ -61,10 +61,15 @@ model `concilium model suggest` drafts.
 | MQ10 | Who may steward hub H or attribute A? | (phase 5, with the authorisation hook) | |
 | MQ11 | Which dbt model, test, semantic model and metric implement each element and constraint of the model, and does every one trace back to an element? | every hub, link, satellite, point-in-time table, attribute, check, source and metric has its dbt nodes (`hub_member`, `nhl_loan`, `sat_member_members_v0`, ...; with an export the semantic models `member`, `item`, `loan` and the metrics), and no node, semantic ones included, traces to nothing | entityDefinition; dbt: Model, Column, Source, Test, implements, role, dependsOn, hasColumn, dataType, contractEnforced, refTo, SemanticModel, Entity, Dimension, Measure, Metric, overModel, ExportLayers |
 | MQ12 | What is one row of link or satellite X? | `loan`: one row per `member` (through `member_ref`), `item` (through `item_code`) and `loaned_on`; `member_members` and `member_events`: one row per `member`, their parent (drafts, each with the sample fact in its `why`; a person accepts them with the element). On the project generated from the accepted model, each is a `concilium_one_row_per` test on the source's staging that fails the build when two current rows share it | oneRowPer, Reference, hub, column, parent, hasAttribute; dbt: Test, testKind, grainColumns, expectedGrainColumns, expectedGrainModel, declaredGrain |
+| MQ13 | Which dimensions does fact X use, under which roles? | with the draft marts of `tests/fixtures/library-marts.toml` (not in the committed draft, which `model suggest` writes): the fact `loan` uses the dimension `member` (golden view `current`) as `member`, through `member_ref`, and `item` as `item`, through `item_code`; a link that joins one hub twice gives each its column as the role | Fact, factOf, usesDimension, DimensionRole, role, dimension, reference, Dimension, dimensionOf, goldenView, Reference, hub, column |
+| MQ14 | Which satellite or link does each column of dimension or fact M come from, and is any of it personal? | the dimension `member`'s `name` comes from `member_members` and `member_events` (the golden view reconciles them into one value), `joined_on` from `member_members`, `signed_up_on` from `member_events`; the fact `loan`'s `loan_id`, `loaned_on`, `days` and `late_fee` from the link `loan`; none is personal (`phone`, personal in both satellites, cannot be a column) | projects, Dimension, Fact, dimensionOf, factOf, history, goldenView, hasAttribute, Attribute, personal, source |
 
-MQ01-MQ08, MQ11 and MQ12 have queries (`queries/mq01.rq` ... `mq08.rq`, `mq11.rq`,
-`mq12.rq`); MQ12 is answered from the model alone (what one row of a link or satellite is, its
-`one_row_per`), and the dbt shapes hold the project to it (issue #40). MQ06, MQ07,
+MQ01-MQ08 and MQ11-MQ14 have queries (`queries/mq01.rq` ... `mq08.rq`, `mq11.rq` ...
+`mq14.rq`); MQ12 is answered from the model alone (what one row of a link or satellite is, its
+`one_row_per`), and the dbt shapes hold the project to it (issue #40). MQ13 and MQ14 are
+answered from the model alone too: the information marts it declares (`[[dimensions]]`,
+`[[facts]]`, issue #41), which are projections of the model; `tests/test_marts.py` checks them
+against the library's answer key. Nothing is generated for the marts yet. MQ06, MQ07,
 MQ08 and MQ11 (and MQ04's MetricFlow part) run on the model's graph joined with its dbt
 project's: its manifest and MetricFlow's semantic manifest (`concilium.dbt_check.joined_graph`;
 the `dbt:` terms are in `dbt.ttl`, the shapes that check the project in `dbt-shapes.ttl`). MQ07
