@@ -125,6 +125,9 @@ class Hub(Element):
     # business key part: its normal form (KEY_NORMALISERS); the engine's text normal form by
     # default
     normalise: dict[str, str] = field(default_factory=dict)
+    # parts of the business key about a person (an email, a phone): the key stays in the vault
+    # and the key crosswalk (<hub>_keys, marked personal), never a column of a mart
+    personal: tuple[str, ...] = ()
 
     def columns_in(self, source: str) -> tuple[str, ...]:
         """The key's columns in one of the hub's sources."""
@@ -552,7 +555,7 @@ def _hub(d: dict, i: int) -> Hub:
         d,
         w,
         {"name", "business_key"},
-        {"sources", "key_columns", "when_key_missing", "entity", "normalise"} | _COMMON,
+        {"sources", "key_columns", "when_key_missing", "entity", "normalise", "personal"} | _COMMON,
     )
     kc = d.get("key_columns", {})
     if not isinstance(kc, dict):
@@ -574,6 +577,7 @@ def _hub(d: dict, i: int) -> Hub:
         when_key_missing=_names(d.get("when_key_missing", []), f"{w} when_key_missing"),
         entity=_str(d["entity"], f"{w} entity") if "entity" in d else None,
         normalise=_normalise(d, w, business_key, "a part of the business key"),
+        personal=_personal(d, w, dict.fromkeys(business_key, "text"), "business key's parts"),
         **_common(d, w),
     )
 
@@ -1103,6 +1107,8 @@ def model_graph(model: Model) -> Graph:
             g.add((part, RDFS.label, Literal(k)))
             g.add((part, MDL.position, Literal(i, datatype=XSD.integer)))
             g.add((n, MDL.hasKeyPart, part))
+            if k in h.personal:
+                g.add((part, MDL.personal, Literal(True)))
             normalised(part, h.normalise.get(k))
             parts.append(part)
         for s in h.sources:

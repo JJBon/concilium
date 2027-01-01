@@ -79,6 +79,8 @@ mdlsh:KeyPartShape
     a sh:NodeShape ;
     sh:targetClass mdl:KeyPart ;
     sh:property [ sh:path mdl:partColumn ; sh:class mdl:Column ] ;
+    sh:property [ sh:path mdl:personal ; sh:maxCount 1 ; sh:datatype xsd:boolean ;
+                  sh:message "says personal other than once as true or false" ] ;
     sh:property mdlsh:NormaliserProperty .
 
 mdlsh:NormaliserProperty
