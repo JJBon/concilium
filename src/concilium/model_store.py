@@ -45,7 +45,7 @@ from typing import Any
 
 from .backend import DuckDBBackend, quote_ident, quote_literal
 from .config import ConfigError, EntityType
-from .model import KEY_NORMALISERS, Hub, Link, Model, _toml_key, _toml_value
+from .model import GOLDEN_VIEWS, KEY_NORMALISERS, Hub, Link, Model, _toml_key, _toml_value
 
 FIELDS = {"record_id": "record_id", "source": "source", "observed_at": "observed_at"}
 HEADER = (
@@ -127,7 +127,7 @@ def _hub_definition(model: Model, hub: Hub) -> dict[str, Any]:
     d["attributes"] = attrs
     if any(_source(model, s).versions for s in hub.sources):
         d["intake"] = {"versions": True}
-    d["views"] = [{"name": "current"}]
+    d["views"] = [{"name": v} for v in GOLDEN_VIEWS]  # what a dimension projects
     return d
 
 

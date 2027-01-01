@@ -35,7 +35,7 @@ def test_module_and_shapes_parse():
 
 def test_every_term_has_a_label_a_definition_and_a_question():
     qs = model_questions()
-    assert {f"MQ{i:02d}" for i in range(1, 13)} <= qs
+    assert {f"MQ{i:02d}" for i in range(1, 15)} <= qs
     found = list(terms())
     assert len(found) >= 40
     for g, t in found:
@@ -64,11 +64,21 @@ def test_the_design_vocabulary_is_there():
         "evidence",
         "acceptedBy",
         "oneRowPer",
+        "Dimension",
+        "Fact",
+        "DimensionRole",
+        "dimensionOf",
+        "goldenView",
+        "history",
+        "projects",
+        "factOf",
+        "usesDimension",
+        "role",
     ):
         assert term in names, term
 
 
-def test_queries_for_mq01_to_mq08_mq11_and_mq12():
-    for i in (1, 2, 3, 4, 5, 6, 7, 8, 11, 12):
+def test_queries_for_mq01_to_mq08_and_mq11_to_mq14():
+    for i in (1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14):
         q = ontology_dir() / "queries" / f"mq{i:02d}.rq"
         assert q.read_text(encoding="utf-8").startswith(f"# MQ{i:02d} "), q

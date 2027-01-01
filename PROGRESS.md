@@ -13,6 +13,26 @@ A short log of what is done and what is next. Newest first.
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
 
+## 2027-01-01: information marts in the model file (#41, piece 1)
+
+A model can now declare information marts: `[[dimensions]]` (one golden view of one hub, its
+satellites' attributes by name, `history = "type1"` or `"type2"`) and `[[facts]]` (one link, its
+payload or its satellites' attributes, at the link's grain). They are elements like the others,
+with a `why` and a person's `accepted_by`. The RDF form has `mdl:Dimension`, `mdl:Fact` and
+`mdl:DimensionRole` (`mdl:dimensionOf`, `mdl:goldenView`, `mdl:history`, `mdl:projects`,
+`mdl:factOf`, `mdl:usesDimension`, `mdl:role`, `mdl:dimension`, `mdl:reference`), and each hub
+its golden views (`current`, an `mdm:View`). The loader refuses anything that is not a column
+name (no expression), a dimension column named by satellite (the golden view reconciles one
+value per name), and a `one_row_per` on a mart; the shapes refuse, by name, a column the hub's
+satellites or the link do not have, a personal attribute, a hub a fact uses with no dimension,
+two dimensions of one hub on one golden view (conformed), a golden view the hub does not have,
+and two roles that are one. A role is the hub's name, or the link's `from` column for a hub it
+joins more than once. MQ13 (which dimensions a fact uses, under which roles) and MQ14 (where
+each column comes from, and whether it is personal) answer them from the model alone. Nothing
+is generated yet: `model generate` lists the marts as left out and writes the same project.
+The committed examples are unchanged (`model suggest` drafts no marts yet); the example marts
+are test fixtures (`tests/fixtures/library-marts.toml`, `invoices-marts.toml`).
+
 ## 2027-01-01: what one row is, declared and tested (#40)
 
 A link or satellite can now say what one row of it is: `one_row_per = ["loan", "period_end"]`,

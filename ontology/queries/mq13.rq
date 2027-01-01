@@ -1,0 +1,16 @@
+# MQ13 Which dimensions does fact X use, under which roles?
+# Parameters: ?fact (optional: a fact's name). On the model alone: one row per hub the fact's
+# link joins, with the role the fact uses it under (the hub's name, or the link's column when the
+# link joins the hub more than once), the link's column, and the dimension of that hub with its
+# golden view (unbound when the model has none, which the shapes refuse). One row of a fact is one
+# row of its link: MQ12 on ?link says what that is.
+PREFIX mdl: <https://w3id.org/concilium/model#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?fact ?link ?role ?hub ?column ?dimension ?view WHERE {
+  ?f a mdl:Fact ; rdfs:label ?fact ; mdl:factOf/rdfs:label ?link ; mdl:usesDimension ?u .
+  ?u mdl:role ?role ; mdl:reference ?r .
+  ?r mdl:hub/rdfs:label ?hub ; mdl:column/rdfs:label ?column .
+  OPTIONAL { ?u mdl:dimension ?d . ?d rdfs:label ?dimension ; mdl:goldenView/rdfs:label ?view }
+}
+ORDER BY ?fact ?role

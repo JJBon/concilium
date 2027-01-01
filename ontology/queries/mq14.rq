@@ -1,0 +1,24 @@
+# MQ14 Which satellite or link does each column of dimension or fact M come from, and is any of
+# it personal?
+# Parameters: ?mart (optional: a dimension's or fact's name). On the model alone: one row per
+# column and element it comes from. A dimension's column is every attribute of that name of its
+# hub's satellites (the golden view reconciles them into one value), so it can come from more
+# than one; a fact's is a payload column of its link or an attribute of one of the link's
+# satellites. ?personal is true where the element marks it personal, which the shapes refuse.
+PREFIX mdl: <https://w3id.org/concilium/model#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?mart ?kind ?of ?column ?from ?fromKind ?source ?personal WHERE {
+  ?m mdl:projects ?a ; rdfs:label ?mart ; a ?class ; ?ofProperty ?ofElement .
+  VALUES (?class ?kind ?ofProperty) {
+    (mdl:Dimension "dimension" mdl:dimensionOf) (mdl:Fact "fact" mdl:factOf)
+  }
+  ?ofElement rdfs:label ?of .
+  ?a rdfs:label ?column .
+  ?o mdl:hasAttribute ?a ; rdfs:label ?from ; a ?fromClass ; mdl:source/rdfs:label ?source .
+  VALUES (?fromClass ?fromKind) {
+    (mdl:Satellite "satellite") (mdl:Link "link") (mdl:TransactionLink "link")
+  }
+  BIND (EXISTS { ?a mdl:personal true } AS ?personal)
+}
+ORDER BY ?kind ?mart ?column ?from
