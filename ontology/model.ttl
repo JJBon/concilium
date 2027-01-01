@@ -539,6 +539,13 @@ mdl:history
     rdfs:comment "How a dimension keeps its hub's changes: type1 (default), each entity's current golden row; type2, every golden row, keyed by entity and valid_from. Golden valid_from and valid_to say when Concilium's view changed, not business time."@en ;
     mdm:answers "MQ14" .
 
+mdl:materialized
+    a owl:DatatypeProperty ;
+    rdfs:range xsd:string ;
+    rdfs:label "materialized"@en ;
+    rdfs:comment "How a dimension or fact is built in the warehouse: view (the default: it reads the current vault, nothing to update) or table (rebuilt in full at each build). Incremental marts wait for the engine's change set (issue #32)."@en ;
+    mdm:answers "MQ15" .
+
 mdl:projects
     a owl:ObjectProperty ;
     rdfs:range mdl:Attribute ;
