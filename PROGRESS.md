@@ -13,6 +13,23 @@ A short log of what is done and what is next. Newest first.
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
 
+## 2027-01-01: what one row is, declared and tested (#40)
+
+A link or satellite can now say what one row of it is: `one_row_per = ["loan", "period_end"]`,
+the hubs it joins (or a `from` column, for a hub it joins twice), its parent, and its own
+columns. It is not a metric's time `grain`. The loader refuses a name the element does not
+have; the RDF form says it with `mdl:oneRowPer`, and a shape refuses one on an element that
+cannot have it or naming another element's column. `model suggest` drafts it from the profile:
+the smallest set of key-like columns no two current rows share, its hub references first, with
+the count in the `why` and that a sample can be unique by chance; a person accepts it with the
+element. `model generate` writes a `concilium_one_row_per` test per grain on the source's
+staging (datavault4dbt brings no `dbt_utils`, so it is the project's own macro), and
+`model check --dbt` refuses it removed, on other columns, or made a warning, by name. A build
+whose data repeat a declared grain fails naming the element and the grain, by count
+(`link 'fee': the model says one row per loan ..., and 12 values of loan have more than one
+row`). MQ12 ("what is one row of X?") is answered from the model alone. The committed drafts of
+the library and the invoices carry their drafted grains; accepted as drafted, both build.
+
 ## 2026-12-31: `concilium build` on a model nobody accepted (#36)
 
 A field test ran `concilium build` on a committed example, a draft, and was told that the

@@ -73,7 +73,7 @@ from typing import Any
 
 from .config import ConfigError
 from .datatypes import parse_datatype, sql_type, strict_sql
-from .model import Hub, Link, Model, Satellite, _Iris, check_model
+from .model import Hub, Link, Model, Satellite, _Iris, check_model, row_grain
 from .sql import ident_sql, text_normal_form
 
 DATAVAULT4DBT = "2.4.0"  # the version the shim was ported to and tested on (phase 0 rerun)
@@ -892,7 +892,31 @@ def _project(w: _Writer, m: Model, data_dir: str | Path | None, seed: bool = Fal
 {%- test concilium_none(model, condition, column_name=none) -%}
     select 1 as broken from {{ model }} where {{ condition }}
 {%- endtest -%}
-""",
+
+{#- What one row of an element is (its one_row_per), tested on its staging: of the current
+    rows (each record id's latest version), the element's rows (for a satellite or a
+    relationship link, the distinct `rows`; for a transaction link, each record), those with
+    every column of `columns` filled and no reference to an unknown key; one row per value of
+    `columns` that several rows share. A count, never a value. -#}
+{%- test concilium_one_row_per(model, columns, record_id, hash_key, rows=[]) -%}
+    {%- set cols = [] -%}{%- for c in columns -%}{%- do cols.append('"' ~ c ~ '"') -%}{%- endfor -%}
+    {%- set ids = [] -%}{%- for c in record_id -%}{%- do ids.append('"' ~ c ~ '"') -%}{%- endfor -%}
+    {%- set kept = [] -%}{%- for c in rows -%}{%- do kept.append('"' ~ c ~ '"') -%}{%- endfor -%}
+    {%- set ghosts = "@GHOST_KEYS@" -%}
+    with current_rows as (
+        select * from {{ model }}
+        qualify row_number() over (partition by {{ ids | join(', ') }}
+                                   order by ldts desc, "{{ hash_key }}") = 1
+    ), element_rows as (
+        select {{ ('distinct ' ~ (kept | join(', '))) if kept else '*' }} from current_rows
+    )
+    select 1 as broken from element_rows
+    where {% for c in cols %}{{ c }} is not null and cast({{ c }} as varchar) not in {{ ghosts }}
+          {{- ' and ' if not loop.last }}{% endfor %}
+    group by {{ cols | join(', ') }}
+    having count(*) > 1
+{%- endtest -%}
+""".replace("@GHOST_KEYS@", f"('{UNKNOWN_KEY}', '{ERROR_KEY}')"),
         "{#",
     )
 
@@ -1354,9 +1378,75 @@ def _stage(w: _Writer, m: Model, s, iri: _Iris) -> list[dict]:
             "columns": doc_cols,
         }
     ]
+    grains = [grain_test(m, e, iri) for e in (*_links_from(m, s.name), *_sats_from(m, s.name))
+              if e.one_row_per]  # fmt: skip
+    if grains:
+        docs[0]["data_tests"] = grains
     if source_model != f"prep_{s.name}":
         docs.append({"name": source_model, "config": _meta(iri.source(s.name), "keyed")})
     return docs
+
+
+# ---------------------------------------------------------------------------- row grain
+
+GRAIN_TEST = "concilium_one_row_per"
+
+
+def _kind(e: Link | Satellite) -> str:
+    return "link" if isinstance(e, Link) else "satellite"
+
+
+def _element_key(m: Model, e: Link | Satellite) -> str:
+    """The hash key of the element's rows in staging: a link's, or a satellite's parent's."""
+    if isinstance(e, Link):
+        return link_hk(e.name)
+    return hub_hk(e.parent) if e.parent in {h.name for h in m.hubs} else link_hk(e.parent)
+
+
+def grain_columns(m: Model, e: Link | Satellite) -> list[str]:
+    """The staging columns of what one row of ``e`` is (its ``one_row_per``): the hash key of
+    each hub reference (of the parent, for a satellite) and each degenerate column."""
+    out = []
+    for part in row_grain(e):
+        if part.kind == "reference":
+            lk = e
+            out.append(_ref_hk(lk, lk.columns[part.position - 1], lk.hubs[part.position - 1], m))
+        elif part.kind == "parent":
+            out.append(_element_key(m, e))
+        else:
+            out.append(part.name)
+    return out
+
+
+def grain_test_name(e: Link | Satellite) -> str:
+    return f"{_kind(e)}_{e.name}_one_row_per_" + "_".join(e.one_row_per)
+
+
+def grain_test(m: Model, e: Link | Satellite, iri: _Iris) -> dict:
+    """The data test of what one row of ``e`` is, on its source's staging (``concilium_one_row_
+    per``): among the current rows, no two rows of ``e`` share its ``one_row_per``."""
+    src = next(x for x in m.sources if x.name == e.source)
+    if isinstance(e, Link):
+        e_iri = iri.link(e.name)
+        refs = [_ref_hk(e, c, h, m) for c, h in zip(e.columns, e.hubs, strict=True)]
+        # a relationship link's rows are its distinct references (and its satellite's payload);
+        # a transaction link's are its records (its hash key has the record id)
+        rows = [] if e.kind == "transaction" else [*dict.fromkeys(refs), *e.payload]
+    else:
+        e_iri = iri.satellite(e.name)
+        rows = [_element_key(m, e), *e.attributes]
+    hk = _element_key(m, e)
+    cfg: dict[str, Any] = _meta(
+        e_iri, "row_grain",
+        concilium_element=f"{_kind(e)} {e.name!r}",
+        concilium_one_row_per=list(e.one_row_per),
+    )  # fmt: skip
+    cfg["where"] = NOT_GHOST.format(col=hk)
+    args: dict[str, Any] = {"columns": grain_columns(m, e), "record_id": list(src.record_id),
+                            "hash_key": hk}  # fmt: skip
+    if rows:
+        args["rows"] = rows
+    return {GRAIN_TEST: {"name": grain_test_name(e), "arguments": args, "config": cfg}}
 
 
 # ---------------------------------------------------------------------------- raw vault

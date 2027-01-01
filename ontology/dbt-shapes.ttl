@@ -20,6 +20,8 @@
 #   declares (the one cast rule), and every vault model enforces its contract;
 # - every check has its tests: required -> not_null, unique -> unique, values ->
 #   accepted_values, a datatype other than text -> a cast count (concilium_casts);
+# - every link and satellite that declares what one row is (one_row_per) has its one test
+#   (concilium_one_row_per) on its staging, of those columns, as an error;
 # - from an export: every hub has its golden satellite, with a column per attribute;
 # - every hub has one semantic model, keyed by the stable entity id, on its semantic view, with a
 #   dimension per attribute of the right type (time for a date or timestamp); every reconciled
@@ -232,6 +234,61 @@ dbtsh:CheckShape
                 $this mdl:target ?a ; mdl:datatype ?dt .
                 FILTER (?dt != "text")
                 FILTER NOT EXISTS { ?t a dbt:Test ; dbt:testKind "concilium_casts" ; dbt:implements ?a }
+            }""" ] .
+
+# What one row of a link or satellite is (one_row_per, #40): its test (concilium_one_row_per,
+# role row_grain) is on its staging, tests the columns the model declares, and stops the build
+# when it fails (an error, not a warning). A removed or changed test is named; so is a row grain
+# test of an element that declares none.
+dbtsh:RowGrainShape
+    a sh:NodeShape ;
+    sh:targetSubjectsOf dbt:declaredGrain ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "declares one row per {?grain} (one_row_per), and the dbt project has no test of it (concilium_one_row_per on {?stg}): removed by hand; edit the model and generate again" ;
+        sh:select """
+            SELECT $this ?grain ?stg WHERE {
+                $this dbt:declaredGrain ?grain ; dbt:expectedGrainModel ?stg .
+                FILTER NOT EXISTS {
+                    ?t a dbt:Test ; dbt:implements $this ; dbt:role "row_grain" ;
+                       dbt:testKind "concilium_one_row_per" }
+            }""" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "declares one row per {?grain} (one_row_per), and its test {?tname} tests one row per {?got} on {?on}; the model generates it on {?want} of {?stg}: edit the model and generate again" ;
+        sh:select """
+            SELECT $this ?grain ?tname ?got ?on ?want ?stg WHERE {
+                $this dbt:declaredGrain ?grain ; dbt:expectedGrainColumns ?want ;
+                      dbt:expectedGrainModel ?stg .
+                ?t a dbt:Test ; dbt:implements $this ; dbt:role "row_grain" ; dbt:name ?tname ;
+                   dbt:testKind ?kind .
+                OPTIONAL { ?t dbt:grainColumns ?g }
+                OPTIONAL { ?t dbt:onModel/dbt:name ?m }
+                BIND (COALESCE(?g, CONCAT("nothing (a ", ?kind, " test)")) AS ?got)
+                BIND (COALESCE(?m, "no model") AS ?on)
+                FILTER (?kind != "concilium_one_row_per" || ?got != ?want || ?on != ?stg)
+            }""" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "its row grain test {?tname} is a warning: a key smaller than one row would not stop the build; edit the model and generate again" ;
+        sh:select """
+            SELECT $this ?tname WHERE {
+                ?t a dbt:Test ; dbt:implements $this ; dbt:role "row_grain" ; dbt:name ?tname ;
+                   dbt:severity "warn" .
+            }""" ] .
+
+dbtsh:UndeclaredGrainShape
+    a sh:NodeShape ;
+    sh:targetClass dbt:Test ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "tests what one row of {?e} is, and the model declares no one_row_per for it: drift; declare it in the model and generate again, or remove the test" ;
+        sh:select """
+            SELECT $this ?e WHERE {
+                { $this dbt:role "row_grain" } UNION { $this dbt:testKind "concilium_one_row_per" }
+                $this dbt:implements ?x .
+                ?x rdfs:label ?e .
+                FILTER NOT EXISTS { ?x dbt:declaredGrain ?any }
             }""" ] .
 
 #################################################################

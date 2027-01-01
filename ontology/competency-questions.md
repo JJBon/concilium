@@ -60,8 +60,11 @@ model `concilium model suggest` drafts.
 | MQ09 | For attribute A, which survivorship order was suggested, on what evidence, and how many queue items were expected and seen? | (phase 5) | |
 | MQ10 | Who may steward hub H or attribute A? | (phase 5, with the authorisation hook) | |
 | MQ11 | Which dbt model, test, semantic model and metric implement each element and constraint of the model, and does every one trace back to an element? | every hub, link, satellite, point-in-time table, attribute, check, source and metric has its dbt nodes (`hub_member`, `nhl_loan`, `sat_member_members_v0`, ...; with an export the semantic models `member`, `item`, `loan` and the metrics), and no node, semantic ones included, traces to nothing | entityDefinition; dbt: Model, Column, Source, Test, implements, role, dependsOn, hasColumn, dataType, contractEnforced, refTo, SemanticModel, Entity, Dimension, Measure, Metric, overModel, ExportLayers |
+| MQ12 | What is one row of link or satellite X? | `loan`: one row per `member` (through `member_ref`), `item` (through `item_code`) and `loaned_on`; `member_members` and `member_events`: one row per `member`, their parent (drafts, each with the sample fact in its `why`; a person accepts them with the element). On the project generated from the accepted model, each is a `concilium_one_row_per` test on the source's staging that fails the build when two current rows share it | oneRowPer, Reference, hub, column, parent, hasAttribute; dbt: Test, testKind, grainColumns, expectedGrainColumns, expectedGrainModel, declaredGrain |
 
-MQ01-MQ08 and MQ11 have queries (`queries/mq01.rq` ... `mq08.rq`, `mq11.rq`); MQ06, MQ07,
+MQ01-MQ08, MQ11 and MQ12 have queries (`queries/mq01.rq` ... `mq08.rq`, `mq11.rq`,
+`mq12.rq`); MQ12 is answered from the model alone (what one row of a link or satellite is, its
+`one_row_per`), and the dbt shapes hold the project to it (issue #40). MQ06, MQ07,
 MQ08 and MQ11 (and MQ04's MetricFlow part) run on the model's graph joined with its dbt
 project's: its manifest and MetricFlow's semantic manifest (`concilium.dbt_check.joined_graph`;
 the `dbt:` terms are in `dbt.ttl`, the shapes that check the project in `dbt-shapes.ttl`). MQ07

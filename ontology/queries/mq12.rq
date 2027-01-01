@@ -1,0 +1,27 @@
+# MQ12 What is one row of link or satellite X?
+# Parameters: ?element (optional: a link's or satellite's name). On the model alone: each link
+# and satellite that declares what one row is (one_row_per), one row per part of it: a hub the
+# link joins (?partKind "reference", through the link's column ?column), the satellite's parent
+# ("parent": a hub or a link), or a column of the element's own ("column": a degenerate key, or
+# a satellite's multi-active key). No two current rows of X share all its parts, and the
+# generated dbt project tests it (concilium_one_row_per); a metric's time grain is mdl:timeGrain.
+PREFIX mdl: <https://w3id.org/concilium/model#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?element ?kind ?part ?partKind ?column WHERE {
+  ?e mdl:oneRowPer ?p ; rdfs:label ?element ; a ?class .
+  VALUES (?class ?kind) { (mdl:Link "link") (mdl:TransactionLink "link")
+                          (mdl:Satellite "satellite") }
+  {
+    ?e mdl:hasReference ?p . ?p mdl:hub/rdfs:label ?part ; mdl:column/rdfs:label ?column .
+    BIND ("reference" AS ?partKind)
+  }
+  UNION
+  { ?e mdl:parent ?p . ?p rdfs:label ?part . BIND ("parent" AS ?partKind) }
+  UNION
+  {
+    ?e mdl:hasAttribute ?p . ?p rdfs:label ?part ; mdl:column/rdfs:label ?column .
+    BIND ("column" AS ?partKind)
+  }
+}
+ORDER BY ?kind ?element ?partKind ?part

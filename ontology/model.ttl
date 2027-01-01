@@ -13,7 +13,7 @@
 # onto RDF one to one (concilium.model.model_graph).
 #
 # Like the core, it is the lightest vocabulary that answers the modelling competency questions
-# (MQ01-MQ11 in competency-questions.md): every term names the questions that need it with
+# (MQ01-MQ12 in competency-questions.md): every term names the questions that need it with
 # mdm:answers. It reuses the core's mdm:Source and PROV-O for who accepted an element. Domain and
 # range are stated only where they are one class; the closed-world checks are the shapes in
 # model-shapes.ttl. An element whose name refers to nothing declared has no type, which the
@@ -313,6 +313,12 @@ mdl:hasAttribute
     rdfs:label "has attribute"@en ;
     rdfs:comment "An attribute of a satellite or a link."@en ;
     mdm:answers "MQ03", "MQ04" .
+
+mdl:oneRowPer
+    a owl:ObjectProperty ;
+    rdfs:label "one row per"@en ;
+    rdfs:comment "What one row of a link or satellite is (its row grain, the `one_row_per` list): a reference of the link (a hub it joins), the satellite's parent, or one of the element's own attributes (a degenerate key). No two current rows share all of them, and the generated project tests it. Not a metric's time grain (mdl:timeGrain)."@en ;
+    mdm:answers "MQ12" .
 
 #################################################################
 # Datatype properties

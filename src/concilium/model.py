@@ -8,7 +8,9 @@ One file per subject area (see docs/modelling.md): ``[model]``, then ``[[sources
 ``[[checks]]``. Every element carries ``why``: the measured fact or the question that supports
 it (MQ05). ``ask`` is an open question for the person; ``draft = true`` marks a metric drafted
 from a question, whose meaning no profile can measure; ``accepted_by`` is typed by the person who
-accepted the element.
+accepted the element. ``one_row_per`` on a link or satellite says what one row of it is (the hubs
+it joins, its parent, its own columns): not a metric's time ``grain``; the generated dbt project
+tests it, and MQ12 answers it from the model alone (issue #40).
 
 Two layers of checks:
 
@@ -122,6 +124,9 @@ class Link(Element):
     payload: dict[str, str] = field(default_factory=dict)
     # payload columns about a person: never a dimension of the semantic layer
     personal: tuple[str, ...] = ()
+    # what one row is (the row grain, not a metric's time grain): hubs it joins (or, for a hub
+    # it joins twice, the column), and payload columns (degenerate keys); ``row_grain`` resolves
+    one_row_per: tuple[str, ...] = ()
     # a refers_to column: the normal form it is compared to the record ids in (that of their
     # sources' normalise); a column that holds a hub's key is compared as the hub's key is
     normalise: dict[str, str] = field(default_factory=dict)
@@ -135,6 +140,8 @@ class Satellite(Element):
     # attributes about a person (a phone, an email): never a dimension of the semantic layer,
     # so MetricFlow cannot list them; they stay in the vault and the golden satellite
     personal: tuple[str, ...] = ()
+    # what one row is (the row grain): its parent, and attributes (a multi-active key)
+    one_row_per: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -548,7 +555,8 @@ def _datatypes(v: Any, where: str) -> dict[str, str]:
 def _link(d: dict, i: int) -> Link:
     w = _where("links", d, i)
     _keys(d, w, {"name", "hubs", "from"},
-          {"kind", "payload", "refers_to", "normalise", "personal"} | _COMMON)  # fmt: skip
+          {"kind", "payload", "refers_to", "normalise", "personal", "one_row_per"}
+          | _COMMON)  # fmt: skip
     kind = _str(d.get("kind", "relationship"), f"{w} kind")
     if kind not in LINK_KINDS:
         raise ConfigError(f"{w} kind: {kind!r}; one of {', '.join(LINK_KINDS)}")
@@ -581,6 +589,7 @@ def _link(d: dict, i: int) -> Link:
         refers_to=refers,
         payload=payload,
         personal=_personal(d, w, payload, "payload"),
+        one_row_per=_link_grain(d, w, hubs, cols, payload),
         normalise=_normalise(d, w, cols, "one of from.columns"),
         **_common(d, w),
     )
@@ -594,15 +603,97 @@ def _personal(d: dict, w: str, attrs: dict[str, str], what: str) -> tuple[str, .
     return names
 
 
+def _grain_names(d: dict, w: str, what: str) -> tuple[str, ...]:
+    """``one_row_per``: what one row is (the row grain; a metric's time grain is its
+    ``grain``)."""
+    if "one_row_per" not in d:
+        return ()
+    v = d["one_row_per"]
+    if not isinstance(v, list) or not v:
+        raise ConfigError(
+            f"{w} one_row_per: a list of at least one name, what one row is ({what}); a "
+            "metric's time grain is the metric's grain"
+        )
+    return _names(v, f"{w} one_row_per")
+
+
+@dataclass(frozen=True)
+class GrainPart:
+    """One name of an element's ``one_row_per``, resolved: a ``reference`` of a link (its
+    position among the link's hubs, 1-based), the ``parent`` of a satellite, or a ``column``
+    (a payload column of a link, an attribute of a satellite: a degenerate key)."""
+
+    name: str
+    kind: str
+    position: int = 0
+
+
+def _link_part(n: str, hubs: tuple[str, ...], cols: tuple[str, ...], payload) -> GrainPart | str:
+    """A name of a link's one_row_per resolved, or why it cannot be: a column of from.columns
+    or a hub the link joins once is that reference (before a payload column of that name)."""
+    if n in cols:
+        return GrainPart(n, "reference", cols.index(n) + 1)
+    if n in hubs:
+        if hubs.count(n) > 1:
+            twice = [c for c, h in zip(cols, hubs, strict=True) if h == n]
+            return (
+                f"{n!r} is a hub it joins {hubs.count(n)} times ({', '.join(twice)}): name the "
+                "column of the reference instead"
+            )
+        return GrainPart(n, "reference", hubs.index(n) + 1)
+    if n in payload:
+        return GrainPart(n, "column")
+    return f"{n!r} is not a hub it joins, one of from.columns or a payload column"
+
+
+def _link_grain(d, w, hubs, cols, payload) -> tuple[str, ...]:
+    names = _grain_names(d, w, "the hubs it joins and its payload columns")
+    _distinct_parts(w, names, [_link_part(n, hubs, cols, payload) for n in names])
+    return names
+
+
+def _satellite_part(n: str, parent: str, attributes) -> GrainPart | str:
+    if n == parent:
+        return GrainPart(n, "parent")
+    if n in attributes:
+        return GrainPart(n, "column")
+    return f"{n!r} is not its parent ({parent!r}) or one of its attributes"
+
+
+def _distinct_parts(w: str, names, parts) -> None:
+    seen: dict[tuple[str, Any], str] = {}
+    for n, p in zip(names, parts, strict=True):
+        if isinstance(p, str):
+            raise ConfigError(f"{w} one_row_per: {p}")
+        key = (p.kind, p.position if p.kind == "reference" else p.name)
+        if key in seen:
+            raise ConfigError(f"{w} one_row_per: {n!r} names what {seen[key]!r} names already")
+        seen[key] = n
+
+
+def row_grain(e: Link | Satellite) -> list[GrainPart]:
+    """What one row of a link or satellite is (its ``one_row_per``), resolved; empty when it
+    declares none. The names are the loader's (``load_model`` refuses one it cannot resolve)."""
+    if isinstance(e, Link):
+        parts = [_link_part(n, e.hubs, e.columns, e.payload) for n in e.one_row_per]
+    else:
+        parts = [_satellite_part(n, e.parent, e.attributes) for n in e.one_row_per]
+    return [p for p in parts if isinstance(p, GrainPart)]
+
+
 def _satellite(d: dict, i: int) -> Satellite:
     w = _where("satellites", d, i)
-    _keys(d, w, {"name", "parent", "source", "attributes"}, {"personal"} | _COMMON)
+    _keys(d, w, {"name", "parent", "source", "attributes"}, {"personal", "one_row_per"} | _COMMON)
     attributes = _datatypes(d["attributes"], f"{w} attributes")
+    parent = _name(d["parent"], f"{w} parent")
+    names = _grain_names(d, w, "its parent and its attributes")
+    _distinct_parts(w, names, [_satellite_part(n, parent, attributes) for n in names])
     return Satellite(
-        parent=_name(d["parent"], f"{w} parent"),
+        parent=parent,
         source=_name(d["source"], f"{w} source"),
         attributes=attributes,
         personal=_personal(d, w, attributes, "attributes"),
+        one_row_per=names,
         **_common(d, w),
     )
 
@@ -875,6 +966,11 @@ def model_graph(model: Model) -> Graph:
             normalised(r, lk.normalise.get(c))
             g.add((n, MDL.hasReference, r))
         attributes(n, "link", lk.name, lk.source, lk.payload, lk.personal)
+        for part in row_grain(lk):
+            if part.kind == "reference":
+                g.add((n, MDL.oneRowPer, iri("link", lk.name, "reference", str(part.position))))
+            else:
+                g.add((n, MDL.oneRowPer, iri.attribute("link", lk.name, part.name)))
 
     for s in model.satellites:
         n = iri.satellite(s.name)
@@ -883,6 +979,11 @@ def model_graph(model: Model) -> Graph:
         g.add((n, MDL.parent, iri.parent(s.parent)))
         g.add((n, MDL.source, iri.source(s.source)))
         attributes(n, "satellite", s.name, s.source, s.attributes, s.personal)
+        for part in row_grain(s):
+            if part.kind == "parent":
+                g.add((n, MDL.oneRowPer, iri.parent(s.parent)))
+            else:
+                g.add((n, MDL.oneRowPer, iri.attribute("satellite", s.name, part.name)))
 
     for p in model.pits:
         n = iri("pit", p.hub)

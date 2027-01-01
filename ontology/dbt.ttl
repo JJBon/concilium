@@ -63,8 +63,20 @@ dbt:expectedType a owl:DatatypeProperty ; rdfs:label "expected type"@en ;
     rdfs:comment "An attribute's contract type under the one strict cast (concilium.datatypes.sql_type): added when the check joins the graphs."@en ;
     mdm:answers "MQ11" .
 dbt:testKind a owl:DatatypeProperty ; rdfs:label "test kind"@en ;
-    rdfs:comment "The generic test: not_null, unique, relationships, accepted_values, concilium_casts, concilium_none."@en ;
+    rdfs:comment "The generic test: not_null, unique, relationships, accepted_values, concilium_casts, concilium_none, concilium_one_row_per."@en ;
     mdm:answers "MQ06" .
+dbt:grainColumns a owl:DatatypeProperty ; rdfs:label "grain columns"@en ;
+    rdfs:comment "The columns a row grain test (concilium_one_row_per) tests one row per, as the project has them (its columns argument, comma-separated)."@en ;
+    mdm:answers "MQ11", "MQ12" .
+dbt:expectedGrainColumns a owl:DatatypeProperty ; rdfs:label "expected grain columns"@en ;
+    rdfs:comment "The staging columns of what one row of a link or satellite is (its one_row_per: the hash key of each hub reference, each degenerate column), as the generator writes them: added when the check joins the graphs."@en ;
+    mdm:answers "MQ11", "MQ12" .
+dbt:expectedGrainModel a owl:DatatypeProperty ; rdfs:label "expected grain model"@en ;
+    rdfs:comment "The staging model a link's or satellite's row grain test is on (stg_<source>): added when the check joins the graphs."@en ;
+    mdm:answers "MQ11", "MQ12" .
+dbt:declaredGrain a owl:DatatypeProperty ; rdfs:label "declared grain"@en ;
+    rdfs:comment "A link's or satellite's one_row_per as the model file names it, for the check's messages: added when the check joins the graphs."@en ;
+    mdm:answers "MQ12" .
 dbt:onModel a owl:ObjectProperty ; rdfs:label "on model"@en ;
     rdfs:domain dbt:Test ; rdfs:range dbt:Model ; mdm:answers "MQ06" .
 dbt:onColumn a owl:ObjectProperty ; rdfs:label "on column"@en ;

@@ -72,7 +72,8 @@ hubs = ["invoice", "customer"]
 kind = "transaction"
 from = { source = "invoices", columns = ["invoice_no", "customer_tax_id"] }
 payload = { invoice_no = "text", issued_on = "date", due_on = "date", total = "decimal(8,2)" }
-why = "invoices: invoice_no is unique on every row (400 of 400), with a date (issued_on, due_on), numbers (total) and columns that repeat: events that are never updated; invoice_no is the key of the hub invoice (other files point to it); customer_tax_id points to customer: 400 of 400 rows of invoices (100%) found in customers.tax_id"
+one_row_per = ["invoice"]
+why = "invoices: invoice_no is unique on every row (400 of 400), with a date (issued_on, due_on), numbers (total) and columns that repeat: events that are never updated; invoice_no is the key of the hub invoice (other files point to it); customer_tax_id points to customer: 400 of 400 rows of invoices (100%) found in customers.tax_id; one row per invoice: invoice_no names each row of invoices, and no set of up to 3 of its other key-like columns (customer_tax_id, issued_on, due_on) is unique on its current rows"
 
 [[links]]
 name = "invoice_line"
@@ -80,8 +81,9 @@ hubs = ["invoice", "item"]
 kind = "transaction"
 from = { source = "invoice_lines", columns = ["invoice_no", "item_code"] }
 payload = { line_id = "text", quantity = "integer", unit_price = "decimal(8,2)", amount = "decimal(8,2)" }
+one_row_per = ["line_id"]
 answers = ["Q4"]
-why = "invoice_lines: line_id is unique on every row (1500 of 1500), with no date, numbers (quantity, unit_price, amount) and columns that repeat: lines of something, never updated (no date, two columns that point to things); invoice_no points to invoice: 1500 of 1500 rows of invoice_lines (100%) found in invoices.invoice_no; item_code points to item (a code that repeats)"
+why = "invoice_lines: line_id is unique on every row (1500 of 1500), with no date, numbers (quantity, unit_price, amount) and columns that repeat: lines of something, never updated (no date, two columns that point to things); invoice_no points to invoice: 1500 of 1500 rows of invoice_lines (100%) found in invoices.invoice_no; item_code points to item (a code that repeats); one row per line_id: line_id names each row of invoice_lines, and no set of up to 3 of its other key-like columns (invoice_no, item_code) is unique on its current rows"
 
 [[links]]
 name = "credit_note"
@@ -89,7 +91,8 @@ hubs = ["invoice", "customer"]
 kind = "transaction"
 from = { source = "credit_notes", columns = ["invoice_no", "customer_tax_id"] }
 payload = { credit_note_no = "text", issued_on = "date", amount = "decimal(8,2)" }
-why = "credit_notes: credit_note_no is unique on every row (40 of 40), with a date (issued_on), numbers (amount) and columns that repeat: events that are never updated; invoice_no points to invoice: 39 of 40 rows of credit_notes (98%) found in invoices.invoice_no; customer_tax_id points to customer: 40 of 40 rows of credit_notes (100%) found in customers.tax_id"
+one_row_per = ["invoice"]
+why = "credit_notes: credit_note_no is unique on every row (40 of 40), with a date (issued_on), numbers (amount) and columns that repeat: events that are never updated; invoice_no points to invoice: 39 of 40 rows of credit_notes (98%) found in invoices.invoice_no; customer_tax_id points to customer: 40 of 40 rows of credit_notes (100%) found in customers.tax_id; one row per invoice: invoice_no is unique on all 40 current rows of credit_notes that have it (a sample can be unique by chance: is that what one row is?)"
 ask = "credit_notes.invoice_no names rows of invoices, another transaction file, by invoice_no: the draft links them by that number alone, through the hub invoice. Matching credit_notes to invoices by amount and date as well (a link between two transactions, issue #22) is not modelled yet: is the number enough for now?"
 
 [[links]]
@@ -98,7 +101,8 @@ hubs = ["customer", "invoice"]
 kind = "transaction"
 from = { source = "accruals", columns = ["customer_tax_id", "invoice_no"] }
 payload = { accrual_id = "text", period_end = "date", amount = "decimal(8,2)" }
-why = "accruals: accrual_id is unique on every row (120 of 120), with a date (period_end), numbers (amount) and columns that repeat: events that are never updated; customer_tax_id points to customer: 120 of 120 rows of accruals (100%) found in customers.tax_id; invoice_no points to invoice: 63 of 63 rows of accruals (100%) found in invoices.invoice_no"
+one_row_per = ["accrual_id"]
+why = "accruals: accrual_id is unique on every row (120 of 120), with a date (period_end), numbers (amount) and columns that repeat: events that are never updated; customer_tax_id points to customer: 120 of 120 rows of accruals (100%) found in customers.tax_id; invoice_no points to invoice: 63 of 63 rows of accruals (100%) found in invoices.invoice_no; one row per accrual_id: accrual_id names each row of accruals, and no set of up to 3 of its other key-like columns (customer_tax_id, invoice_no, period_end) is unique on its current rows"
 ask = "accruals.invoice_no names rows of invoices, another transaction file, by invoice_no: the draft links them by that number alone, through the hub invoice. Matching accruals to invoices by amount and date as well (a link between two transactions, issue #22) is not modelled yet: is the number enough for now?"
 
 [[satellites]]
@@ -106,7 +110,8 @@ name = "customer_customers"
 parent = "customer"
 source = "customers"
 attributes = { name = "text", city = "text" }
-why = "descriptive columns of customer in customers (name, city), 60 records"
+one_row_per = ["customer"]
+why = "descriptive columns of customer in customers (name, city), 60 records; one row per customer: tax_id is unique on all 60 current rows of customers that have it (a sample can be unique by chance: is that what one row is?)"
 
 [[checks]]
 target = "customer_customers.name"

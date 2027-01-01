@@ -28,6 +28,13 @@ def _hub(d, name):
     return next(h for h in d["hubs"] if h["name"] == name)
 
 
+def _rename(link, old, new):
+    """A hub renamed in a link's hubs, and in its one_row_per (the loader refuses a name there
+    that the link does not have)."""
+    link["hubs"] = [new if h == old else h for h in link["hubs"]]
+    link["one_row_per"] = [new if h == old else h for h in link.get("one_row_per", [])]
+
+
 def _remove_question_file(d):
     d["model"].pop("questions")
 
@@ -42,12 +49,14 @@ CASES = {
         "hub 'item': names a source that is not in the model ('catalogue')",
     ),
     "a link to a hub that does not exist": (
-        lambda d: d["links"][0].__setitem__("hubs", ["member", "itme"]),
+        lambda d: _rename(d["links"][0], "item", "itme"),
         "reference 2 of link 'loan': joins a hub that is not in the model ('itme')",
     ),
     "a link that joins one hub": (
         lambda d: d["links"][0].update(
-            hubs=["member"], **{"from": {"source": "loans", "columns": ["member_ref"]}}
+            hubs=["member"],
+            **{"from": {"source": "loans", "columns": ["member_ref"]}},
+            one_row_per=["member", "loaned_on"],
         ),
         "link 'loan': joins fewer than two hubs",
     ),
@@ -56,7 +65,7 @@ CASES = {
         "link 'loan': names a source that is not in the model ('loanz')",
     ),
     "a satellite whose parent does not exist": (
-        lambda d: d["satellites"][0].__setitem__("parent", "memer"),
+        lambda d: d["satellites"][0].update(parent="memer", one_row_per=["memer"]),
         "satellite 'member_members': has a parent that is not a hub or link of the model ('memer')",
     ),
     "a satellite with no attributes": (
@@ -134,7 +143,7 @@ CASES = {
     "a hub MetricFlow cannot name": (
         lambda d: [
             _hub(d, "item").__setitem__("name", "item__x"),
-            d["links"][0].__setitem__("hubs", ["member", "item__x"]),
+            _rename(d["links"][0], "item", "item__x"),
         ],
         "hub 'item__x': its name item__x is not one MetricFlow takes",
     ),
@@ -182,7 +191,7 @@ def test_a_malformed_model_is_refused(case):
 
 def test_cli_check_refuses_with_plain_words(tmp_path, capsys):
     d = copy.deepcopy(DRAFT)
-    d["links"][0]["hubs"] = ["member", "itme"]
+    _rename(d["links"][0], "item", "itme")
     d["model"]["questions"] = str(LIBRARY / "questions.md")
     for s in d["sources"]:
         s["file"] = str(LIBRARY / s["file"])

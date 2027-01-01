@@ -18,6 +18,9 @@ the files:
   ``sql.ident_sql``); where it finds more values, the inclusion is counted in it
   (``form = "id"``, with how many were found only so). Where a column's values are found in
   several files, the share found in any of them;
+- **what one row may be**: the smallest sets of up to three columns (codes, emails, dates,
+  key-named whole numbers; not the record id) that no two current rows share, among the rows
+  that have them all (``unique_sets``);
 - **pairs found together**: a name-like column and another column whose combination, normalised,
   is found in two files (a rule for rows without a key).
 
@@ -59,6 +62,9 @@ MIN_FOUND = 2  # an inclusion is reported when at least this many values are fou
 NUMBER_SHARE = 0.98  # of the filled values parse as numbers: a numeric column
 CATEGORY_VALUES = 10
 MAX_ROW_ID_COLUMNS = 12  # columns tried in pairs for a unique row id
+# what one row is: at most this many columns tried, in sets of at most this many, filled on at
+# least this share of the current rows
+MAX_GRAIN_COLUMNS, MAX_GRAIN_SIZE, GRAIN_FILLED = 8, 3, 0.5
 SHAPES = ("date", "email", "decimal", "code", "integer", "name", "category", "text")
 # shapes compared with each other for inclusions (an id may be a code or a whole number)
 _COMPARABLE = {"code": "id", "integer": "id", "email": "email", "name": "name", "text": "text"}
@@ -290,6 +296,53 @@ def _versions(db, table, cols, key, time) -> dict[str, Any]:
         "together": sorted(sorted(g) for g in sets.values()),
         "never_changed": sorted(c for c, n in changed.items() if not n),
     }
+
+
+def _unique_sets(db, table, cols, info, key, time) -> dict[str, Any]:
+    """What one row of the file may be (``model suggest`` drafts ``one_row_per`` from it): the
+    smallest sets of columns, of up to MAX_GRAIN_SIZE, whose values (in the engine's text normal
+    form) no two current rows share, among the rows that have them all (at least half of them).
+    The current rows are each record's latest version when the file has versions. The columns
+    tried are at most MAX_GRAIN_COLUMNS codes, emails, dates and whole numbers named like a key
+    (key names first), the record id left out (it is unique by itself); a set that holds one
+    already found is not tried. Counts only."""
+    from itertools import combinations
+
+    skip = set(key or []) | {time}
+    cand = [
+        c
+        for c in cols
+        if c not in skip
+        and info[c]["fill_rate"] >= GRAIN_FILLED
+        and (
+            info[c]["shape"] in ("code", "email", "date")
+            or (info[c]["shape"] == "integer" and _KEY_NAMES.search(c))
+        )
+    ]
+    cand.sort(key=lambda c: not _KEY_NAMES.search(c))  # stable: the file's order otherwise
+    cand = cand[:MAX_GRAIN_COLUMNS]
+    t = quote_ident(table)
+    current = f"SELECT * FROM {t}"
+    if time and key:
+        ids = ", ".join(_v(k) for k in key)
+        current += f" QUALIFY row_number() OVER (PARTITION BY {ids} ORDER BY {_v(time)} DESC) = 1"
+    rows = int(db.query(f"SELECT count(*) AS n FROM ({current})")[0]["n"])
+    found: list[dict[str, Any]] = []
+    for size in range(1, MAX_GRAIN_SIZE + 1):
+        for combo in combinations(cand, size):
+            if any(set(f["columns"]) <= set(combo) for f in found):
+                continue
+            exprs = [f"{_words(_v(c))} AS c{i}" for i, c in enumerate(combo)]
+            filled = " AND ".join(f"c{i} IS NOT NULL" for i in range(len(combo)))
+            r = db.query(
+                f"WITH x AS (SELECT * FROM (SELECT {', '.join(exprs)} FROM ({current})) "
+                f"WHERE {filled}) SELECT (SELECT count(*) FROM x) AS n, "
+                "(SELECT count(*) FROM (SELECT DISTINCT * FROM x)) AS d"
+            )[0]
+            n, d = int(r["n"]), int(r["d"])
+            if n >= 2 and n == d and n >= GRAIN_FILLED * rows:
+                found.append({"columns": list(combo), "rows": n})
+    return {"rows": rows, "tried": cand, "sets": found}
 
 
 def _candidates(f: dict[str, Any]) -> list[str]:
@@ -585,6 +638,7 @@ def profile_files(
                 info[c]["per_record_unique"] = round(1 - shared / values, 3) if values else 0.0
                 info[c]["records_per_value"] = held
             f["versions"] = _versions(db, table, cols, key, time) if time else None
+            f["unique_sets"] = _unique_sets(db, table, cols, info, key, time)
             f["records"] = f["versions"]["records"] if f["versions"] else rows
             if renames:
                 named = ", ".join(f"{o!r} as {n}" for n, o in renames.items())

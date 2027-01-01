@@ -55,7 +55,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from .crossprofile import _comparable, profile_files
+from .crossprofile import MAX_GRAIN_SIZE, _comparable, profile_files
 from .model import MAX_QUESTIONS_BYTES, dump_model, parse_model, read_questions
 from .profile import DEFAULT_SAMPLE, _pct
 
@@ -130,6 +130,10 @@ def _name_stems(name: str) -> set[str]:
 
 def _hub_name(column: str) -> str:
     return re.sub(r"_(code|no|num|number|id|ref|key)$", "", column.lower()) or column
+
+
+def _and(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def _n(n: int, what: str, plural: str | None = None) -> str:
@@ -298,7 +302,17 @@ class _Suggester:
                 "when_key_missing",
                 "normalise",
             ],
-            "link": ["name", "hubs", "kind", "from", "refers_to", "normalise", "payload"],
+            "link": [
+                "name",
+                "hubs",
+                "kind",
+                "from",
+                "refers_to",
+                "normalise",
+                "payload",
+                "personal",
+                "one_row_per",
+            ],
         }[kind]
         tail = ["answers", "why", "ask"]
         out = {k: e[k] for k in keys if k in e}
@@ -777,6 +791,12 @@ class _Suggester:
         personal, why = _personal(payload, why)
         if personal:
             link["personal"] = personal
+        parts = {c: (h if hub_names.count(h) == 1 else c) for c, h in zip(cols, hub_names,
+                                                                           strict=True)}  # fmt: skip
+        parts.update({c: c for c in payload if c not in parts})
+        grain, why = self.one_row_per(f, parts, set(cols), why)
+        if grain:
+            link["one_row_per"] = grain
         link["why"] = why
         if asks:
             link["ask"] = " ".join(asks)
@@ -835,10 +855,68 @@ class _Suggester:
         }
         if personal:
             sat["personal"] = personal
+        key = self.key_of(h, fname)
+        grain, why = self.one_row_per(f, {c: c for c in attrs}, set(), why,
+                                      parent=(h["name"], key))  # fmt: skip
+        if grain:
+            sat["one_row_per"] = grain
         sat["why"] = why
         if ask:
             sat["ask"] = ask
         return sat
+
+    # ------------------------------------------------------------------ what one row is
+
+    def one_row_per(self, f, parts, refs, why, parent=None) -> tuple[list[str] | None, str]:
+        """What one row of an element from file ``f`` is (``one_row_per``), and the why with
+        the reason: of the file's unique column sets (``crossprofile``: the smallest sets no two
+        current rows share), the smallest made of the element's columns (``parts``: column ->
+        the name one_row_per gives it), the one with the most hub references first (``refs``,
+        or the ``parent``'s key columns: (name, columns)). None found: the record id, when it
+        is one of the element's columns (or the parent's key), which names each row."""
+        key = list(f["record_key"] or [])
+        u = f.get("unique_sets") or {"sets": [], "rows": 0}
+        best = None
+        for i, st in enumerate(u["sets"]):
+            cols = st["columns"]
+            names, n_refs = [], 0
+            rest = set(cols)
+            if parent and set(parent[1]) <= rest:
+                names.append(parent[0])
+                n_refs += 1
+                rest -= set(parent[1])
+            if not rest <= set(parts):
+                continue
+            for c in cols:
+                if c in rest:
+                    names.append(parts[c])
+                    n_refs += c in refs
+            rank = (len(names), -n_refs, i)
+            if best is None or rank < best[0]:
+                best = (rank, names, st)
+        if best:
+            _, names, st = best
+            cols = st["columns"]
+            them = "it" if len(cols) == 1 else "them"
+            held = f"{st['rows']} of {u['rows']}" if st["rows"] < u["rows"] else f"all {st['rows']}"
+            why += (
+                f"; one row per {_and(names)}: {' + '.join(cols)} "
+                f"{'is' if len(cols) == 1 else 'are together'} unique on {held} current rows "
+                f"of {f['name']} that have {them} (a sample can be unique by chance: is that "
+                "what one row is?)"
+            )
+            return names, why
+        if len(key) == 1 and (key[0] in parts or (parent and parent[1] == key)):
+            name = parent[0] if parent and parent[1] == key else parts[key[0]]
+            tried = u.get("tried") or []
+            why += (
+                f"; one row per {name}: {key[0]} names each row of {f['name']}, and no set of up "
+                f"to {MAX_GRAIN_SIZE} of its other key-like columns"
+                + (f" ({', '.join(tried)})" if tried else "")
+                + " is unique on its current rows"
+            )
+            return [name], why
+        return None, why
 
     # ------------------------------------------------------------------ sources
 
