@@ -1,4 +1,4 @@
-"""concilium model suggest on the library example: the draft, its evidence, and MQ01-MQ05."""
+"""concilium model suggest on the library example: the draft, its evidence, MQ01-MQ05 and MQ12."""
 
 import csv
 import filecmp
@@ -147,6 +147,19 @@ def test_mq05_every_element_has_evidence_and_nobody_accepted_yet(graph):
     evidence = {name: ev for _, name, ev, _, _ in got}
     for name, facts in ANSWERS["MQ05"]["evidence"].items():
         contains_all(evidence[name], facts)
+
+
+def test_mq12_what_one_row_of_each_link_and_satellite_is(graph, suggestion):
+    """MQ12 from the model alone: each link's and satellite's one_row_per, drafted from the
+    smallest column set unique on the current rows, its hub references first (#40)."""
+    want = [(a["element"], a["kind"], a["part"], a["part_kind"], a["column"])
+            for a in ANSWERS["MQ12"]]  # fmt: skip
+    assert rows(graph, "MQ12") == want
+    assert element(suggestion, "links", "loan")["one_row_per"] == ["member", "item", "loaned_on"]
+    for name, facts in ANSWERS["MQ12_evidence"].items():
+        section = "links" if name == "loan" else "satellites"
+        contains_all(element(suggestion, section, name)["why"], facts)
+    assert rows(graph, "MQ12", element=Literal("member_events")) == want[3:4]
 
 
 def test_mq05_names_who_accepted(suggestion):
