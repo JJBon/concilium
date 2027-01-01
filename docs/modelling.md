@@ -525,6 +525,78 @@ checked, unless `--vault-only` asks for the vault alone. `--tests` lists, per at
 broke each at the last run (from `target/run_results.json`; MQ06). The Python form is
 `concilium.dbt_check.check_dbt(model, directory, vault_only=False)`.
 
+## 7. Information marts: declared, not generated yet
+
+Some consumers query tables directly (SQL users, BI tools that do not read a semantic layer).
+For them a model declares **information marts**: dimensions from golden hubs, facts from links.
+They are projections of the model, never a second source of truth, and never designed by hand
+(issue #41; the rules are in [the design](design/modelling.md), section 15). This piece is the
+model file and its checks only: `model check` checks the marts, MQ13 and MQ14 answer them, and
+`model generate` lists them as left out (`information marts are not generated yet`) and writes
+the same project as without them. `model suggest` does not draft them yet; a later piece does,
+and another generates them as dbt views with contracts and versions.
+
+```toml
+[[dimensions]]
+name = "member"
+hub = "member"                      # one hub of the model
+view = "current"                    # its golden view (every hub of a model has one: current)
+columns = ["name", "joined_on", "signed_up_on"]   # attributes of the hub's satellites
+history = "type1"                   # or "type2": every golden row, not only the current one
+why = "the hub member's reconciled attributes; phone is personal, so it is left out"
+
+[[dimensions]]
+name = "item"
+hub = "item"
+columns = []                        # a hub with no satellite: its stable entity ids only
+why = "so that the fact loan can use the hub item"
+
+[[facts]]
+name = "loan"
+link = "loan"                       # a link or a transaction link
+columns = ["loan_id", "loaned_on", "days", "late_fee"]   # its payload (or its satellites')
+why = "the loans at the link's grain"
+```
+
+- **A dimension** is one golden view of one hub: one row per entity (by stable entity id), and
+  its columns are attributes of the hub's satellites as the golden view reconciles them, one
+  value per name whatever satellite it came from (`name` above is from both `member_members`
+  and `member_events`; MQ14 says which). So a dimension's columns are attribute names alone,
+  never `satellite.attribute`. `history = "type2"` keeps every golden row, keyed by entity and
+  `valid_from`; golden `valid_from` and `valid_to` say when Concilium's view changed, not
+  business time. Every golden satellite keeps that history, so any hub can have a type 2
+  dimension.
+- **A fact** is one link at the link's grain: one row of the fact is one row of the link (its
+  `one_row_per`, MQ12), so a fact declares no `one_row_per` of its own. Its columns are the
+  link's payload columns or its satellites' attributes (`satellite.attribute` where a name is in
+  more than one). It uses a dimension for every hub its link joins, under a **role**: the hub's
+  name, or the link's `from` column when the link joins the hub more than once (a `transfer`
+  from `payer_tax_id` to `payee_tax_id`, both customers, uses the dimension customer as
+  `payer_tax_id` and as `payee_tax_id`).
+
+The loader refuses what is not a projection (`'days * 2' is not a column name: a mart only
+projects the model's columns ...`), a dimension column named by satellite, a column twice, a
+`history` other than `type1` or `type2`, and a `one_row_per` on a mart. The model shapes
+refuse, by name:
+
+| Rule | Refused with |
+|---|---|
+| projection only | `dimension 'member': projects late_fee, which is not an attribute of a satellite of the hub member ...`; `fact 'loan': projects name, which is not a payload column of the link loan or an attribute of one of its satellites ...` |
+| no personal attribute | `dimension 'member': projects phone, which member_members marks personal: a personal attribute is never a column of a mart ...` (a dimension or a fact) |
+| every hub a fact uses has a dimension | `role 'item' of fact 'loan': uses the hub item, which has no dimension in the model: every hub a fact's link joins needs one ...` |
+| conformed: one dimension per hub and golden view | `dimension 'member': is one of two dimensions of the hub member on the golden view current (the other is member_again) ...`, and the fact that could use either |
+| a golden view the hub has | `dimension 'member': projects the golden view confirmed_only, which Concilium does not keep of the hub member ...` |
+| distinct roles | `fact 'loan': uses two of its link's hubs under one role member ...` |
+| a dimension of a hub, a fact of a link | `dimension 'item': is a dimension of something that is not a hub of the model ...`; `fact 'loan': is a fact of something that is not a link of the model ...` |
+| the grain is the link's | a fact with its own `one_row_per` (loader), or `mdl:oneRowPer` on a fact (`declares what one row is ..., and only a link or a satellite can`) |
+
+In the RDF form a dimension is an `mdl:Dimension` (`mdl:dimensionOf` its hub, `mdl:goldenView`,
+`mdl:history`, `mdl:projects` each satellite attribute it shows) and a fact an `mdl:Fact`
+(`mdl:factOf` its link, `mdl:projects`, and per hub its link joins an `mdl:usesDimension`
+`mdl:DimensionRole` with `mdl:role`, `mdl:reference` and `mdl:dimension`). Each hub has its
+golden views (`mdl:goldenView`, an `mdm:View`). Marts are elements like the others: each has
+its `why`, and a person accepts it (`accepted_by`).
+
 ## The model file
 
 | Section | Keys |
@@ -535,6 +607,8 @@ broke each at the last run (from `target/run_results.json`; MQ06). The Python fo
 | `[[links]]` | `name`, `hubs`, `kind` (`relationship` or `transaction`), `from = { source, columns }` (one column per hub, in order), `refers_to` (per column, the `source.column` record ids it holds), `normalise` (per `refers_to` column, `"id"`: as the sources of those record ids say; a column that holds a hub's key is compared as the hub's key is), `payload` (`column = "datatype"`), `personal` (payload columns that are never a dimension), `one_row_per` (what one row is: hubs it joins, a `from` column for a hub it joins twice, and payload columns; not the metric's time `grain`) |
 | `[[satellites]]` | `name`, `parent` (a hub or link), `source`, `attributes` (`column = "datatype"`), `personal` (attributes about a person, a phone or an email: never a dimension of the semantic layer), `one_row_per` (its parent and attributes: a multi-active satellite names the attribute that tells its rows apart) |
 | `[[business_vault]]` | `pit` (hubs), `bridges` (`{ name, links }`) |
+| `[[dimensions]]` | `name`, `hub`, `view` (its golden view: `current`, the default and the one every hub has), `columns` (attributes of the hub's satellites, by name; `[]` for its stable ids only), `history` (`type1`, the default, or `type2`); no expression, no personal attribute (section 7) |
+| `[[facts]]` | `name`, `link`, `columns` (the link's payload columns or its satellites' attributes, `satellite.attribute` where a name is in more than one); its grain is its link's, and it uses a dimension for every hub its link joins (section 7) |
 | `[[metrics]]` | `name`, `question`, `measure = { link or satellite, column, agg }`, `time`, `grain`, `by` |
 | `[[checks]]` | `target` (`element.attribute`), `datatype`, `required`, `unique`, `values` |
 
@@ -575,3 +649,8 @@ which stable id (`<hub>_ids.current_id`, `<link>_entities.<column>__entity_id`, 
 semantic model's entity); MQ11 covers the semantic models and metrics. The rows themselves stay
 in the warehouse: `tests/test_semantic_layer.py` runs the SQL and `mf query` the queries point
 to, through a merge and a split.
+MQ13 (`mq13.rq`) says which dimensions a fact uses, under which roles and through which column
+of its link, and MQ14 (`mq14.rq`) which satellite or link each column of a dimension or fact
+comes from and whether any of it is personal, both from the model alone (section 7;
+`tests/test_marts.py` checks them against the library's answer key, on the draft marts of
+`tests/fixtures/library-marts.toml`).
