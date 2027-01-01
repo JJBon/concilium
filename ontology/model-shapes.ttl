@@ -17,6 +17,8 @@
 # - every satellite has exactly one parent, a hub or link that exists, and one source;
 # - every attribute and check has a datatype the model knows: text, integer, decimal(p,s) with
 #   1 <= p <= 38 and 0 <= s <= p, date, timestamp or boolean (concilium.datatypes);
+# - what one row of a link or satellite is (one_row_per) names its hub references, its parent
+#   or its own columns;
 # - every metric has one measure, a declared column of a transaction link or a satellite, and
 #   answers a question of the questions file;
 # - every name refers to something declared: a name that refers to nothing becomes an IRI with
@@ -189,6 +191,27 @@ mdlsh:HubSatelliteMetricShape
                 ?h a <https://w3id.org/concilium/model#Hub> ;
                    <http://www.w3.org/2000/01/rdf-schema#label> ?hn .
                 ?a <http://www.w3.org/2000/01/rdf-schema#label> ?an .
+            }""" ] .
+
+# What one row of a link or satellite is (one_row_per, mdl:oneRowPer) names its own parts: a
+# reference of the link, the satellite's parent, or one of the element's attributes.
+mdlsh:OneRowPerShape
+    a sh:NodeShape ;
+    sh:targetSubjectsOf mdl:oneRowPer ;
+    sh:or ( [ sh:class mdl:Link ] [ sh:class mdl:TransactionLink ] [ sh:class mdl:Satellite ] ) ;
+    sh:message "declares what one row is (one_row_per), and only a link or a satellite can" ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "declares one row per {?n}, which is not one of its hub references, its parent or its columns: one_row_per names the hubs a link joins, a satellite's parent, and the element's own payload or attributes" ;
+        sh:select """
+            SELECT $this ?value ?n WHERE {
+                $this <https://w3id.org/concilium/model#oneRowPer> ?value .
+                OPTIONAL { ?value <http://www.w3.org/2000/01/rdf-schema#label> ?l }
+                OPTIONAL { ?value <https://w3id.org/concilium/model#hub>/<http://www.w3.org/2000/01/rdf-schema#label> ?h }
+                BIND (COALESCE(STR(?l), STR(?h), STR(?value)) AS ?n)
+                FILTER NOT EXISTS { $this <https://w3id.org/concilium/model#hasReference> ?value }
+                FILTER NOT EXISTS { $this <https://w3id.org/concilium/model#hasAttribute> ?value }
+                FILTER NOT EXISTS { $this <https://w3id.org/concilium/model#parent> ?value }
             }""" ] .
 
 mdlsh:ColumnShape
