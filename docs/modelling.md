@@ -80,6 +80,7 @@ applies deterministic rules to that profile (no model call, no network):
 | a key's **normal form** | code-shaped values found in another file only once separators are removed (`999.000.013`, `999 000 013`, `999000013`): `normalise = { key = "id" }` on the hub (or on a `refers_to` column and the sources whose record ids it names), the counts in its `why` |
 | a hub of its own | a repeating code in a transaction file found in no other file (the thing the events point to); a hub's key is, of the master file's columns, the one other files point to |
 | a **satellite** | the descriptive columns of one hub from one source |
+| **what one row is** (`one_row_per`) | on a link or satellite: of the file's columns that look like keys (codes, emails, dates, key-named integers; filled on half the rows or more), the smallest set of at most 3 that no two current rows share, among the element's own columns, the one with the most hub references first (a reference is named by its hub, a satellite's key by its parent); with none, the file's row id when it is one of the element's columns. Its `why` gives the count, and that a sample can be unique by chance |
 | a **point-in-time** table | a hub with two or more satellites, or with versions |
 | a **metric** (a draft) | a question asking "how many", "how much", "total" or "average", matched by its words to a measure of a transaction link, its date and grain ("each month") and its hub ("by member") |
 | **checks** | each attribute's datatype and whether it is filled on every row today |
@@ -95,9 +96,15 @@ kind = "transaction"
 from = { source = "loans", columns = ["member_ref", "item_code"] }
 refers_to = { member_ref = ["members.member_no", "events.attendee_id"] }
 payload = { loan_id = "text", loaned_on = "date", days = "integer", late_fee = "decimal(8,2)" }
+one_row_per = ["member", "item", "loaned_on"]
 why = "... member_ref points to member: 284 of 300 rows of loans (95%) found in members.member_no, 16 of 300 rows of loans (5%) found in events.attendee_id, 100% in any of them ..."
 ask = "16 rows of loans (5%) point to events.attendee_id, not to members.member_no: are those members too ...?"
 ```
+
+`one_row_per` is a draft like the rest of the element: the person who accepts the link accepts
+it (with its `accepted_by`), or edits it first. On the library, a loan is drafted as one per
+member, item and day; if a member may borrow the same item twice a day, that is not what one
+row is, and the person says so (`one_row_per = ["loan_id"]`).
 
 A draft passes its own `concilium model check` (open questions aside): a test runs `suggest`
 then `check` on the library, the invoices example and seeded variants of both.
@@ -302,6 +309,15 @@ What the project holds (`concilium.model_dbt` has the details):
 - Data tests: unique and not-null hash keys, a relationships test from each link and satellite
   to its parents, and each check's tests (`required`, `unique`, `values`), with ghost rows left
   out. Failures are counts; no failing row is stored (`store_failures` is off).
+- What one row is: per link and satellite with a `one_row_per`, a `concilium_one_row_per` test
+  on its source's staging (`stg_<source>`), named `<kind>_<name>_one_row_per_<names>`
+  (`link_loan_one_row_per_member_item_loaned_on`): no two current rows (the latest version of
+  each record id) share the hash keys of its hub references (or its parent) and its named
+  columns; a satellite's and a relationship link's rows are counted once each (the same
+  attributes in two records are one row of the satellite). Rows with a ghost key or a missing
+  part are left out. An error, not a warning: a key smaller than one row would count every
+  per-row measure more than once. datavault4dbt brings no `dbt_utils`, so the test is the
+  project's own macro (`macros/concilium.sql`).
 - `meta.concilium` on every model, column, source and test: the IRI of the model element it
   implements (`concilium_role` says how).
 - `profiles.yml`: DuckDB with `TimeZone` set to UTC (the warehouse file is
@@ -417,6 +433,14 @@ The build never accepts an element. Then:
      [ERROR] Encountered an error: Parsing Error: Semantic Manifest validation failed.
    run dbt build in dbt for its whole output (the warehouse is the last good build's)
    ```
+   A grain test that fails names the element and what the model says one row is, by count:
+
+   ```
+   error: dbt build: dbt build failed (1: link_fee_one_row_per_loan):
+     - link 'fee': the model says one row per loan (one_row_per = ["loan"]), and 12 values of loan have more than one row: the declared grain is smaller than what one row is, or the source repeats rows
+   dbt said:
+     ...
+   ```
 4. **check**: `concilium model check --dbt`, semantic layer included, and the counts: per
    source, the record ids in staging against the engine's records, and per reconciled link,
    the rows of `<link>_entities` against the engine's records of that link (a mismatch fails
@@ -444,7 +468,10 @@ dbt writes `target/manifest.json` when it parses the project. `--dbt` maps it on
 `dbt:` vocabulary, `ontology/dbt.ttl`), joins it with the model's (the elements a generation
 takes; all of them for a project generated from drafts), and checks it with the shapes in
 `ontology/dbt-shapes.ttl`: every hub, link, satellite and point-in-time table has its one dbt
-model with its tests, every link and satellite depends on its parents, every attribute has its
+model with its tests, every link and satellite depends on its parents, every `one_row_per` has
+its `concilium_one_row_per` test, on the columns and the staging model it names and as an error
+(removed, changed or made a warning, it is named; a grain test the model does not declare is
+drift), every attribute has its
 column in the type its datatype gives, every vault model enforces its contract, every check has
 its tests, and every dbt node (seeds too) implements an element of the model. It also reads
 MetricFlow's `target/semantic_manifest.json` onto RDF (`dbt:SemanticModel`, `dbt:Entity`,
@@ -461,6 +488,13 @@ The dbt project in dbt does not match the model 'library' (3):
   - attribute 'phone' of satellite 'member_members': no column of sat_member_members_v0 implements it with the contract type VARCHAR
   - dbt model 'by_hand' (models/raw_vault/by_hand.sql): implements no element of the model (it has no meta.concilium): drift; ...
   - hub 'member': its hub model hub_member has no unique test on its hash key hk_member_h
+```
+
+and a grain test removed or changed by hand:
+
+```
+  - link 'loan': declares one row per member, item, loaned_on (one_row_per), and the dbt project has no test of it (concilium_one_row_per on stg_loans): removed by hand; edit the model and generate again
+  - link 'loan': declares one row per member, item, loaned_on (one_row_per), and its test link_loan_one_row_per_member_item_loaned_on tests one row per hk_member_h on stg_loans; the model generates it on hk_member_h, hk_item_h, loaned_on of stg_loans: edit the model and generate again
 ```
 
 and the command exits with 1. In the semantic layer, a metric added by hand, a measure whose
@@ -498,8 +532,8 @@ broke each at the last run (from `target/run_results.json`; MQ06). The Python fo
 | `[model]` | `name`; `questions` (the questions file, relative to the model file; at most 64 kB); `base` (the absolute IRI the RDF form uses; default `urn:concilium:model:<name>/`) |
 | `[[sources]]` | `name`, `file`, `record_id` (a column or a list), `observed_at`, `versions` (for a source with one row per version of a record: the column that orders them, which is `observed_at`; `model suggest` sets it when the record id repeats), `columns` (`plain_name = "the file's column name"`, for columns whose name is not plain), `normalise` (`record_id_column = "id"`: references to its record ids compare them in the identifier normal form) |
 | `[[hubs]]` | `name`, `business_key` (columns), `sources` (those whose rows carry the key), `key_columns` (per source, when named otherwise: one column per part of the key, in its order), `when_key_missing`, `entity`, `normalise` (`key_part = "id"`: the key is compared in the identifier normal form, letters and digits only, upper case; the engine's text normal form otherwise) |
-| `[[links]]` | `name`, `hubs`, `kind` (`relationship` or `transaction`), `from = { source, columns }` (one column per hub, in order), `refers_to` (per column, the `source.column` record ids it holds), `normalise` (per `refers_to` column, `"id"`: as the sources of those record ids say; a column that holds a hub's key is compared as the hub's key is), `payload` (`column = "datatype"`), `personal` (payload columns that are never a dimension) |
-| `[[satellites]]` | `name`, `parent` (a hub or link), `source`, `attributes` (`column = "datatype"`), `personal` (attributes about a person, a phone or an email: never a dimension of the semantic layer) |
+| `[[links]]` | `name`, `hubs`, `kind` (`relationship` or `transaction`), `from = { source, columns }` (one column per hub, in order), `refers_to` (per column, the `source.column` record ids it holds), `normalise` (per `refers_to` column, `"id"`: as the sources of those record ids say; a column that holds a hub's key is compared as the hub's key is), `payload` (`column = "datatype"`), `personal` (payload columns that are never a dimension), `one_row_per` (what one row is: hubs it joins, a `from` column for a hub it joins twice, and payload columns; not the metric's time `grain`) |
+| `[[satellites]]` | `name`, `parent` (a hub or link), `source`, `attributes` (`column = "datatype"`), `personal` (attributes about a person, a phone or an email: never a dimension of the semantic layer), `one_row_per` (its parent and attributes: a multi-active satellite names the attribute that tells its rows apart) |
 | `[[business_vault]]` | `pit` (hubs), `bridges` (`{ name, links }`) |
 | `[[metrics]]` | `name`, `question`, `measure = { link or satellite, column, agg }`, `time`, `grain`, `by` |
 | `[[checks]]` | `target` (`element.attribute`), `datatype`, `required`, `unique`, `values` |
@@ -525,8 +559,10 @@ The modelling layer answers MQ01-MQ05 (listed in
 [ontology/competency-questions.md](../ontology/competency-questions.md)) as SPARQL queries over
 the model's RDF form (`ontology/queries/mq01.rq` ... `mq05.rq`): the hubs and their keys, the
 links and their columns, which satellite holds an attribute, the metrics and the questions they
-answer, and each element's evidence and who accepted it. `tests/test_model_suggest.py` checks
-them against the library's answer key. MQ06 (the data tests on each attribute, and how many rows broke
+answer, and each element's evidence and who accepted it. MQ12 (`mq12.rq`) says what one row
+of a link or satellite is, from the model alone: each part of its `one_row_per`, a hub
+reference (and its column), its parent, or one of its columns. `tests/test_model_suggest.py`
+checks them against the library's answer key. MQ06 (the data tests on each attribute, and how many rows broke
 each) and MQ11 (the dbt nodes that implement each element, and any node that traces back to
 none) run on the model's graph joined with its dbt project's (`concilium.dbt_check.joined_graph`;
 `ontology/queries/mq06.rq`, `mq11.rq`); `tests/test_model_dbt.py` checks them on the library.
