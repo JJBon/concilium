@@ -62,6 +62,9 @@ def built(packages, tmp_path_factory):
 def test_build_runs_the_four_steps_and_prints_counts_only(packages, tmp_path, capsys):
     out = library_project(tmp_path, packages)
     model = tmp_path / "library" / "model.toml"
+    # the accepted draft has its information marts (issue #41), which are not generated yet
+    m = load_model(model)
+    assert m.dimensions and m.facts and {e.accepted_by for e in m.dimensions + m.facts} == {PERSON}
     args = ["build", str(model), "--db", str(tmp_path / "store.duckdb"), "--dbt", str(out)]
     assert cli.main(args) == 0
     text = capsys.readouterr().out

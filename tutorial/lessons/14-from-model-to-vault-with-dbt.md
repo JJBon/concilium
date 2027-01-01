@@ -46,7 +46,7 @@ concilium model check .mdm-tutor/library/model.toml
 ```
 <!-- expect: Open questions for the person (4) -->
 <!-- expect: are those members too -->
-<!-- expect: Not yet accepted by a person: 22 of 22 elements -->
+<!-- expect: Not yet accepted by a person: 25 of 25 elements -->
 
 Nothing is generated from a model nobody accepted. `generate` refuses, writes nothing, and names
 what blocks:
@@ -69,7 +69,7 @@ element that waits for you, and records nothing:
 python tutorial/tour.py review .mdm-tutor/library/model.toml
 ```
 <!-- person: the learner accepts the elements -->
-<!-- expect: 22 element(s) wait for a person -->
+<!-- expect: 25 element(s) wait for a person -->
 <!-- expect: ASK: 16 rows of loans (5%) point to events.attendee_id -->
 <!-- expect: Answered the ask of loan as drafted -->
 
@@ -83,11 +83,17 @@ The three metrics are drafts too: accepting them confirms the drafted measure (Q
 concilium model generate .mdm-tutor/library/model.toml --out .mdm-tutor/library/dbt --seed
 ```
 <!-- expect: (from accepted elements): 36 models, 3 seeds -->
+<!-- expect: fact 'loan': information marts are not generated yet (issue #41) -->
 
 `--seed` copies the three files into the project's `seeds/`, for `dbt seed`: the project holds
 its sample data, and its sources point at the seeded tables. 8 of the 36 models (the golden
 satellites, the reconciled and the semantic ones) are built from Concilium's export, and stay
 off until step 6 gives them one.
+
+The draft also proposed three **information marts**, for people who query tables directly: a
+dimension per hub (`member`, with its satellites' attributes but the personal `phone`; `item`,
+its stable ids only) and a fact per link (`loan`, at the link's grain). You accepted them with
+the rest, but nothing generates them yet, so `generate` lists them as left out.
 
 ### 3. Build the vault with dbt
 

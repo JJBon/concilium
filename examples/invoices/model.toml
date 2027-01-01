@@ -113,6 +113,54 @@ attributes = { name = "text", city = "text" }
 one_row_per = ["customer"]
 why = "descriptive columns of customer in customers (name, city), 60 records; one row per customer: tax_id is unique on all 60 current rows of customers that have it (a sample can be unique by chance: is that what one row is?)"
 
+[[dimensions]]
+name = "customer"
+hub = "customer"
+view = "current"
+columns = ["name", "city"]
+history = "type1"
+why = "the hub customer's reconciled attributes, one column per name as its golden view current reconciles them: name (from customer_customers), city (from customer_customers); used by the facts invoice_customer, credit_note and accrual; history type 1 (the current golden row of each entity), the default: type 2 (every golden row) is opt-in (are these the columns consumers need?)"
+
+[[dimensions]]
+name = "invoice"
+hub = "invoice"
+view = "current"
+columns = []
+history = "type1"
+why = "the hub invoice has no satellite: its dimension holds its stable entity ids only; used by the facts invoice_customer, invoice_line, credit_note and accrual; history type 1 (the current golden row of each entity), the default: type 2 (every golden row) is opt-in (are these the columns consumers need?)"
+
+[[dimensions]]
+name = "item"
+hub = "item"
+view = "current"
+columns = []
+history = "type1"
+why = "the hub item has no satellite: its dimension holds its stable entity ids only; used by the fact invoice_line; history type 1 (the current golden row of each entity), the default: type 2 (every golden row) is opt-in (are these the columns consumers need?)"
+
+[[facts]]
+name = "invoice_customer"
+link = "invoice_customer"
+columns = ["issued_on", "due_on", "total"]
+why = "the transaction link invoice_customer at its grain: one row per invoice (the link's one_row_per); its columns issued_on, due_on and total; it uses the dimension invoice as invoice (through invoice_no) and customer as customer (through customer_tax_id); invoice_no is left out: it is the link's reference to the hub invoice, which the fact uses through the dimension invoice (are these the columns consumers need?)"
+
+[[facts]]
+name = "invoice_line"
+link = "invoice_line"
+columns = ["line_id", "quantity", "unit_price", "amount"]
+why = "the transaction link invoice_line at its grain: one row per line_id (the link's one_row_per); its columns line_id, quantity, unit_price and amount; it uses the dimension invoice as invoice (through invoice_no) and item as item (through item_code) (are these the columns consumers need?)"
+
+[[facts]]
+name = "credit_note"
+link = "credit_note"
+columns = ["credit_note_no", "issued_on", "amount"]
+why = "the transaction link credit_note at its grain: one row per invoice (the link's one_row_per); its columns credit_note_no, issued_on and amount; it uses the dimension invoice as invoice (through invoice_no) and customer as customer (through customer_tax_id) (are these the columns consumers need?)"
+
+[[facts]]
+name = "accrual"
+link = "accrual"
+columns = ["accrual_id", "period_end", "amount"]
+why = "the transaction link accrual at its grain: one row per accrual_id (the link's one_row_per); its columns accrual_id, period_end and amount; it uses the dimension customer as customer (through customer_tax_id) and invoice as invoice (through invoice_no) (are these the columns consumers need?)"
+
 [[checks]]
 target = "customer_customers.name"
 datatype = "text"

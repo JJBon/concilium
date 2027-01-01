@@ -13,6 +13,28 @@ A short log of what is done and what is next. Newest first.
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
 
+## 2027-01-01: `model suggest` drafts information marts (#41, piece 2)
+
+`model suggest` now drafts a dimension per hub and a fact per link; a person accepts them like
+the other elements. A dimension is the hub's golden view `current`, `history = "type1"` (type 2
+is opt-in), with its satellites' attributes in their order, one column per name; a name any of
+them marks personal is left out, and the `why` says how many (the library's `member`: `name`,
+`joined_on`, `signed_up_on`, with `phone` left out). A hub with no satellite gets `columns =
+[]`. A fact has its link's payload and its satellites' attributes, but the link's references
+to its hubs (used through their dimensions' roles) and personal columns; its `why` names the
+grain (the link's `one_row_per`) and the roles. Nothing is accepted and there is no `ask`: as
+for `one_row_per`, the question for the person (are these the columns consumers need?) is in
+the `why`. The drafts pass the model shapes on both examples and their seeded variants.
+
+The committed examples are the new drafts: the library has 25 elements (2 dimensions, 1 fact),
+the invoices 36 (3 dimensions, 4 facts; `invoice_customer` leaves out `invoice_no`, its row id
+and its reference to the hub `invoice`). MQ13 and MQ14 are answered on the committed library
+draft, and `tests/fixtures/library-marts.toml` is gone; the invoices fixture stays for its
+type 2 dimension. Nothing is generated for the marts yet: `model generate` and lesson 14 list
+them as left out, and `concilium build` on an accepted copy builds the same project. A draft
+nobody accepted still stops the build with the same count of elements not accepted (marts are
+listed as not generated, so the invoices say 37 reasons and 29 elements).
+
 ## 2027-01-01: information marts in the model file (#41, piece 1)
 
 A model can now declare information marts: `[[dimensions]]` (one golden view of one hub, its

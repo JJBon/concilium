@@ -5,9 +5,9 @@ dimension per golden view, which every fact that uses the hub uses (conformed), 
 fact's grain is its link's. MQ13 and MQ14 answer them from the model alone. Nothing is generated
 for them yet, so ``model generate`` writes the same project with or without them.
 
-The marts are test fixtures (tests/fixtures/*-marts.toml) added to copies of the made-up library
-and invoices examples: the committed examples are what ``model suggest`` drafts, and it drafts no
-marts yet. Nothing prints a value."""
+The marts are the ones ``model suggest`` drafts in the committed made-up examples (piece 2,
+tests/test_marts_suggest.py), and, for the invoices, a fixture (tests/fixtures/invoices-marts.toml)
+with a type 2 dimension. Nothing prints a value."""
 
 import copy
 import json
@@ -37,14 +37,15 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 ANSWERS = json.loads((LIBRARY / "answers.json").read_text(encoding="utf-8"))
 
 
-def with_marts(example: Path = LIBRARY, fixture: str = "library-marts.toml") -> dict:
-    """The example's draft model (TOML data) with the fixture's marts added."""
+def with_marts(example: Path = LIBRARY, fixture: str | None = None) -> dict:
+    """The example's draft model (TOML data), with its drafted marts or the fixture's."""
     data = tomllib.loads((example / "model.toml").read_text(encoding="utf-8"))
-    data.update(tomllib.loads((FIXTURES / fixture).read_text(encoding="utf-8")))
+    if fixture:
+        data.update(tomllib.loads((FIXTURES / fixture).read_text(encoding="utf-8")))
     return data
 
 
-def violations(change=None, example: Path = LIBRARY, fixture: str = "library-marts.toml"):
+def violations(change=None, example: Path = LIBRARY, fixture: str | None = None):
     d = with_marts(example, fixture)
     if change:
         change(d)
@@ -67,19 +68,11 @@ def rows(graph, cq: str, **bindings) -> list[tuple]:
 # ---------------------------------------------------------------------------- the examples
 
 
-def test_the_committed_examples_declare_no_marts():
-    """The examples are what ``model suggest`` drafts, and it drafts no marts yet: the marts are
-    test fixtures, so the examples, their builds and their answer keys are unchanged."""
-    for example in (LIBRARY, INVOICES):
-        data = tomllib.loads((example / "model.toml").read_text(encoding="utf-8"))
-        assert "dimensions" not in data and "facts" not in data
-        m = load_model(example / "model.toml")
-        assert m.dimensions == () and m.facts == ()
-
-
-def test_the_fixture_marts_are_drafts_nobody_accepted():
-    for name in ("library-marts.toml", "invoices-marts.toml"):
-        data = tomllib.loads((FIXTURES / name).read_text(encoding="utf-8"))
+def test_the_marts_of_the_examples_and_the_fixture_are_drafts_nobody_accepted():
+    for path in (LIBRARY / "model.toml", INVOICES / "model.toml",
+                 FIXTURES / "invoices-marts.toml"):  # fmt: skip
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        assert data["dimensions"] and data["facts"]
         for item in data["dimensions"] + data["facts"]:
             assert "accepted_by" not in item and item["why"]
 
@@ -435,14 +428,11 @@ def test_mq05_lists_the_marts_with_their_evidence():
 # ---------------------------------------------------------------------------- accepted
 
 
-def accepted_with_marts(to: Path, **kw) -> Path:
-    path = accept(to, **kw)
+def without_marts(path: Path) -> Path:
+    """The model at ``path`` with its marts taken out."""
     data = tomllib.loads(path.read_text(encoding="utf-8"))
-    marts = tomllib.loads((FIXTURES / "library-marts.toml").read_text(encoding="utf-8"))
-    for section, items in marts.items():
-        for item in items:
-            item["accepted_by"] = PERSON
-        data[section] = items
+    data.pop("dimensions", None)
+    data.pop("facts", None)
     path.write_text(dump_model(data), encoding="utf-8")
     return path
 
@@ -452,8 +442,9 @@ def test_marts_are_elements_a_person_accepts(tmp_path):
     assert {"dimension 'member'", "dimension 'item'", "fact 'loan'"} <= set(
         check_model(m).not_accepted
     )
-    m = load_model(accepted_with_marts(tmp_path / "lib"))
+    m = load_model(accept(tmp_path / "lib"))
     assert check_model(m).not_accepted == [] and check_model(m).violations == []
+    assert {e.accepted_by for e in m.dimensions + m.facts} == {PERSON}
 
 
 def test_model_generate_writes_the_same_project_with_or_without_marts(tmp_path):
@@ -461,8 +452,9 @@ def test_model_generate_writes_the_same_project_with_or_without_marts(tmp_path):
     the marts are listed as left out."""
     from concilium.model_dbt import MARKER, generate
 
-    plain = load_model(accept(tmp_path / "plain"))
-    marts = load_model(accepted_with_marts(tmp_path / "marts"))
+    plain = load_model(without_marts(accept(tmp_path / "plain")))
+    marts = load_model(accept(tmp_path / "marts"))
+    assert plain.dimensions == () and len(marts.dimensions + marts.facts) == 3
     a = generate(plain, tmp_path / "dbt-plain", data_dir=tmp_path / "plain")
     b = generate(marts, tmp_path / "dbt-marts", data_dir=tmp_path / "plain")
     assert a["files"] == b["files"] and a["models"] == b["models"]
@@ -478,7 +470,7 @@ def test_model_generate_writes_the_same_project_with_or_without_marts(tmp_path):
 def test_a_mart_that_breaks_a_shape_blocks_generate(tmp_path):
     from concilium.model_dbt import GenerateRefused, plan
 
-    path = accepted_with_marts(tmp_path / "lib")
+    path = accept(tmp_path / "lib")
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     dimension(data, "member")["columns"].append("phone")
     path.write_text(dump_model(data), encoding="utf-8")

@@ -637,7 +637,8 @@ def build_server(settings: Settings) -> MCPServer:
     ) -> dict[str, Any]:
         """Suggest a draft Data Vault model (model.toml) for several raw files (CSV, Parquet or
         JSON lines) profiled together: hubs and their business keys, links (transaction links
-        for files of events), satellites, a point-in-time table, data checks, and, when a
+        for files of events), satellites, a point-in-time table, draft information marts (a
+        dimension per hub, a fact per link), data checks, and, when a
         questions file (questions.md: Q1: ..., Q2: ...) is given, draft metrics for questions
         that ask for a count, sum or average. Every element has a `why` from measured evidence
         (counts and shares, no record values); `asks` lists what the evidence could not settle,

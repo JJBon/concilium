@@ -390,10 +390,10 @@ def test_build_on_a_model_nobody_accepted_says_so_and_accepts_nothing(tmp_path, 
     args = ["build", str(INVOICES / "model.toml"), "--db", str(store), "--dbt", str(out)]
     assert cli.main(args) == 2
     err = capsys.readouterr().err
-    assert err.startswith("error: model: the model model.toml cannot be built yet (30); "
+    assert err.startswith("error: model: the model model.toml cannot be built yet (37); "
                           "nothing was loaded:\n  - no hub can be generated\n")  # fmt: skip
     assert "  - hub 'customer': not accepted by a person (accepted_by)" in err
-    assert "  ... and 22 more (concilium model generate lists each one)" in err
+    assert "  ... and 29 more (concilium model generate lists each one)" in err
     assert ('29 elements are not accepted by a person: a person reviews each one and sets '
             'accepted_by = "<their name>" on the ones they accept') in err  # fmt: skip
     assert "is not a generated project" not in err

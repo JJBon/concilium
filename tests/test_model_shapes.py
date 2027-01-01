@@ -199,8 +199,10 @@ def test_cli_check_refuses_with_plain_words(tmp_path, capsys):
     p.write_text(dump_model(d), encoding="utf-8")
     assert cli.main(["model", "check", str(p)]) == 1
     out = capsys.readouterr().out
-    assert "is not well formed (1)" in out
+    assert "is not well formed (2)" in out
     assert "joins a hub that is not in the model ('itme')" in out
+    # the drafted fact loan names it too: its link joins a hub with no dimension
+    assert "role 'itme' of fact 'loan': uses the hub itme, which has no dimension" in out
     p.write_text("[model]\nname = 'x'\n[[hubs]]\nname = 'h'\n", encoding="utf-8")
     assert cli.main(["model", "check", str(p)]) == 2
     assert "missing business_key" in capsys.readouterr().err
@@ -216,6 +218,8 @@ def test_accepted_elements_and_open_questions():
         "metrics",
         "checks",
         "business_vault",
+        "dimensions",
+        "facts",
     ):
         for e in d[section]:
             e["accepted_by"] = "a steward"

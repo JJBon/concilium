@@ -178,7 +178,7 @@ def test_the_draft_is_well_formed_with_open_questions(suggestion):
     r = check_model(m)
     assert r.conforms, r.violations
     assert len(r.open) == 4  # the attendee-id loans, and three draft metrics
-    assert len(r.not_accepted) == len(m.elements()) == 22
+    assert len(r.not_accepted) == len(m.elements()) == 25
     assert [a["element"] for a in suggestion["asks"]] == ["link loan"]
 
 

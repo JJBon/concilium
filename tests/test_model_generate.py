@@ -217,7 +217,10 @@ def test_cli_generate(tmp_path, capsys):
     assert cli.main(["model", "generate", str(path), "--out", str(out)]) == 0
     text = capsys.readouterr().out
     assert re.search(r"from accepted elements\): 36 models", text)
-    assert "left out" not in text
+    # only the information marts, which nothing generates yet (issue #41)
+    left = [x for x in text.splitlines() if x.startswith("  - ")]
+    assert "left out (3):" in text and all("information marts are not generated yet" in x
+                                            for x in left)  # fmt: skip
     draft = tmp_path / "draft"
     args = ["model", "generate", str(LIBRARY / "model.toml"), "--out", str(draft)]
     assert cli.main([*args, "--allow-drafts"]) == 0
