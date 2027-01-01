@@ -101,7 +101,8 @@ jobs:
       - name: Generate, build and check the dbt project; tutorial lesson 14 (synthetic data only)
         run: >-
           pytest -q -rs tests/test_model_generate.py tests/test_model_dbt.py
-          tests/test_dbt_check.py tests/test_semantic_layer.py tests/test_tutorial.py
+          tests/test_dbt_check.py tests/test_semantic_layer.py tests/test_marts_generate.py
+          tests/test_tutorial.py
 
   dbt-floor:  # the dbt extra at the DuckDB floor: dbt-duckdb installs with duckdb 1.1
     runs-on: ubuntu-latest
@@ -117,7 +118,7 @@ jobs:
           pip install -e '.[dev,dbt]' 'duckdb==1.1.*'
           pip show duckdb | grep -E '^(Name|Version)'
       - name: Build the library with dbt and MetricFlow at duckdb 1.1 (synthetic data only)
-        run: pytest -q -rs tests/test_model_dbt.py tests/test_semantic_layer.py
+        run: pytest -q -rs tests/test_model_dbt.py tests/test_semantic_layer.py tests/test_marts_generate.py
 
   windows:
     runs-on: windows-latest
@@ -151,7 +152,8 @@ jobs:
       - name: Generate, build and check the dbt project; tutorial lesson 14 (synthetic data only)
         run: >-
           pytest -q -rs tests/test_model_generate.py tests/test_model_dbt.py
-          tests/test_dbt_check.py tests/test_semantic_layer.py tests/test_tutorial.py
+          tests/test_dbt_check.py tests/test_semantic_layer.py tests/test_marts_generate.py
+          tests/test_tutorial.py
 
   wheel:
     runs-on: ubuntu-latest
