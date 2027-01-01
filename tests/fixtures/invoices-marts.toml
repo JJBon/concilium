@@ -1,0 +1,46 @@
+# Draft information marts for the made-up invoices example (examples/invoices), for tests only
+# (issue #41): four facts that use the same dimensions (conformed). Not in the committed example,
+# which is what `concilium model suggest` drafts. Nothing here is accepted.
+
+[[dimensions]]
+name = "customer"
+hub = "customer"
+columns = ["name", "city"]
+why = "the hub customer's reconciled attributes in its golden view, current"
+
+[[dimensions]]
+name = "invoice"
+hub = "invoice"
+columns = []
+why = "the hub invoice has no satellite: its dimension holds its stable entity ids only"
+
+[[dimensions]]
+name = "item"
+hub = "item"
+columns = []
+history = "type2"
+why = "the hub item has no satellite: its stable entity ids, every golden row (type 2)"
+
+[[facts]]
+name = "invoice_customer"
+link = "invoice_customer"
+columns = ["invoice_no", "issued_on", "due_on", "total"]
+why = "the invoices at the link's grain, one row per invoice"
+
+[[facts]]
+name = "invoice_line"
+link = "invoice_line"
+columns = ["line_id", "quantity", "unit_price", "amount"]
+why = "the invoice lines at the link's grain, one row per line"
+
+[[facts]]
+name = "credit_note"
+link = "credit_note"
+columns = ["credit_note_no", "issued_on", "amount"]
+why = "the credit notes at the link's grain, one row per invoice"
+
+[[facts]]
+name = "accrual"
+link = "accrual"
+columns = ["accrual_id", "period_end", "amount"]
+why = "the accruals at the link's grain, one row per accrual"
