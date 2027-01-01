@@ -29,7 +29,7 @@ from rdflib import Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
 from .datatypes import sql_type
-from .model import MDL, Model, _describe, model_graph
+from .model import MDL, Link, Model, _describe, model_graph
 
 DBT = Namespace("https://w3id.org/concilium/dbt#")
 SH = Namespace("http://www.w3.org/ns/shacl#")
@@ -105,6 +105,9 @@ def manifest_graph(manifest: dict, run_results: dict | None = None) -> Graph:
         if kind == "test":
             tm = n.get("test_metadata") or {}
             g.add((s, DBT.testKind, Literal(tm.get("name") or "singular")))
+            if tm.get("name") == "concilium_one_row_per":  # what it tests one row per
+                cols = (tm.get("kwargs") or {}).get("columns") or []
+                g.add((s, DBT.grainColumns, Literal(", ".join(str(c) for c in cols))))
             g.add((s, DBT.severity, Literal(str(cfg.get("severity", "")).lower())))
             on = n.get("attached_node")
             if on in mine:
@@ -382,6 +385,23 @@ def _expected_types(g: Graph) -> None:
                 pass
 
 
+def _expected_grains(g: Graph, model: Model) -> None:
+    """What one row of each link and satellite is, as the generated test names it (for the
+    shapes): its staging model, the columns it tests (``model_dbt.grain_columns``), and the
+    names the model declares."""
+    from .model_dbt import grain_columns
+
+    base = model.base
+    for e in (*model.links, *model.satellites):
+        if not e.one_row_per:
+            continue
+        kind = "link" if isinstance(e, Link) else "satellite"
+        node = URIRef(base + f"{kind}/" + quote(e.name, safe=""))
+        g.add((node, DBT.expectedGrainModel, Literal(f"stg_{e.source}")))
+        g.add((node, DBT.expectedGrainColumns, Literal(", ".join(grain_columns(model, e)))))
+        g.add((node, DBT.declaredGrain, Literal(", ".join(e.one_row_per))))
+
+
 def _expected_semantics(g: Graph, model: Model) -> None:
     """What the semantic layer must hold, from the model (for the shapes): the dimension type
     each attribute needs, and which links have reconciled rows (a semantic model)."""
@@ -440,6 +460,7 @@ def join(model: Model, dbt_g: Graph, *, export_layers: bool = True) -> Graph:
         g.add((URIRef(model.base), RDF.type, DBT.ExportLayers))
     _expected_types(g)
     _expected_semantics(g, model)
+    _expected_grains(g, model)
     return g
 
 

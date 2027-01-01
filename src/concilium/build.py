@@ -111,6 +111,36 @@ def _failed(target: Path) -> list[str]:
     )
 
 
+def grain_failures(target: Path) -> list[str]:
+    """The row grain tests (``one_row_per``, #40) that failed at the last run, in plain words:
+    the element, what the model says one row of it is, and how many values of that have more
+    than one row (a count, never a value)."""
+    try:
+        data = json.loads((target / "run_results.json").read_text(encoding="utf-8"))
+        nodes = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["nodes"]
+    except (OSError, ValueError, KeyError):
+        return []
+    out = []
+    for r in data.get("results", []):
+        if r.get("status") not in ("fail", "error"):
+            continue
+        meta = ((nodes.get(r.get("unique_id")) or {}).get("config") or {}).get("meta") or {}
+        if meta.get("concilium_role") != "row_grain":
+            continue
+        grain = [str(x) for x in meta.get("concilium_one_row_per") or []]
+        per = " and ".join(grain)
+        n = r.get("failures")
+        many = (f"{n} {'value' if n == 1 else 'values'} of {per} {'has' if n == 1 else 'have'}"
+                " more than one row" if isinstance(n, int) and r.get("status") == "fail"
+                else "its test did not run")  # fmt: skip
+        out.append(
+            f"{meta.get('concilium_element', '?')}: the model says one row per {per} "
+            f"(one_row_per = {json.dumps(grain)}), and {many}: the declared grain is smaller "
+            "than what one row is, or the source repeats rows"
+        )
+    return sorted(out)
+
+
 def engine_counts(engines: dict[str, Any]) -> dict[tuple[str, str], int]:
     """The engine's records per (type, source): counts only."""
     out = {}
@@ -415,11 +445,14 @@ def _steps(m, db: Path, work: Path, dbt_dir: Path, export: Path, load_date: str 
         what = ", ".join(failed[:10]) + (
             f" and {len(failed) - 10} more" if len(failed) > 10 else ""
         )
+        # a row grain test that failed, in plain words first (#40)
+        grains = "".join(f"\n  - {g}" for g in grain_failures(target))
+        said = _said("dbt", ran.stdout + ran.stderr)
         raise BuildFailed(
             "dbt build",
             ("dbt build failed" if ran.returncode == 1 else "dbt could not build the project")
             + (f" ({len(failed)}: {what})" if failed else "")
-            + _said("dbt", ran.stdout + ran.stderr)
+            + (f"{grains}\n{said[2:]}" if grains else said)
             + f"run dbt build in {dbt_dir.as_posix()} for its whole output (the warehouse is "
             "the last good build's)",
             1 if ran.returncode == 1 else 2,
