@@ -16,7 +16,7 @@
   ],
   "MQ01": [
     {"hub": "item", "key": "item_code", "sources": ["loans.item_code"], "evidence": ["loans.item_code is a code", "108 values", "found in no other file"]},
-    {"hub": "member", "key": "email", "sources": ["events.email", "members.email"], "evidence": ["members.email is an email", "filled on 100% of 60 rows", "filled on 88% of 40 rows", "20 values found in both", "1 of them only in the engine's normal form", "name is a name (1 value held by several records of members)", "5 events rows without email", "name + phone", "25 combinations"], "when_key_missing": ["name", "phone"]}
+    {"hub": "member", "key": "email", "sources": ["events.email", "members.email"], "evidence": ["members.email is an email", "filled on 100% of 60 rows", "filled on 88% of 40 rows", "20 values found in both", "1 of them only in the engine's normal form", "name is a name (1 value held by several records of members)", "5 events rows without email", "name + phone", "25 combinations", "its key email looks personal (contact or identity)"], "when_key_missing": ["name", "phone"], "personal": ["email"]}
   ],
   "MQ02": [
     {"link": "loan", "kind": "transaction", "hub": "member", "file": "loans.csv", "column": "member_ref", "refers_to": ["events.attendee_id", "members.member_no"]},
@@ -66,8 +66,8 @@
   "marts_evidence": {
     "about": "What the why of each drafted information mart must say (issue #41): where its columns come from, how many personal attributes were left out, type 1 by default, the roles and grain of a fact, and the question for the person.",
     "dimension": {
-      "member": ["name (from member_members and member_events)", "joined_on (from member_members)", "signed_up_on (from member_events)", "1 personal attribute left out (phone)", "history type 1", "type 2 (every golden row) is opt-in", "are these the columns consumers need?"],
-      "item": ["has no satellite", "stable entity ids only", "used by the fact loan"]
+      "member": ["name (from member_members and member_events)", "joined_on (from member_members)", "signed_up_on (from member_events)", "its business key (email) is personal: the dimension shows the stable entity id, not the key", "1 personal attribute left out (phone)", "history type 1", "type 2 (every golden row) is opt-in", "are these the columns consumers need?"],
+      "item": ["has no satellite", "stable entity ids and its business key (item_code)", "used by the fact loan"]
     },
     "fact": {
       "loan": ["one row per member, item and loaned_on (the link's one_row_per)", "member as member (through member_ref)", "item as item (through item_code)", "are these the columns consumers need?"]

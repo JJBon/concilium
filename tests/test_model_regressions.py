@@ -348,6 +348,7 @@ def test_s9_model_check_reads_the_headers(tmp_path, capsys):
     text = p.read_text(encoding="utf-8")
     text = text.replace('record_id = "member_no"', 'record_id = "membr_no"', 1)
     text = text.replace('business_key = ["email"]', 'business_key = ["no_such_column"]', 1)
+    text = text.replace('personal = ["email"]', 'personal = ["no_such_column"]', 1)
     text = text.replace(
         'attributes = { name = "text", phone', 'attributes = { nmae = "text", phone', 1
     )

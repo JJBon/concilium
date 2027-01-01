@@ -268,6 +268,7 @@ class _Suggester:
                 )
         for h in hubs:
             self.id_key(h)
+            self.personal_key(h)
         for g, h in zip(groups, hubs, strict=False):
             for fname in g["files"]:
                 sats.append(self.satellite(h, g, fname))
@@ -309,6 +310,7 @@ class _Suggester:
                 "key_columns",
                 "when_key_missing",
                 "normalise",
+                "personal",
             ],
             "link": [
                 "name",
@@ -486,6 +488,26 @@ class _Suggester:
             h["ask"] = " ".join(asks)
         h["_group"] = g
         return h
+
+    def personal_key(self, h: dict[str, Any]) -> None:
+        """A hub whose key looks personal (its name says contact or identity, as a personal
+        attribute's does, or its values are emails): the key part is drafted as personal, so
+        the key stays in the vault and the key crosswalk, never a column of a mart."""
+        found = []
+        for k in h["business_key"]:
+            cols = [(f, c) for f in h.get("sources", [])
+                    for kk, c in zip(h["business_key"], self.key_of(h, f), strict=False)
+                    if kk == k and c in self.files[f]["columns"]]  # fmt: skip
+            emails = any(self.col(f, c).get("shape") == "email" for f, c in cols)
+            if _PERSONAL.search(k.lower()) or emails:
+                found.append(k)
+        if found:
+            h["personal"] = found
+            h["why"] += (
+                f"; its key {', '.join(found)} look{'s' if len(found) == 1 else ''} personal "
+                "(contact or identity): personal, so it stays in the vault and the key crosswalk "
+                f"{h['name']}_keys, and a dimension of the hub shows its stable entity id, not the key"
+            )
 
     def id_key(self, h: dict[str, Any]) -> None:
         """A hub whose key is found, by another file, only once separators are removed (codes
@@ -713,7 +735,15 @@ class _Suggester:
                         f"{small['to']['file']}), or should those {t} be kept apart?"
                     )
                 continue
-            # found nowhere: the thing the rows point to is a hub of its own
+            # found nowhere: the thing the rows point to is a hub of its own, unless the column
+            # looks personal (a phone that repeats is a person's contact, not a thing: issue
+            # #49); it stays in the payload, drafted as personal
+            if _PERSONAL.search(c.lower()) or info.get("shape") == "email":
+                notes.append(
+                    f"{c} repeats ({info['records_per_value']:.1f} rows per value) but looks "
+                    "personal (contact or identity): not drafted as a hub"
+                )
+                continue
             hname = _hub_name(c)
             if any(x["name"] == hname for x in hubs + new_hubs):
                 hname = f"{hname}_{t}"
@@ -1038,8 +1068,11 @@ class _Suggester:
             personal |= set(s.get("personal", []))
         columns = [a for a in where if a not in personal]
         hn = h["name"]
+        key = [k for k in h["business_key"] if k not in h.get("personal", [])]
         if not sats:
-            why = f"the hub {hn} has no satellite: its dimension holds its stable entity ids only"
+            why = f"the hub {hn} has no satellite: its dimension holds its stable entity ids" + (
+                f" and its business key ({', '.join(key)})" if key else " only"
+            )
         elif columns:
             why = (
                 f"the hub {hn}'s reconciled attributes, one column per name as its golden view "
@@ -1048,6 +1081,12 @@ class _Suggester:
             )
         else:
             why = f"every attribute of the hub {hn}'s satellites is personal: its stable entity ids only"
+        if h.get("personal"):
+            why += (
+                f"; its business key ({', '.join(h['personal'])}) is personal: the dimension "
+                f"shows the stable entity id, not the key (the key crosswalk {hn}_keys has every "
+                "record's)"
+            )
         left = [a for a in where if a in personal]
         if left:
             why += (
@@ -1398,10 +1437,13 @@ def format_suggestion(s: dict[str, Any]) -> str:
     for b in d["business_vault"]:
         lines.append(f"  point-in-time for {', '.join(b['pit'])}")
     for dm in d.get("dimensions", []):
+        hub = next((h for h in d["hubs"] if h["name"] == dm["hub"]), {})
+        key = [k for k in hub.get("business_key", []) if k not in hub.get("personal", [])]
         lines.append(
             f"  dimension {dm['name']} of {dm['hub']}: "
-            f"{', '.join(dm['columns']) or 'its stable entity ids only'}"
-        )
+            + (", ".join(dm["columns"]) or ("its stable entity ids and key " + ", ".join(key)
+                                            if key else "its stable entity ids only"))
+        )  # fmt: skip
     for f in d.get("facts", []):
         lines.append(f"  fact {f['name']} of {f['link']}: {', '.join(f['columns'])}")
     for m in d["metrics"]:

@@ -78,6 +78,7 @@ def test_mq01_hubs_and_keys(graph, suggestion):
         h = element(suggestion, "hubs", a["hub"])
         contains_all(h["why"], a["evidence"])
         assert h.get("when_key_missing", []) == a.get("when_key_missing", [])
+        assert h.get("personal", []) == a.get("personal", [])
 
 
 def test_mq02_links_and_their_columns(graph, suggestion):

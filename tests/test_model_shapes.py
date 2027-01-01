@@ -167,7 +167,7 @@ def test_a_personal_attribute_must_be_one_of_the_satellites():
 
 
 def test_personal_round_trips_through_the_file_and_the_graph():
-    from rdflib import Literal
+    from rdflib import RDF, Literal
 
     from concilium.model import model_graph
     from concilium.ontology import MDL
@@ -177,9 +177,14 @@ def test_personal_round_trips_through_the_file_and_the_graph():
     again = parse_model(tomllib.loads(dump_model(copy.deepcopy(DRAFT))), base_dir=LIBRARY)
     assert again.satellites[0].personal == ("phone",)
     g = model_graph(m)
+    flagged = set(g.subjects(MDL.personal, Literal(True)))
     personal = {str(g.value(a, MDL.column)).rsplit("/", 3)[-3]
-                for a in g.subjects(MDL.personal, Literal(True))}  # fmt: skip
+                for a in flagged if (a, RDF.type, MDL.Attribute) in g}  # fmt: skip
     assert personal == {"members", "events"}
+    # the member hub's key (an email) is personal too, on its key part
+    keys = {str(a) for a in flagged if (a, RDF.type, MDL.KeyPart) in g}
+    assert keys == {m.base + "hub/member/key/email"}
+    assert m.hubs[0].personal == ("email",) and again.hubs[0].personal == ("email",)
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
