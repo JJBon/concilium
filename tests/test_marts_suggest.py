@@ -242,19 +242,17 @@ def test_a_draft_without_one_row_per_says_the_fact_has_the_links_rows():
 # ---------------------------------------------------------------------------- accepted
 
 
-def test_a_person_accepts_the_drafted_marts_and_generate_lists_them_as_left_out(tmp_path):
+def test_a_person_accepts_the_drafted_marts_and_generate_takes_them(tmp_path):
     from concilium.model_dbt import plan
 
     m = load_model(accept(tmp_path / "lib"))
     assert check_model(m).violations == [] and check_model(m).not_accepted == []
     assert {e.accepted_by for e in m.dimensions + m.facts} == {PERSON}
     p = plan(m)
-    marts_left = sorted(x for x in p.left_out if "information marts" in x)
-    assert marts_left == [
-        f"{k} {n!r}: information marts are not generated yet (issue #41)"
-        for k, n in (("dimension", "item"), ("dimension", "member"), ("fact", "loan"))
-    ]
-    assert p.model.dimensions == () and p.model.facts == ()
+    assert p.left_out == []
+    assert [d.name for d in p.model.dimensions] == ["member", "item"]
+    assert [f.name for f in p.model.facts] == ["loan"]
     inv = load_model(accept(tmp_path / "inv", example=INVOICES))
     assert check_model(inv).violations == []
-    assert sum("information marts" in x for x in plan(inv).left_out) == 7
+    p = plan(inv)
+    assert p.left_out == [] and len(p.model.dimensions + p.model.facts) == 7

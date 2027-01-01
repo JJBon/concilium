@@ -447,9 +447,11 @@ def test_marts_are_elements_a_person_accepts(tmp_path):
     assert {e.accepted_by for e in m.dimensions + m.facts} == {PERSON}
 
 
-def test_model_generate_writes_the_same_project_with_or_without_marts(tmp_path):
-    """Nothing is generated for the marts yet: the project is the same file for file, and
-    the marts are listed as left out."""
+def test_model_generate_adds_the_marts_and_changes_nothing_else(tmp_path):
+    """The marts are generated (issue #41): their own files, the business key the dimension
+    member shows (its hub has satellites, so its key is no golden value), and the export's
+    member__entities it reads; every other file is the same as without marts, and nothing is
+    left out."""
     from concilium.model_dbt import MARKER, generate
 
     plain = load_model(without_marts(accept(tmp_path / "plain")))
@@ -457,14 +459,23 @@ def test_model_generate_writes_the_same_project_with_or_without_marts(tmp_path):
     assert plain.dimensions == () and len(marts.dimensions + marts.facts) == 3
     a = generate(plain, tmp_path / "dbt-plain", data_dir=tmp_path / "plain")
     b = generate(marts, tmp_path / "dbt-marts", data_dir=tmp_path / "plain")
-    assert a["files"] == b["files"] and a["models"] == b["models"]
+    assert b["left_out"] == a["left_out"] == []
+    assert b["models"] == a["models"] + 4  # dim_member, dim_item, fct_loan, member_business_key
+    assert b["marts"] == {"dim_member": 1, "dim_item": 1, "fct_loan": 1} and a["marts"] == {}
     ma = json.loads((tmp_path / "dbt-plain" / MARKER).read_text(encoding="utf-8"))
     mb = json.loads((tmp_path / "dbt-marts" / MARKER).read_text(encoding="utf-8"))
-    assert ma["files"] == mb["files"] and ma["sha256"] == mb["sha256"]
-    assert set(b["left_out"]) - set(a["left_out"]) == {
-        f"{k} {n!r}: information marts are not generated yet (issue #41)"
-        for k, n in (("dimension", "member"), ("dimension", "item"), ("fact", "loan"))
+    added = set(mb["files"]) - set(ma["files"])
+    assert added == {
+        "models/marts/_marts.yml",
+        "models/marts/dim_member_v1.sql",
+        "models/marts/dim_item_v1.sql",
+        "models/marts/fct_loan_v1.sql",
+        "models/reconciled/member_business_key.sql",
     }
+    assert set(ma["files"]) <= set(mb["files"])
+    changed = {f for f in ma["sha256"] if ma["sha256"][f] != mb["sha256"][f]}
+    # the reconciled layer documents member_business_key and the export's member__entities
+    assert changed == {"models/reconciled/_reconciled.yml"}
 
 
 def test_a_mart_that_breaks_a_shape_blocks_generate(tmp_path):

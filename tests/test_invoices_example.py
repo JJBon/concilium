@@ -394,7 +394,7 @@ def test_build_on_a_model_nobody_accepted_says_so_and_accepts_nothing(tmp_path, 
                           "nothing was loaded:\n  - no hub can be generated\n")  # fmt: skip
     assert "  - hub 'customer': not accepted by a person (accepted_by)" in err
     assert "  ... and 29 more (concilium model generate lists each one)" in err
-    assert ('29 elements are not accepted by a person: a person reviews each one and sets '
+    assert ('36 elements are not accepted by a person: a person reviews each one and sets '
             'accepted_by = "<their name>" on the ones they accept') in err  # fmt: skip
     assert "is not a generated project" not in err
     assert not store.exists() and not out.exists()
@@ -403,4 +403,4 @@ def test_build_on_a_model_nobody_accepted_says_so_and_accepts_nothing(tmp_path, 
     assert cli.main(["model", "generate", str(INVOICES / "model.toml"), "--out", str(out)]) == 2
     gen = capsys.readouterr().err
     assert "  - check 'accrual.amount': not accepted by a person (accepted_by)" in gen
-    assert "29 elements are not accepted by a person" in gen and not out.exists()
+    assert "36 elements are not accepted by a person" in gen and not out.exists()
