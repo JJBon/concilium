@@ -79,6 +79,8 @@ mdlsh:KeyPartShape
     a sh:NodeShape ;
     sh:targetClass mdl:KeyPart ;
     sh:property [ sh:path mdl:partColumn ; sh:class mdl:Column ] ;
+    sh:property [ sh:path mdl:personal ; sh:maxCount 1 ; sh:datatype xsd:boolean ;
+                  sh:message "says personal other than once as true or false" ] ;
     sh:property mdlsh:NormaliserProperty .
 
 mdlsh:NormaliserProperty
@@ -329,6 +331,7 @@ mdlsh:DimensionShape
     # type 2 dimension: only the name is checked
     sh:property [ sh:path mdl:history ; sh:minCount 1 ; sh:maxCount 1 ; sh:in ( "type1" "type2" ) ;
                   sh:message "has no known history (type1 or type2)" ] ;
+    sh:property mdlsh:MaterializedProperty ;
     sh:sparql mdlsh:DimensionView, mdlsh:DimensionProjection, mdlsh:MartPersonal,
               mdlsh:ConformedDimension .
 
@@ -398,8 +401,16 @@ mdlsh:FactShape
     sh:property [ sh:path mdl:factOf ; sh:minCount 1 ; sh:maxCount 1 ;
                   sh:or ( [ sh:class mdl:Link ] [ sh:class mdl:TransactionLink ] ) ;
                   sh:message "is a fact of something that is not a link of the model (link = ...)" ] ;
+    sh:property mdlsh:MaterializedProperty ;
     sh:sparql mdlsh:FactProjection, mdlsh:FactColumnTwice, mdlsh:MartPersonal,
               mdlsh:FactReferences, mdlsh:DistinctRoles .
+
+# How a mart is built: a view, or a table rebuilt in full at each build (incremental marts wait
+# for the engine's change set, issue #32; the loader refuses them with that reason).
+mdlsh:MaterializedProperty
+    a sh:PropertyShape ;
+    sh:path mdl:materialized ; sh:maxCount 1 ; sh:in ( "view" "table" ) ;
+    sh:message "is materialized neither as a view nor as a table (incremental marts wait for the change set, issue #32)" .
 
 # Projection only: a fact's column is a payload column of its link or an attribute of one of the
 # link's satellites, unchanged.

@@ -62,7 +62,7 @@ def built(packages, tmp_path_factory):
 def test_build_runs_the_four_steps_and_prints_counts_only(packages, tmp_path, capsys):
     out = library_project(tmp_path, packages)
     model = tmp_path / "library" / "model.toml"
-    # the accepted draft has its information marts (issue #41), which are not generated yet
+    # the accepted draft has its information marts (issue #41), built with the rest
     m = load_model(model)
     assert m.dimensions and m.facts and {e.accepted_by for e in m.dimensions + m.facts} == {PERSON}
     args = ["build", str(model), "--db", str(tmp_path / "store.duckdb"), "--dbt", str(out)]
@@ -314,6 +314,19 @@ def _fees(out: Path, tmp: Path, record_ids: dict[str, str]) -> dict[str, tuple[i
     return found | {"members": len(rows)}
 
 
+def _mart(out: Path, ids: dict[str, str]) -> dict:
+    """What the marts say for these records' members (issue #41): the loans of each in
+    fct_loan_v1, and how many members dim_member_v1 has; they, and the key crosswalk
+    member_keys, follow the stable ids too."""
+    loans = "SELECT COUNT(*) FROM fct_loan_v1 WHERE member_entity_id = ?"
+    found = {rid: warehouse(out, loans, [eid])[0][0] for rid, eid in ids.items()}
+    # the key crosswalk follows too: each record's row names the id that holds it now
+    keys = "SELECT entity_id FROM member_keys WHERE record_id = ?"
+    assert {rid: warehouse(out, keys, [rid]) for rid in ids} == {
+        rid: [(eid,)] for rid, eid in ids.items()}  # fmt: skip
+    return found | {"dimension": warehouse(out, "SELECT COUNT(*) FROM dim_member_v1")[0][0]}
+
+
 def _ids(out: Path) -> dict[str, str]:
     """The current stable id of M0057's and EV-025's member, from the golden satellite."""
     rows = warehouse(
@@ -354,6 +367,9 @@ def test_a_merge_and_a_split_move_the_loans_through_the_stable_id(packages, tmp_
     assert got["members"] == key["before"]["members"]
     for rid in ("M0057", "EV-025"):
         assert got[rid][:2] == (key["before"][rid]["loans"], key["before"][rid]["late_fees"])
+    marts = _mart(out, before)
+    assert [marts[r] for r in ("M0057", "EV-025")] == [got[r][0] for r in ("M0057", "EV-025")]
+    members = marts["dimension"]
     first = datetime.now(UTC).replace(tzinfo=None)  # the engine's clock
 
     # the person decides they are the same member: the next build moves M0057's loans
@@ -364,6 +380,9 @@ def test_a_merge_and_a_split_move_the_loans_through_the_stable_id(packages, tmp_
     got = _fees(out, tmp_path, merged)
     assert got["members"] == key["merged"]["members"]
     assert got["M0057"][:2] == (key["merged"]["loans"], key["merged"]["late_fees"])
+    # the marts, rebuilt in full, restate the history: one member fewer, the loans moved
+    assert _mart(out, merged) == {"M0057": key["merged"]["loans"],
+                                  "EV-025": key["merged"]["loans"], "dimension": members - 1}  # fmt: skip
     # through which stable id: the absorbed id now points to the one that kept the records
     assert warehouse(out, "SELECT current_id FROM member_ids WHERE entity_id = ?",
                      [before["M0057"]]) == [(merged["M0057"],)]  # fmt: skip
@@ -386,6 +405,10 @@ def test_a_merge_and_a_split_move_the_loans_through_the_stable_id(packages, tmp_
     assert got["members"] == key["split"]["members"]
     for rid in ("M0057", "EV-025"):
         assert got[rid][:2] == (key["split"][rid]["loans"], key["split"][rid]["late_fees"])
+    marts = _mart(out, split)
+    assert [marts[r] for r in ("M0057", "EV-025")] == [key["split"][r]["loans"]
+                                                       for r in ("M0057", "EV-025")]  # fmt: skip
+    assert marts["dimension"] == members
     assert warehouse(out, "SELECT origin, parent FROM member_ids WHERE entity_id = ?",
                      [split["M0057"]]) == [("split", merged["M0057"])]  # fmt: skip
 

@@ -132,7 +132,7 @@ def test_mq13_and_mq14_answer_the_committed_library_draft():
 def test_the_summary_lists_the_marts(library):
     text = format_suggestion(library)
     assert "  dimension member of member: name, joined_on, signed_up_on" in text
-    assert "  dimension item of item: its stable entity ids only" in text
+    assert "  dimension item of item: its stable entity ids and key item_code" in text
     assert "  fact loan of loan: loan_id, loaned_on, days, late_fee" in text
 
 
@@ -162,6 +162,48 @@ def transfers(tmp_path_factory):
         for i in range(200)])  # fmt: skip
     s = suggest_model([d / "customers.csv", d / "transfers.csv"], relative_to=d)
     return d, s
+
+
+def test_a_repeating_phone_is_not_drafted_as_a_hub(tmp_path):
+    """Issue #49, made up: transfers between shops whose contact phone repeats (several
+    transfers from one contact). A column that repeats looks like a reference to a thing, but
+    a phone is a person's contact: no hub is keyed on it; it stays in the link's payload,
+    drafted as personal, and the why says so."""
+    cities = ["Northby", "Southam", "Eastwick"]
+    shops = [{"customer_no": f"C{i:03d}", "tax_id": f"TX{1000 + i}", "name": f"Shop {i}",
+              "city": cities[i % 3]} for i in range(40)]  # fmt: skip
+    _write(tmp_path / "customers.csv", shops)
+    _write(tmp_path / "transfers.csv", [
+        {"transfer_id": f"T{i:04d}", "paid_on": f"2026-{i % 12 + 1:02d}-{i % 28 + 1:02d}",
+         "payer_tax_id": shops[i % 40]["tax_id"], "payee_tax_id": shops[(i * 7 + 3) % 40]["tax_id"],
+         "amount": f"{i % 900 + 10}.{i % 100:02d}", "contact_phone": f"555-90{i % 25:02d}"}
+        for i in range(200)])  # fmt: skip
+    s = suggest_model([tmp_path / "customers.csv", tmp_path / "transfers.csv"],
+                      relative_to=tmp_path)  # fmt: skip
+    d = s["model"]
+    assert all("contact_phone" not in h["business_key"] for h in d["hubs"])
+    assert all(h["name"] != "contact_phone" for h in d["hubs"])
+    (lk,) = d["links"]
+    assert "contact_phone" in lk["payload"] and "contact_phone" in lk["personal"]
+    assert "contact_phone repeats (8.0 rows per value) but looks personal (contact or " \
+           "identity): not drafted as a hub" in lk["why"]  # fmt: skip
+    m = parse_model(tomllib.loads(s["toml"]), base_dir=tmp_path)
+    assert check_model(m).violations == []
+
+
+def test_a_personal_looking_key_is_drafted_personal():
+    """A hub keyed on an email (the library's member): its key part is personal, the why says
+    so, and the dimension of the hub shows no key."""
+    from concilium.model_suggest import suggest_model
+
+    s = suggest_model([LIBRARY / f for f in ("members.csv", "events.csv", "loans.csv")],
+                      relative_to=LIBRARY)  # fmt: skip
+    hubs = {h["name"]: h for h in s["model"]["hubs"]}
+    assert hubs["member"]["personal"] == ["email"] and "personal" not in hubs["item"]
+    contains_all(hubs["member"]["why"], ["its key email looks personal (contact or identity)",
+                                         "the key crosswalk member_keys"])  # fmt: skip
+    dims = {x["name"]: x for x in s["model"]["dimensions"]}
+    assert "its business key (email) is personal" in dims["member"]["why"]
 
 
 def test_a_hub_joined_twice_gives_the_fact_two_roles_of_one_dimension(transfers):
@@ -199,7 +241,7 @@ def test_a_name_personal_in_one_satellite_is_left_out_of_the_dimension():
         {"name": "shop_b", "attributes": {"contact": "text", "opened_on": "date"},
          "personal": ["contact"]},
     ]  # fmt: skip
-    dm = _Suggester.dimension({"name": "shop"}, sats, ["sale"])
+    dm = _Suggester.dimension({"name": "shop", "business_key": ["shop_code"]}, sats, ["sale"])
     assert dm["columns"] == ["name", "opened_on"]
     contains_all(dm["why"], ["name (from shop_a)", "opened_on (from shop_b)",
                              "1 personal attribute left out (contact)", "used by the fact sale"])  # fmt: skip
@@ -242,19 +284,17 @@ def test_a_draft_without_one_row_per_says_the_fact_has_the_links_rows():
 # ---------------------------------------------------------------------------- accepted
 
 
-def test_a_person_accepts_the_drafted_marts_and_generate_lists_them_as_left_out(tmp_path):
+def test_a_person_accepts_the_drafted_marts_and_generate_takes_them(tmp_path):
     from concilium.model_dbt import plan
 
     m = load_model(accept(tmp_path / "lib"))
     assert check_model(m).violations == [] and check_model(m).not_accepted == []
     assert {e.accepted_by for e in m.dimensions + m.facts} == {PERSON}
     p = plan(m)
-    marts_left = sorted(x for x in p.left_out if "information marts" in x)
-    assert marts_left == [
-        f"{k} {n!r}: information marts are not generated yet (issue #41)"
-        for k, n in (("dimension", "item"), ("dimension", "member"), ("fact", "loan"))
-    ]
-    assert p.model.dimensions == () and p.model.facts == ()
+    assert p.left_out == []
+    assert [d.name for d in p.model.dimensions] == ["member", "item"]
+    assert [f.name for f in p.model.facts] == ["loan"]
     inv = load_model(accept(tmp_path / "inv", example=INVOICES))
     assert check_model(inv).violations == []
-    assert sum("information marts" in x for x in plan(inv).left_out) == 7
+    p = plan(inv)
+    assert p.left_out == [] and len(p.model.dimensions + p.model.facts) == 7

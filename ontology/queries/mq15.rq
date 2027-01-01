@@ -1,0 +1,24 @@
+# MQ15 Which dbt model versions implement each information mart, built how, with which relation and columns, until when, and which is the latest?
+# On the model's graph joined with its dbt project's (concilium.dbt_check.joined_graph, with an
+# export): each dimension and fact of the model with each version of its dbt model (dim_<name>,
+# fct_<name>), the relation a consumer queries (<model>_v<n>), its materialization, its columns
+# in order with their types, its deprecation date (none for the latest) and the latest version.
+# A new version is added beside the old one when the columns or types change; the old one keeps
+# its columns until its deprecation date.
+PREFIX mdl: <https://w3id.org/concilium/model#>
+PREFIX dbt: <https://w3id.org/concilium/dbt#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?kind ?mart ?materialized ?model ?version ?relation ?latest ?deprecation ?column ?type
+WHERE {
+  ?e a ?class ; rdfs:label ?mart .
+  VALUES (?class ?kind) { (mdl:Dimension "dimension") (mdl:Fact "fact") }
+  OPTIONAL { ?e mdl:materialized ?declared }
+  ?n a dbt:Model ; dbt:implements ?e ; dbt:name ?model ; dbt:version ?version ;
+     dbt:relation ?relation ; dbt:materialized ?materialized .
+  FILTER EXISTS { ?n dbt:role ?r . FILTER (?r IN ("dimension", "fact")) }
+  OPTIONAL { ?n dbt:latestVersion ?latest }
+  OPTIONAL { ?n dbt:deprecationDate ?deprecation }
+  OPTIONAL { ?n dbt:hasColumn ?c . ?c dbt:name ?column . OPTIONAL { ?c dbt:dataType ?type } }
+}
+ORDER BY ?kind ?mart ?version ?column

@@ -34,7 +34,9 @@ it holds, per element of the model (docs/modelling.md, "Generating the dbt proje
   file, attached read-only), each link's rows with the stable entity id of every hub it points
   to, from the export's ``<link>__references`` (``<link>_entities``, with a transaction link's
   payload), and each hub's stable ids (``<hub>_ids``, with ``current_id``); the only layer that
-  joins stable ids;
+  joins stable ids; and, for a hub with a dimension whose key is not a golden value (a hub with
+  satellites), ``<hub>_business_key``: the key each stable entity shows, chosen by the same
+  survivorship as the hub's golden values (``source_precedence``, then ``most_recent``);
 - ``models/semantic``: views without datavault4dbt's ghost records for each hub and link,
   MetricFlow's time spine, and with an export the views MetricFlow's semantic models are on
   (``<hub>_current``, ``<link>_facts``; never a vault table), and ``_semantic_models.yml``: a
@@ -42,8 +44,18 @@ it holds, per element of the model (docs/modelling.md, "Generating the dbt proje
   dimensions) and per reconciled link (an entity per hub it joins, the measures), and a simple
   metric per accepted ``[[metrics]]`` element. Everything built from the export is off without
   one (``var('concilium_export')``), so the vault builds without Concilium;
+- ``models/marts``: with an export, the information marts: a dbt model per ``[[dimensions]]``
+  (``dim_<name>``: one row per stable entity id, type 1, or per golden row, type 2, with the
+  hub's business key and the projected columns) and per ``[[facts]]`` (``fct_<name>``: one row
+  per row of its link, the stable entity id of each hub it joins named by role,
+  ``<role>_entity_id``, and the projected columns), views by default (``materialized =
+  "table"`` rebuilds a table at each build), each a versioned model with an enforced contract
+  and its tests (the key unique and not null, ``relationships`` from each role to its
+  dimension, the link's ``one_row_per`` as uniqueness); a change to a mart's columns or types
+  adds a version beside the old one, which stays until its deprecation date
+  (``mart_versions``);
 - ``profiles.yml`` (``TimeZone: UTC``), ``packages.yml``, and ``concilium-generated.json``,
-  which lists the files written and the elements left out.
+  which lists the files written, the elements left out and each mart's versions.
 
 Every model, column, source and test carries ``meta.concilium``: the IRI of the model element
 it implements (``model.model_graph``), which ``concilium model check --dbt`` follows back.
@@ -51,9 +63,8 @@ it implements (``model.model_graph``), which ``concilium model check --dbt`` fol
 Only accepted elements (``accepted_by``) are generated, and only when nothing they depend on is
 left out; while an element to be generated has an ``ask`` or is a ``draft``, nothing is written
 and the blocking elements are named, unless ``allow_drafts`` (which also takes elements nobody
-accepted yet, for a first look). Data Vault bridge tables, metrics on a link's satellite and
-information marts (``[[dimensions]]``, ``[[facts]]``, issue #41) are not generated yet, and are
-listed as left out. MetricFlow needs no bridge to slice a metric by
+accepted yet, for a first look). Data Vault bridge tables and metrics on a link's satellite are
+not generated yet, and are listed as left out. MetricFlow needs no bridge to slice a metric by
 a hub: a link's semantic model is its bridge (junction) model, with a foreign entity per hub, and
 MetricFlow joins foreign to primary. A metric at one hub's grain sliced by another hub's
 dimension through a link (members by borrowed item category) would be a fan-out MetricFlow
@@ -74,7 +85,18 @@ from typing import Any
 
 from .config import ConfigError
 from .datatypes import parse_datatype, sql_type, strict_sql
-from .model import Hub, Link, Model, Satellite, _Iris, check_model, row_grain
+from .model import (
+    Dimension,
+    Fact,
+    Hub,
+    Link,
+    Model,
+    Satellite,
+    _Iris,
+    check_model,
+    fact_roles,
+    row_grain,
+)
 from .sql import ident_sql, text_normal_form
 
 DATAVAULT4DBT = "2.4.0"  # the version the shim was ported to and tested on (phase 0 rerun)
@@ -90,6 +112,9 @@ NOT_GHOST = "{col} NOT IN ('" + UNKNOWN_KEY + "', '" + ERROR_KEY + "')"
 EXPORT_ON = "var('concilium_export', '') != ''"
 _MF_NAME = re.compile(r"^[a-z][a-z0-9_]*[a-z0-9]$")
 NOT_ACCEPTED = "not accepted by a person (accepted_by)"
+MARTS = "models/marts"  # the information marts
+DEPRECATION_DAYS = 90  # how long a mart's version stays once a newer one replaced it, by default
+UNIQUE_ROWS = "concilium_unique_rows"
 
 
 class GenerateRefused(Exception):
@@ -180,10 +205,39 @@ def plan(model: Model, *, allow_drafts: bool = False) -> Plan:
             "slice by each hub through the link's semantic model; a metric across a link at "
             "another hub's grain needs a rollup, issue #33)"
         )
-    for kind, marts in (("dimension", model.dimensions), ("fact", model.facts)):
-        for e in marts:  # declared and checked (the model shapes), not generated yet
-            left.append(f"{kind} {e.name!r}: information marts are not generated yet (issue #41)")
     reconciled = {lk.name for lk in links if _reconciled_link(model, lk)}
+    dims = []
+    for dm in model.dimensions:  # a dimension reads its hub's golden satellite
+        if not ok("dimension", dm, [("hub", dm.hub, have_h)]):
+            continue
+        gone = [c for c in dm.columns
+                if not any(s.parent == dm.hub and c in s.attributes for s in sats)]  # fmt: skip
+        if gone:
+            left.append(f"dimension {dm.name!r}: its column {gone[0]!r} is in no satellite of "
+                        f"the hub {dm.hub!r} that is generated")  # fmt: skip
+            continue
+        dims.append(dm)
+    have_d = {d.name for d in dims}
+    facts = []
+    for f in model.facts:  # a fact reads its link's reconciled rows and its dimensions
+        roles = fact_roles(model, f)
+        needs = [("link", f.link, have_l)]
+        needs += [("dimension", r.dimensions[0], have_d) for r in roles if r.dimensions]
+        needs += [("satellite", c.split(".")[0], have_sat) for c in f.columns if "." in c]
+        if not ok("fact", f, needs):
+            continue
+        if f.link not in reconciled:
+            left.append(f"fact {f.name!r}: its link {f.link!r} has no reconciled rows (its "
+                        "source's record id has several columns)")  # fmt: skip
+            continue
+        lk = next(x for x in links if x.name == f.link)
+        gone = [c for c in f.columns if "." not in c and c not in lk.payload
+                and not any(s.parent == f.link and c in s.attributes for s in sats)]  # fmt: skip
+        if gone:
+            left.append(f"fact {f.name!r}: its column {gone[0]!r} is in no satellite of the "
+                        f"link {f.link!r} that is generated")  # fmt: skip
+            continue
+        facts.append(f)
     metrics = []
     for mt in model.metrics:
         owner = mt.of
@@ -217,6 +271,8 @@ def plan(model: Model, *, allow_drafts: bool = False) -> Plan:
         ("satellite", sats),
         ("point-in-time", pits),
         ("check", checks),
+        ("dimension", dims),
+        ("fact", facts),
         ("metric", metrics),
     ):
         for e in items:
@@ -239,8 +295,8 @@ def plan(model: Model, *, allow_drafts: bool = False) -> Plan:
         satellites=tuple(sats),
         pits=tuple(pits),
         bridges=(),
-        dimensions=(),
-        facts=(),
+        dimensions=tuple(dims),
+        facts=tuple(facts),
         metrics=tuple(metrics),
         checks=tuple(checks),
     )
@@ -342,6 +398,13 @@ def generated_names(model: Model) -> list[tuple[str, str, str, str, Any]]:
         dbt(f"sat_{s.name}", who)
     for p in model.pits:
         dbt(f"pit_{p.hub}", f"point-in-time {p.name!r}")
+    for h in model.hubs:
+        if _crosswalk_possible(model, h):
+            dbt(key_crosswalk_model(h.name), f"hub {h.name!r}")
+        if _key_model_needed(model, h):
+            dbt(business_key_model(h.name), f"hub {h.name!r}")
+    for e in (*model.dimensions, *model.facts):
+        dbt(mart_model(e), f"{'dimension' if isinstance(e, Dimension) else 'fact'} {e.name!r}")
     names = measure_names(model)
     for mt in model.metrics:
         key = (_measure_owner(model, mt), mt.of_kind, mt.of, mt.column, mt.agg, _measure_time(mt))
@@ -612,16 +675,28 @@ def generate(
     allow_drafts: bool = False,
     data_dir: str | Path | None = None,
     seed: bool = False,
+    deprecation_days: int = DEPRECATION_DAYS,
+    retire: Iterable[str] = (),
+    now: Any = None,
 ) -> dict[str, Any]:
     """Write the dbt project for ``model`` into ``out`` (see the module text). ``out`` must be
     empty, missing, or a project this function wrote before (its files are then replaced, and
     the ones no longer generated are removed). ``data_dir`` is where the source files are, as
     the project reads them (default: the model's directory, relative to ``out`` when it can
     be). With ``seed``, the source files are copied into ``seeds/`` for ``dbt seed`` instead.
-    Returns what was written and left out. ``GenerateRefused`` names what blocks."""
+    An information mart whose columns changed since the project was generated gets a new
+    version beside the old one, which stays ``deprecation_days`` (``mart_versions``; ``retire``
+    removes old versions now). Returns what was written and left out. ``GenerateRefused`` names
+    what blocks."""
     out = Path(out)
     previous = _previous_files(out)
-    p, w = render(model, out, allow_drafts=allow_drafts, data_dir=data_dir, seed=seed)
+    if deprecation_days < 0:
+        raise GenerateRefused([f"the deprecation window is {deprecation_days} days: 0 or more"])
+    p = plan(model, allow_drafts=allow_drafts)
+    versions, changed = mart_versions(p.model, _previous_marts(out), now=now,
+                                      deprecation_days=deprecation_days, retire=retire)  # fmt: skip
+    p, w = render(model, out, allow_drafts=allow_drafts, data_dir=data_dir, seed=seed,
+                  versions=versions)  # fmt: skip
     m = p.model
     marker = {
         "generated_by": "concilium model generate",
@@ -631,6 +706,9 @@ def generate(
         "seed": seed,
         "datavault4dbt": DATAVAULT4DBT,
         "left_out": p.left_out,
+        # each information mart's versions: the columns and types of each (its contract), the
+        # latest, and the deprecation date of the older ones; a change adds a version
+        "marts": versions,
         # how it was generated, so that the check can generate it again and compare
         "data_dir": None if data_dir is None else Path(data_dir).as_posix(),
         "files": sorted(w.files) + _shim_files(),
@@ -664,6 +742,8 @@ def generate(
         "left_out": p.left_out,
         "drafts": p.drafts,
         "seeds": sum(1 for f in w.files if f.startswith("seeds/") and f.endswith(".csv")),
+        "marts": {k: v["latest"] for k, v in versions.items()},
+        "versions": changed,
     }
 
 
@@ -681,9 +761,11 @@ def render(
     allow_drafts: bool = False,
     data_dir: str | Path | None = None,
     seed: bool = False,
+    versions: dict[str, dict] | None = None,
 ) -> tuple[Plan, _Writer]:
     """The project's files (``.files``, text) and its YAML files' data (``.data``), written
-    nowhere; ``generate`` writes them."""
+    nowhere; ``generate`` writes them. ``versions``: the versions of each information mart
+    (``mart_versions``; default: each at version 1, as the model gives it now)."""
     p = plan(model, allow_drafts=allow_drafts)
     w = _Writer(p.model, Path(out))
     m = p.model
@@ -706,6 +788,7 @@ def render(
     _business_vault(w, m, iri)
     _semantic(w, m, iri)
     _reconciled(w, m, iri)
+    _marts(w, m, iri, versions)
     return p, w
 
 
@@ -736,6 +819,16 @@ def _shim_hashes() -> dict[str, str]:
         rel: text_sha256((root / Path(rel).relative_to(f"shim/{SHIM}")).read_text(encoding="utf-8"))
         for rel in _shim_files()
     }
+
+
+def _previous_marts(out: Path) -> dict | None:
+    """The marts' versions the project in ``out`` was generated with (its marker), if any."""
+    try:
+        data = json.loads((out / MARKER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    marts = data.get("marts") if isinstance(data, dict) else None
+    return marts if isinstance(marts, dict) else None
 
 
 def _previous_files(out: Path) -> set[str]:
@@ -815,6 +908,13 @@ def _project(w: _Writer, m: Model, data_dir: str | Path | None, seed: bool = Fal
                 "reconciled": {
                     "+materialized": "table",
                     "+tags": ["reconciled"],
+                    "+enabled": "{{ var('concilium_export', '') != '' }}",
+                },
+                # information marts: views of the golden satellites and reconciled links (or
+                # tables rebuilt in full), so they are on with an export only
+                "marts": {
+                    "+materialized": "view",
+                    "+tags": ["marts"],
                     "+enabled": "{{ var('concilium_export', '') != '' }}",
                 },
             }
@@ -897,6 +997,15 @@ def _project(w: _Writer, m: Model, data_dir: str | Path | None, seed: bool = Fal
 {#- The rows of a model that a condition finds (a count, never a value). -#}
 {%- test concilium_none(model, condition, column_name=none) -%}
     select 1 as broken from {{ model }} where {{ condition }}
+{%- endtest -%}
+
+{#- The rows of a model that share the values of `columns` (rows with one of them missing
+    aside): an information mart's key, or a fact's grain. A count, never a value. -#}
+{%- test concilium_unique_rows(model, columns) -%}
+    select 1 as broken from {{ model }}
+    where {% for c in columns %}"{{ c }}" is not null{{ ' and ' if not loop.last }}{% endfor %}
+    group by {% for c in columns %}"{{ c }}"{{ ', ' if not loop.last }}{% endfor %}
+    having count(*) > 1
 {%- endtest -%}
 
 {#- What one row of an element is (its one_row_per), tested on its staging: of the current
@@ -1885,6 +1994,10 @@ def _export_tables(m: Model, iri: _Iris) -> list[dict]:
         for t, role in (("golden_current", "export"), ("entity_ids", "export"),
                         ("aliases", "export")):  # fmt: skip
             tables.append({"name": f"{h.name}__{t}", "config": _meta(iri.hub(h.name), role)})
+        if _crosswalk_possible(m, h):  # each record's entity, for the key crosswalk
+            tables.append(
+                {"name": f"{h.name}__entities", "config": _meta(iri.hub(h.name), "export")}
+            )
     for lk in m.links:
         if _reconciled_link(m, lk):
             tables.append(
@@ -2020,6 +2133,11 @@ def _reconciled(w: _Writer, m: Model, iri: _Iris) -> None:
                 "columns": doc_cols,
             }
         )
+    for h in m.hubs:
+        if _crosswalk_possible(m, h):
+            docs.append(_key_crosswalk(w, m, h, iri))
+        if _key_model_needed(m, h):
+            docs.append(_business_key(w, m, h, iri))
     w.yml(
         "models/reconciled/_reconciled.yml",
         (
@@ -2274,6 +2392,556 @@ def _unresolved_entity_test(r_iri, col: str) -> dict:
     t = _test("concilium_none", r_iri, {"condition": f"{col} IS NULL"})
     t["concilium_none"]["config"]["severity"] = "warn"
     return t
+
+
+# ---------------------------------------------------------------------------- information marts
+
+
+def mart_model(e: Dimension | Fact) -> str:
+    """A mart's dbt model: ``dim_<name>`` or ``fct_<name>`` (each version is the relation
+    ``<model>_v<n>``)."""
+    return f"dim_{e.name}" if isinstance(e, Dimension) else f"fct_{e.name}"
+
+
+def mart_relation(model: str, version: int | str) -> str:
+    return f"{model}_v{version}"
+
+
+def business_key_model(h: str) -> str:
+    """The business key each stable entity of a hub shows in its dimension (reconciled layer)."""
+    return f"{h}_business_key"
+
+
+def role_column(role: str) -> str:
+    """A fact's column for one hub its link joins: the stable entity id, named by the role."""
+    return f"{role}_entity_id"
+
+
+def _key_in_golden(m: Model, h: Hub) -> bool:
+    """A hub whose golden satellite holds its business key as a reconciled value (a hub with no
+    satellite keeps its key as its one attribute, ``model_store``)."""
+    attrs = _hub_attributes(m, h)
+    return all(k in attrs for k in h.business_key)
+
+
+def _key_model_needed(m: Model, h: Hub) -> bool:
+    """A hub with a dimension that shows a key part (one not personal) its golden satellite
+    does not hold: the survivor is chosen from the key crosswalk (``<hub>_business_key``)."""
+    return (
+        any(d.hub == h.name for d in m.dimensions)
+        and not _key_in_golden(m, h)
+        and any(k not in h.personal for k in h.business_key)
+        and _crosswalk_possible(m, h)
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class MartColumn:
+    name: str
+    data_type: str  # the contract type (DuckDB's)
+    iri: str  # what it implements (meta.concilium)
+    role: str  # meta.concilium_role
+    expr: str  # its SQL in the mart's FROM
+
+
+def _norm_type(t: str) -> str:
+    return " ".join(t.upper().replace(", ", ",").split()).replace(",", ", ")
+
+
+def _available(m: Model, e: Dimension | Fact, iri: _Iris) -> dict[str, MartColumn]:
+    """Every column a version of the mart can select from the vault as the model is now, by
+    name (a personal attribute is none): what the current version projects, and what an older
+    version may still project."""
+    out: dict[str, MartColumn] = {}
+
+    def add(c: MartColumn) -> None:
+        out.setdefault(c.name, c)
+
+    if isinstance(e, Dimension):
+        h = next(x for x in m.hubs if x.name == e.hub)
+        d_iri = str(iri("dimension", e.name))
+        layout = dict(golden_layout(m, h))
+        add(MartColumn("entity_id", layout["entity_id"], d_iri, "entity_id", "g.entity_id"))
+        for c in ("valid_from", "valid_to"):
+            add(MartColumn(c, layout[c], d_iri, c, f"g.{c}"))
+        in_golden = _key_in_golden(m, h)
+        for k in h.business_key:
+            if k in h.personal:  # a personal key part stays in the vault and the crosswalk
+                continue
+            expr = f"g.{_qi(k)}" if in_golden else f"k.{_qi(k)}"
+            add(MartColumn(k, layout.get(k, "VARCHAR") if in_golden else "VARCHAR",
+                           str(iri("hub", h.name, "key", k)), "business_key", expr))  # fmt: skip
+        personal = {a for s in m.satellites if s.parent == h.name for a in s.personal}
+        for s in m.satellites:
+            if s.parent != h.name:
+                continue
+            for a in s.attributes:
+                if a not in personal:
+                    a_iri = str(iri.attribute("satellite", s.name, a))
+                    add(MartColumn(a, layout[a], a_iri, "attribute", f"g.{_qi(a)}"))
+        return out
+    lk = next(x for x in m.links if x.name == e.link)
+    for r in fact_roles(m, e):
+        r_iri = str(iri("fact", e.name, "reference", str(r.position)))
+        add(MartColumn(role_column(r.role), "VARCHAR", r_iri, "role_entity_id",
+                       f"e.{_qi(r.column + '__entity_id')}"))  # fmt: skip
+    rid = next(x for x in m.sources if x.name == lk.source).record_id[0]
+    for a, dt in lk.payload.items():
+        if a in lk.personal:
+            continue
+        a_iri = str(iri.attribute("link", lk.name, a))
+        if lk.kind == "transaction":
+            expr = f"e.{_qi(a)}" if a != rid else f"e.{_qi(rid)}"
+        else:  # a relationship link's payload is its link satellite's
+            expr = f"{_sat_alias(lk.name)}.{_qi(a)}"
+        add(MartColumn(a, sql_type(dt), a_iri, "attribute", expr))
+    for s in m.satellites:
+        if s.parent != lk.name:
+            continue
+        for a, dt in s.attributes.items():
+            if a in s.personal:
+                continue
+            c = MartColumn(a, sql_type(dt), str(iri.attribute("satellite", s.name, a)),
+                           "attribute", f"{_sat_alias(s.name)}.{_qi(a)}")  # fmt: skip
+            out.setdefault(f"{s.name}.{a}", c)  # as a fact names it when two have the name
+            add(c)
+    return out
+
+
+def mart_columns(m: Model, e: Dimension | Fact, iri: _Iris | None = None) -> list[MartColumn]:
+    """The columns of the mart as the model gives them now, in order. A dimension: the stable
+    entity id (with type 2, ``valid_from`` and ``valid_to``), the hub's business key (but its
+    personal parts, which stay in the key crosswalk ``<hub>_keys``), then its columns; a fact: the stable entity id of each hub its link joins, named by role
+    (``<role>_entity_id``), then its columns."""
+    iri = iri or _Iris(m)
+    have = _available(m, e, iri)
+    if isinstance(e, Dimension):
+        h = next(x for x in m.hubs if x.name == e.hub)
+        names = ["entity_id", *(("valid_from", "valid_to") if e.history == "type2" else ()),
+                 *(k for k in h.business_key if k not in h.personal)]  # fmt: skip
+        names += [c for c in e.columns if c not in names]
+        cols = [have[n] for n in names]
+    else:
+        cols = [have[role_column(r.role)] for r in fact_roles(m, e)]
+        cols += [dataclasses.replace(have[c], name=c.rpartition(".")[2]) for c in e.columns]
+    seen: dict[str, str] = {}
+    for c in cols:
+        if c.name.lower() in seen:
+            raise GenerateRefused([
+                f"{'dimension' if isinstance(e, Dimension) else 'fact'} {e.name!r}: its column "
+                f"{c.name!r} would be both {seen[c.name.lower()]} and {c.role}: rename one in "
+                "the model"
+            ])  # fmt: skip
+        seen[c.name.lower()] = c.role
+    return cols
+
+
+def mart_contract(m: Model, e: Dimension | Fact) -> list[list[str]]:
+    """What a consumer of the mart relies on: its columns and their types, in order. A change
+    to it is a new version of the mart (``mart_versions``)."""
+    return [[c.name, _norm_type(c.data_type)] for c in mart_columns(m, e)]
+
+
+def _sat_alias(name: str) -> str:
+    return f"s_{name}"
+
+
+def _dimension_sql(m: Model, e: Dimension, cols: list[MartColumn], version: int) -> str:
+    h = next(x for x in m.hubs if x.name == e.hub)
+    type2 = any(c.name == "valid_from" for c in cols)
+    select = ",\n    ".join(f"{c.expr} AS {_qi(c.name)}" for c in cols)
+    frm = f"FROM {{{{ ref('{golden_model(h.name)}') }}}} AS g"
+    if any(c.expr.startswith("k.") for c in cols):
+        frm += (f"\nLEFT JOIN {{{{ ref('{business_key_model(h.name)}') }}}} AS k "
+                "ON k.entity_id = g.entity_id")  # fmt: skip
+    rows = ("every golden row of each stable entity id (type 2: valid_from and valid_to say when "
+            "Concilium's view changed, not business time)" if type2 else
+            "one row per stable entity id, its current golden row (type 1)")  # fmt: skip
+    return (
+        f"-- dimension {e.name} ({mart_model(e)}, version {version}) of hub {h.name}, golden view "
+        f"{e.view}: {rows},\n-- with the hub's business key as survivorship chose it and the "
+        "columns the model projects; nothing is computed here\n"
+        f"SELECT\n    {select}\n{frm}" + ("" if type2 else "\nWHERE g.valid_to IS NULL")
+    )
+
+
+def _fact_sql(m: Model, e: Fact, cols: list[MartColumn], version: int) -> str:
+    lk = next(x for x in m.links if x.name == e.link)
+    rid = next(x for x in m.sources if x.name == lk.source).record_id[0]
+    hk = _qi(link_hk(lk.name))
+    select = ",\n    ".join(f"{c.expr} AS {_qi(c.name)}" for c in cols)
+    if lk.kind == "transaction":
+        frm = f"FROM {{{{ ref('{lk.name}_entities') }}}} AS e"
+        rows = "one row per row of the transaction link (each record, as the source has it now)"
+    else:  # a relationship link's row is its hash key: the latest record that gives it
+        frm = (f"FROM (\n    SELECT * FROM {{{{ ref('{lk.name}_entities') }}}}\n    QUALIFY "
+               f"ROW_NUMBER() OVER (PARTITION BY {hk} ORDER BY loaded_at DESC, {_qi(rid)} DESC) "
+               "= 1\n) AS e")  # fmt: skip
+        rows = ("one row per row of the link (its hash key), with the stable entity ids of its "
+                "latest record")  # fmt: skip
+    used = sorted({c.expr.split(".")[0][2:] for c in cols if c.expr.startswith("s_")})
+    for s in used:
+        a = _sat_alias(s)
+        frm += (f"\nLEFT JOIN {{{{ ref('sat_{s}') }}}} AS {a} ON {a}.{hk} = e.{hk} "
+                f"AND {a}.is_current")  # fmt: skip
+    grain = f" (one row per {', '.join(lk.one_row_per)})" if lk.one_row_per else ""
+    return (
+        f"-- fact {e.name} ({mart_model(e)}, version {version}) of link {lk.name}: {rows}"
+        f"{grain},\n-- the stable entity id of each hub it joins (named by role) and the columns "
+        "the model projects; nothing is computed here\n"
+        f"SELECT\n    {select}\n{frm}"
+    )
+
+
+def _fact_grain(m: Model, e: Fact) -> list[str]:
+    """The fact's columns of what one row of its link is (its one_row_per): each hub's role
+    column, each payload column by its name."""
+    lk = next(x for x in m.links if x.name == e.link)
+    roles = {r.position: r for r in fact_roles(m, e)}
+    out = []
+    for part in row_grain(lk):
+        out.append(role_column(roles[part.position].role) if part.kind == "reference"
+                   else part.name)  # fmt: skip
+    return out
+
+
+def _mart_tests(m: Model, e: Dimension | Fact, cols: list[MartColumn], iri: _Iris,
+                dims: dict[str, str]) -> tuple[dict[str, list], list]:  # fmt: skip
+    """The data tests of one version of a mart: per column, and on the model. A dimension: its
+    key unique and not null (type 2: the entity id and valid_from together); a fact: a
+    relationships test from each role column to its dimension, and its link's one_row_per as
+    uniqueness of those columns (rows with a part missing aside). Failures are counts."""
+    names = [c.name for c in cols]
+    by: dict[str, list] = {}
+    model_tests: list = []
+    e_iri = str(iri("dimension" if isinstance(e, Dimension) else "fact", e.name))
+    if isinstance(e, Dimension):
+        if "valid_from" in names:
+            by["entity_id"] = [_test("not_null", e_iri)]
+            by["valid_from"] = [_test("not_null", e_iri)]
+            t = _test(UNIQUE_ROWS, e_iri, {"columns": ["entity_id", "valid_from"]})
+            t[UNIQUE_ROWS]["config"]["meta"]["concilium_role"] = "dimension_key"
+            model_tests.append(t)
+        else:
+            by["entity_id"] = [_test("unique", e_iri), _test("not_null", e_iri)]
+        return by, model_tests
+    for r in fact_roles(m, e):
+        c = role_column(r.role)
+        if c in names and r.dimensions and r.dimensions[0] in dims:
+            r_iri = str(iri("fact", e.name, "reference", str(r.position)))
+            by[c] = [_test("relationships", r_iri,
+                           {"to": f"ref('{dims[r.dimensions[0]]}')", "field": "entity_id"})]  # fmt: skip
+    grain = _fact_grain(m, e)
+    if grain and all(g in names for g in grain):
+        lk = next(x for x in m.links if x.name == e.link)
+        t = _test(UNIQUE_ROWS, e_iri, {"columns": grain})
+        cfg = t[UNIQUE_ROWS]["config"]
+        cfg["meta"].update(concilium_role="fact_grain", concilium_one_row_per=list(lk.one_row_per))
+        model_tests.append(t)
+    return by, model_tests
+
+
+def fresh_versions(m: Model) -> dict[str, dict]:
+    """Each mart at version 1, as the model gives it now (a project generated for the first
+    time)."""
+    return {
+        mart_model(e): {"latest": 1, "versions": {"1": {"columns": mart_contract(m, e)}}}
+        for e in (*m.dimensions, *m.facts)
+    }
+
+
+def mart_versions(
+    m: Model,
+    previous: dict | None,
+    *,
+    now: Any = None,
+    deprecation_days: int = DEPRECATION_DAYS,
+    retire: Iterable[str] = (),
+) -> tuple[dict[str, dict], list[str]]:
+    """The versions of each mart, from the ones the project had (``previous``: its
+    ``concilium-generated.json``'s ``marts``) and the model as it is now. A mart whose columns
+    or types changed gets a new version beside the old one, which is kept unchanged with a
+    deprecation date (``deprecation_days`` from ``now``, in UTC, with its offset); a version
+    past its deprecation date, or named in ``retire`` (``dim_member_v1``), is removed. The
+    latest version is never retired. Returns the versions and what changed, in words."""
+    from datetime import UTC, datetime, timedelta
+
+    now = now or datetime.now(UTC)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    now = now.astimezone(UTC).replace(microsecond=0)
+    previous = previous or {}
+    retire = set(retire)
+    out: dict[str, dict] = {}
+    said: list[str] = []
+    known = set()
+    for e in (*m.dimensions, *m.facts):
+        name = mart_model(e)
+        contract = mart_contract(m, e)
+        old = previous.get(name)
+        if not isinstance(old, dict) or not old.get("versions"):
+            out[name] = {"latest": 1, "versions": {"1": {"columns": contract}}}
+            continue
+        versions = {str(k): dict(v) for k, v in old["versions"].items()}
+        latest = int(old.get("latest", max(map(int, versions))))
+        if versions.get(str(latest), {}).get("columns") != contract:
+            until = (now + timedelta(days=deprecation_days)).isoformat()
+            versions[str(latest)].setdefault("deprecation_date", until)
+            latest = max(map(int, versions)) + 1
+            versions[str(latest)] = {"columns": contract}
+            said.append(f"{name}: its columns changed, so version {latest} is added "
+                        f"({mart_relation(name, latest)}); the earlier versions stay as they were, "
+                        "deprecated")  # fmt: skip
+        for n in sorted(versions, key=int):
+            rel = mart_relation(name, n)
+            known.add(rel)
+            if int(n) == latest:
+                if rel in retire:
+                    raise GenerateRefused([f"{rel} is the latest version of {name}, which the "
+                                           "model generates: it cannot be retired"])  # fmt: skip
+                continue
+            date = versions[n].get("deprecation_date")
+            expired = bool(date) and datetime.fromisoformat(date) <= now
+            if rel in retire or expired:
+                del versions[n]
+                said.append(f"{rel}: retired ({'as asked' if rel in retire else 'its deprecation date passed'})")  # fmt: skip
+        out[name] = {"latest": latest, "versions": versions}
+    unknown = sorted(retire - known)
+    if unknown:
+        raise GenerateRefused([f"--retire {u}: not a version of a mart the model generates"
+                               for u in unknown])  # fmt: skip
+    return out, said
+
+
+def _marts(w: _Writer, m: Model, iri: _Iris, versions: dict[str, dict] | None) -> None:
+    """``models/marts``: a dbt model per dimension (``dim_<name>``) and fact (``fct_<name>``),
+    each version ``<model>_v<n>`` a view (or a table rebuilt in full) of the vault, with an
+    enforced contract (its columns and types, from the ontology), ``meta.concilium`` on the
+    model and every column, and its data tests; older versions keep their columns and types,
+    with their deprecation date."""
+    if not (m.dimensions or m.facts):
+        return
+    versions = versions if versions is not None else fresh_versions(m)
+    dims = {d.name: mart_model(d) for d in m.dimensions}
+    docs = []
+    for e in (*m.dimensions, *m.facts):
+        name = mart_model(e)
+        kind = "dimension" if isinstance(e, Dimension) else "fact"
+        entry = versions.get(name) or fresh_versions(m)[name]
+        have = _available(m, e, iri)
+        if isinstance(e, Fact):  # a fact names a column by satellite where two have it
+            for c in e.columns:
+                if "." in c:
+                    have[c.rpartition(".")[2]] = have[c]
+        vdocs = []
+        for n in sorted(entry["versions"], key=int, reverse=True):
+            spec = entry["versions"][n]
+            cols = []
+            for c, t in spec["columns"]:
+                col = have.get(c)
+                if col is None:
+                    until = spec.get("deprecation_date", "its deprecation date")
+                    raise GenerateRefused([
+                        f"{kind} {e.name!r}: version {n} ({mart_relation(name, n)}, deprecated "
+                        f"until {until}) has the column {c!r}, which the model no longer gives "
+                        "(or marks personal): keep it in the model until then, or retire that "
+                        f"version now (--retire {mart_relation(name, n)})"
+                    ])  # fmt: skip
+                if _norm_type(col.data_type) != _norm_type(t):  # an older version keeps its type
+                    col = dataclasses.replace(col, data_type=t, expr=f"CAST({col.expr} AS {t})")
+                else:
+                    col = dataclasses.replace(col, data_type=t)
+                cols.append(col)
+            sql = (_dimension_sql(m, e, cols, int(n)) if isinstance(e, Dimension)
+                   else _fact_sql(m, e, cols, int(n)))  # fmt: skip
+            w.add(f"{MARTS}/{mart_relation(name, n)}.sql", sql, "--")
+            by, model_tests = _mart_tests(m, e, cols, iri, dims)
+            vdoc: dict[str, Any] = {"v": int(n)}
+            if spec.get("deprecation_date"):
+                vdoc["deprecation_date"] = spec["deprecation_date"]
+            vdoc["columns"] = [_col(c.name, c.iri, c.role, c.data_type, by.get(c.name))
+                               for c in cols]  # fmt: skip
+            if model_tests:
+                vdoc["data_tests"] = model_tests
+            vdocs.append(vdoc)
+        e_iri = iri(kind, e.name)
+        what = (f"dimension {e.name}: hub {e.hub}, golden view {e.view}, history {e.history}"
+                if isinstance(e, Dimension) else f"fact {e.name}: link {e.link}")  # fmt: skip
+        docs.append({
+            "name": name,
+            "description": f"{what} (an information mart, generated: edit the model)",
+            "latest_version": int(entry["latest"]),
+            "config": {"contract": {"enforced": True}, "materialized": e.materialized,
+                       **_meta(e_iri, kind)},
+            "versions": vdocs,
+        })  # fmt: skip
+    w.yml(f"{MARTS}/_marts.yml", {"version": 2, "models": docs},
+          "Information marts: one dbt model per dimension and fact, a version per change of "
+          "its columns")  # fmt: skip
+
+
+KEYS_COLUMNS = ("entity_id", "source", "record_id", "observed_at")
+
+
+def key_crosswalk_model(h: str) -> str:
+    """The key crosswalk of a hub (reconciled layer): every source record's key and entity."""
+    return f"{h}_keys"
+
+
+def _crosswalk_possible(m: Model, h: Hub) -> bool:
+    """A hub whose records the engine can name (each source's record id one column, or a
+    transaction source, whose records are its distinct keys)."""
+    from .model_store import transaction_source
+
+    sources = {x.name: x for x in m.sources}
+    return bool(h.sources) and all(
+        src in sources and (len(sources[src].record_id) == 1 or transaction_source(m, h, src))
+        for src in h.sources
+    )
+
+
+def _key_crosswalk(w: _Writer, m: Model, h: Hub, iri: _Iris) -> dict:
+    """``<hub>_keys``, the key crosswalk: one row per record of the hub (each source's record,
+    its current version; a transaction source's records are its distinct keys, as the engine
+    reads them), with the stable entity id that holds it now (after merges and splits, from
+    the export's ``<hub>__entities``), its source, record id and observed_at, and its business
+    key as the source gives it (trimmed; none for a record keyed by ``when_key_missing``). The
+    crosswalk a consumer uses for every key a source gives an entity; a dimension shows one
+    (``<hub>_business_key``). A personal key part says so in its meta."""
+    from .model_store import transaction_source
+
+    keys = list(h.business_key)
+    clash = sorted(set(keys) & set(KEYS_COLUMNS))
+    if clash:
+        raise GenerateRefused([
+            f"hub {h.name!r}: its business key part {clash[0]!r} is also a column of the key "
+            f"crosswalk {key_crosswalk_model(h.name)} ({', '.join(KEYS_COLUMNS)}): rename it"
+        ])  # fmt: skip
+    ks = ", ".join(_qi(k) for k in keys)
+    parts = []
+    for src in h.sources:
+        s = next(x for x in m.sources if x.name == src)
+        raw = [f"{_clean(_real(s, c))} AS {_qi(k)}"
+               for k, c in zip(keys, h.columns_in(src), strict=True)]  # fmt: skip
+        t = (_cast(_real(s, s.observed_at), "timestamp") if s.observed_at
+             else "CAST(NULL AS TIMESTAMP)")  # fmt: skip
+        rel = f"{{{{ source({_q(m.name)}, {_q(src)}) }}}}"
+        if transaction_source(m, h, src):  # one record per distinct key, as the engine reads it
+            parts.append(
+                f"SELECT {_q(src)} AS source, {_q(src + ':')} || CONCAT_WS('|', {ks}) AS "
+                f"record_id, MAX(observed_at) AS observed_at, {ks}\n    FROM (SELECT {t} AS "
+                f"observed_at, {', '.join(raw)} FROM {rel} AS s) AS x\n    WHERE "
+                + " AND ".join(f"{_qi(k)} IS NOT NULL" for k in keys)
+                + f"\n    GROUP BY {ks}"
+            )
+        else:  # each record id's current row (its latest version)
+            rid = _clean(_real(s, s.record_id[0]))
+            parts.append(
+                f"SELECT {_q(src)} AS source, record_id, observed_at, {ks}\n    FROM (SELECT "
+                f"{rid} AS record_id, {t} AS observed_at, {', '.join(raw)} FROM {rel} AS s) AS x"
+                "\n    WHERE record_id IS NOT NULL\n    QUALIFY ROW_NUMBER() OVER (PARTITION BY "
+                "record_id ORDER BY observed_at DESC NULLS LAST) = 1"
+            )
+    sql = (
+        f"-- hub {h.name}: the key crosswalk, one row per record of its sources ("
+        + ", ".join(h.sources)
+        + "), with the stable entity id\n-- that holds it now (a merge or a split moves it), "
+        "its business key as the source gives it, and when the source said so\nWITH records AS ("
+        "\n    " + "\n    UNION ALL\n    ".join(parts) + "\n)\n"
+        f"SELECT e.entity_id, r.source, r.record_id, {', '.join('r.' + _qi(k) for k in keys)}, "
+        "r.observed_at\nFROM records AS r\n"
+        f"LEFT JOIN {{{{ source('concilium', '{h.name}__entities') }}}} AS e "
+        "ON e.record_id = r.record_id"
+    )
+    w.add(f"models/reconciled/{key_crosswalk_model(h.name)}.sql", sql, "--")
+    h_iri = iri.hub(h.name)
+    personal = [k for k in keys if k in h.personal]
+    cols = [
+        _col("entity_id", h_iri, "entity_id", tests=[_test("not_null", h_iri)]),
+        _col("source", h_iri, "source"),
+        _col("record_id", h_iri, "record_id", tests=[_test("not_null", h_iri)]),
+    ]
+    for k in keys:
+        c = _col(k, iri("hub", h.name, "key", k), "business_key")
+        if k in h.personal:
+            c["config"]["meta"]["concilium_personal"] = True
+        cols.append(c)
+    cols.append(_col("observed_at", h_iri, "observed_at"))
+    t = _test(UNIQUE_ROWS, h_iri, {"columns": ["source", "record_id"]})
+    t[UNIQUE_ROWS]["config"]["meta"]["concilium_role"] = "record_key"
+    return {
+        "name": key_crosswalk_model(h.name),
+        "description": f"hub {h.name}: every source record's business key and the stable entity "
+        "id that holds it now (the key crosswalk)"
+        + (f"; personal: {', '.join(personal)}" if personal else ""),
+        "config": {
+            "materialized": "table",
+            **_meta(h_iri, "key_crosswalk", **({"concilium_personal": True} if personal else {})),
+        },  # fmt: skip
+        "data_tests": [t],
+        "columns": cols,
+    }
+
+
+def _business_key(w: _Writer, m: Model, h: Hub, iri: _Iris) -> dict:
+    """``<hub>_business_key``: the business key each stable entity of the hub shows in its
+    dimension (its parts that are not personal), chosen from the key crosswalk
+    (``<hub>_keys``) by the survivorship of the hub's attributes (``model_store``):
+    ``source_precedence`` (the hub's sources in their order), then ``most_recent`` (the
+    record's observed_at), each rule applied only while the candidates still differ; candidates
+    are compared in the hub's normal form, and the value shown is the chosen record's key as
+    the source gives it (trimmed), the latest such record's (then the greatest record id) when
+    several agree, as the engine picks a golden value's text. A record keyed by
+    ``when_key_missing`` gives no candidate. When two keys still differ after both rules (which
+    only a person's merge of two records of one source, observed at once, can bring about),
+    the key is empty, as a golden value in conflict is."""
+    keys = list(h.business_key)
+    shown = [k for k in keys if k not in h.personal]
+    norm = ", ".join(f"{_key_norm('c.' + _qi(k), h, k)} AS {_qi('n_' + k)}" for k in keys)
+    nkey = " || '|' || ".join(_qi("n_" + k) for k in keys)
+    filled = " AND ".join(f"{_qi('n_' + k)} IS NOT NULL" for k in keys)
+    rank = " ".join(f"WHEN {_q(src)} THEN {i}" for i, src in enumerate(h.sources))
+    by = "PARTITION BY entity_id"
+    out = ", ".join(f"CASE WHEN nd = 1 THEN {_qi(k)} END AS {_qi(k)}" for k in shown)
+    sql = (
+        f"-- hub {h.name}: the business key each stable entity shows in its dimension, chosen as the "
+        "hub's golden values are:\n-- source_precedence ("
+        + ", ".join(h.sources)
+        + "), then most_recent, while the candidates (in the hub's normal form) still differ;\n"
+        "-- the chosen record's key as its source gives it. Keys that still differ give none (a "
+        "conflict).\nWITH keyed AS (\n    SELECT *, "
+        + nkey
+        + " AS nkey FROM (\n        SELECT c.entity_id, c.record_id, c.observed_at, "
+        f"CASE c.source {rank} END AS precedence,\n            "
+        + ", ".join(f"c.{_qi(k)}" for k in keys)
+        + f", {norm}\n        FROM {{{{ ref('{key_crosswalk_model(h.name)}') }}}} AS c\n"
+        "        WHERE c.entity_id IS NOT NULL\n    ) AS x\n    WHERE "
+        + filled
+        + f"\n), r0 AS (\n    SELECT *, MAX(dn) OVER ({by}) AS nd, MIN(precedence) OVER ({by}) AS best\n"
+        f"    FROM (SELECT *, DENSE_RANK() OVER ({by} ORDER BY nkey) AS dn FROM keyed) AS x\n"
+        "), c1 AS (  -- source_precedence\n    SELECT * EXCLUDE (dn, nd, best) FROM r0 WHERE nd = 1 "
+        "OR precedence = best\n"
+        f"), r1 AS (\n    SELECT *, MAX(dn) OVER ({by}) AS nd FROM (SELECT *, DENSE_RANK() OVER "
+        f"({by} ORDER BY nkey) AS dn,\n        DENSE_RANK() OVER ({by} ORDER BY observed_at DESC "
+        "NULLS LAST) AS rk FROM c1) AS x\n"
+        "), c2 AS (  -- most_recent\n    SELECT * EXCLUDE (dn, nd, rk) FROM r1 WHERE nd = 1 OR "
+        "rk = 1\n"
+        f"), r2 AS (\n    SELECT *, MAX(dn) OVER ({by}) AS nd FROM (SELECT *, DENSE_RANK() OVER "
+        f"({by} ORDER BY nkey) AS dn,\n        ROW_NUMBER() OVER ({by} ORDER BY observed_at DESC "
+        "NULLS LAST, record_id DESC) AS rn FROM c2) AS x\n"
+        f")\nSELECT entity_id, {out}\nFROM r2\nWHERE rn = 1"
+    )
+    w.add(f"models/reconciled/{business_key_model(h.name)}.sql", sql, "--")
+    h_iri = iri.hub(h.name)
+    return {
+        "name": business_key_model(h.name),
+        "config": _meta(h_iri, "business_key"),
+        "columns": [
+            _col("entity_id", h_iri, "entity_id",
+                 tests=[_test("unique", h_iri), _test("not_null", h_iri)]),
+            *(_col(k, iri("hub", h.name, "key", k), "business_key") for k in shown),
+        ],
+    }  # fmt: skip
 
 
 # ---------------------------------------------------------------------------- running dbt

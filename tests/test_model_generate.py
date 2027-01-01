@@ -95,11 +95,14 @@ def _nodes(w):
         if not rel.startswith("models/"):
             continue
         for m in data.get("models", []):
-            models.append(m)
-            tests_of(m["name"], m.get("data_tests"))
-            for c in m.get("columns", []):
-                columns.append((m["name"], c))
-                tests_of(f"{m['name']}.{c['name']}", c.get("data_tests"))
+            # a versioned model (an information mart): each version is a model of its own
+            for v in m.get("versions") or [m]:
+                name = f"{m['name']}_v{v['v']}" if "v" in v else m["name"]
+                models.append({**m, "name": name})
+                tests_of(name, v.get("data_tests"))
+                for c in v.get("columns", []):
+                    columns.append((name, c))
+                    tests_of(f"{name}.{c['name']}", c.get("data_tests"))
         for s in data.get("sources", []):
             sources += s["tables"]
     return models, columns, tests, sources
@@ -127,7 +130,7 @@ def test_every_node_names_the_element_it_implements(accepted, tmp_path):
             "item": f"{base}hub/item",
         }.get(owner, f"{base}source/{s['name']}")
         assert s["config"]["meta"]["concilium"] == want, s["name"]
-    assert len(models) == 36 and len(tests) > 40
+    assert len(models) == 41 and len(tests) > 40
     # the semantic layer: every semantic model, entity, dimension, measure and metric too
     sem = w.data["models/semantic/_semantic_models.yml"]
     for sm in sem["semantic_models"]:
@@ -216,11 +219,8 @@ def test_cli_generate(tmp_path, capsys):
     out = tmp_path / "dbt"
     assert cli.main(["model", "generate", str(path), "--out", str(out)]) == 0
     text = capsys.readouterr().out
-    assert re.search(r"from accepted elements\): 36 models", text)
-    # only the information marts, which nothing generates yet (issue #41)
-    left = [x for x in text.splitlines() if x.startswith("  - ")]
-    assert "left out (3):" in text and all("information marts are not generated yet" in x
-                                            for x in left)  # fmt: skip
+    assert re.search(r"from accepted elements\): 41 models", text)
+    assert "left out" not in text  # the information marts are generated too (issue #41)
     draft = tmp_path / "draft"
     args = ["model", "generate", str(LIBRARY / "model.toml"), "--out", str(draft)]
     assert cli.main([*args, "--allow-drafts"]) == 0

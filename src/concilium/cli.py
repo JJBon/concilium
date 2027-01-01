@@ -286,6 +286,22 @@ def _main(argv: list[str] | None = None) -> int:
         help="copy the source files into the project's seeds/ for dbt seed (every column as "
         "text), the sources pointing at the seeded tables: for sample data",
     )
+    mg.add_argument(
+        "--deprecation-days",
+        type=int,
+        default=90,
+        metavar="N",
+        help="when an information mart's columns change, its earlier version stays N days "
+        "beside the new one, with that deprecation date (default 90)",
+    )
+    mg.add_argument(
+        "--retire",
+        action="append",
+        default=[],
+        metavar="VERSION",
+        help="remove an earlier version of a mart now, before its deprecation date (as "
+        "dim_member_v1; repeat for more)",
+    )
     mk.add_argument(
         "--dbt",
         metavar="DIR",
@@ -650,8 +666,9 @@ def _model(args) -> int:
         try:
             m = mdl.load_model(args.model)
             done = generate(
-                m, args.out, allow_drafts=args.allow_drafts, data_dir=args.data, seed=args.seed
-            )
+                m, args.out, allow_drafts=args.allow_drafts, data_dir=args.data, seed=args.seed,
+                deprecation_days=args.deprecation_days, retire=args.retire,
+            )  # fmt: skip
         except ConfigError as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
@@ -665,6 +682,8 @@ def _model(args) -> int:
         seeds = f", {done['seeds']} seeds" if done["seeds"] else ""
         print(f"wrote the dbt project {done['out']} ({what}): {done['models']} models"
               f"{seeds}, {done['files']} files")  # fmt: skip
+        for x in done["versions"]:
+            print(f"  - {x}")
         if done["left_out"]:
             print(f"left out ({len(done['left_out'])}):")
             for x in done["left_out"]:
@@ -746,7 +765,10 @@ def _model_check_dbt(m, args) -> int:
             print(f"error: dbt parse failed in {args.dbt}:\n{tail}", file=sys.stderr)
             return 2
     try:
-        r = dbt_check.check_dbt(m, args.dbt, vault_only=args.vault_only)
+        from .build import warehouse_path
+
+        r = dbt_check.check_dbt(m, args.dbt, vault_only=args.vault_only,
+                                warehouse=warehouse_path(Path(args.dbt)))  # fmt: skip
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

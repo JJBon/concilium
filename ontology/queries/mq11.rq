@@ -15,7 +15,8 @@ SELECT DISTINCT ?kind ?element ?node ?nodeKind ?role WHERE {
     VALUES (?class ?kind) { (mdl:Hub "hub") (mdl:Link "link") (mdl:TransactionLink "link")
                             (mdl:Satellite "satellite") (mdl:PointInTime "point-in-time")
                             (mdl:Check "check") (mdl:Attribute "attribute") (mdm:Source "source")
-                            (mdl:Metric "metric") }
+                            (mdl:Metric "metric") (mdl:Dimension "dimension")
+                            (mdl:Fact "fact") }
     OPTIONAL {
       ?n dbt:implements ?e ; a ?nc ; dbt:name ?node .
       VALUES (?nc ?nodeKind) { (dbt:Model "model") (dbt:Test "test") (dbt:Source "source")

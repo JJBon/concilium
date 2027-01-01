@@ -50,6 +50,18 @@ dbt:file a owl:DatatypeProperty ; rdfs:label "file"@en ;
     rdfs:comment "The file of the project that defines the node."@en ; mdm:answers "MQ11" .
 dbt:materialized a owl:DatatypeProperty ; rdfs:label "materialized"@en ;
     rdfs:comment "How dbt builds the model: view, table, incremental."@en ; mdm:answers "MQ11" .
+dbt:relation a owl:DatatypeProperty ; rdfs:label "relation"@en ;
+    rdfs:comment "The table or view dbt builds the model as (its alias): for a model version, <name>_v<n>, what a consumer queries."@en ;
+    mdm:answers "MQ15" .
+dbt:version a owl:DatatypeProperty ; rdfs:label "version"@en ;
+    rdfs:comment "The version of a versioned dbt model (an information mart): a change to its contract is a new version beside the old one, never a change in place."@en ;
+    mdm:answers "MQ15" .
+dbt:latestVersion a owl:DatatypeProperty ; rdfs:label "latest version"@en ;
+    rdfs:comment "The version of a versioned model that ref() without a version names: the one the model generates now."@en ;
+    mdm:answers "MQ15" .
+dbt:deprecationDate a owl:DatatypeProperty ; rdfs:label "deprecation date"@en ;
+    rdfs:comment "When an older version of a model is retired (ISO 8601, in UTC with its offset): the next concilium model generate after it removes that version."@en ;
+    mdm:answers "MQ15" .
 dbt:contractEnforced a owl:DatatypeProperty ; rdfs:label "contract enforced"@en ;
     rdfs:comment "Whether dbt refuses to build the model when its columns or types differ from its contract."@en ;
     rdfs:range xsd:boolean ; mdm:answers "MQ11" .
@@ -152,18 +164,29 @@ dbt:reconciled a owl:DatatypeProperty ; rdfs:label "reconciled"@en ;
     rdfs:comment "A link that has reconciled rows (its source has a one-column record id), so a semantic model: added when the check joins the graphs."@en ;
     rdfs:range xsd:boolean ; mdm:answers "MQ11" .
 
-# The semantic layer as generated against as parsed (the check's comparison, S2 of review 4):
-# every node MetricFlow reads, keyed by its kind, its semantic model and its name, with every
-# field that changes an answer, normalised.
-dbt:ExpectedNode a owl:Class ; rdfs:label "expected semantic node"@en ;
-    rdfs:comment "A semantic model, entity, dimension, measure or metric as the generator writes it from the accepted model: added when the check joins the graphs."@en ;
-    mdm:answers "MQ11" .
-dbt:FoundNode a owl:Class ; rdfs:label "found semantic node"@en ;
-    rdfs:comment "A semantic node as dbt parsed it (target/semantic_manifest.json)."@en ;
-    mdm:answers "MQ11" .
+# The project as generated against as parsed (the check's comparison, S2 of review 4): every
+# node MetricFlow reads, keyed by its kind, its semantic model and its name, and every version,
+# column and test of an information mart (#41), keyed by its mart, version and name, with every
+# field that changes an answer or a contract, normalised; and each mart version's relation as
+# built, against its contract.
+dbt:ExpectedNode a owl:Class ; rdfs:label "expected node"@en ;
+    rdfs:comment "A semantic model, entity, dimension, measure or metric, or an information mart's version, column, test or built relation, as the generator writes it from the accepted model: added when the check joins the graphs."@en ;
+    mdm:answers "MQ11", "MQ15" .
+dbt:FoundNode a owl:Class ; rdfs:label "found node"@en ;
+    rdfs:comment "A node as dbt parsed it (target/semantic_manifest.json, target/manifest.json) or a mart's relation as the warehouse holds it."@en ;
+    mdm:answers "MQ11", "MQ15" .
 dbt:nodeKey a owl:DatatypeProperty ; rdfs:label "node key"@en ;
-    rdfs:comment "kind/semantic model/name: the same for a generated node and the parsed one."@en ;
+    rdfs:comment "kind/semantic model/name, or mart/name/version (mart_column, mart_test, built): the same for a generated node and the parsed one."@en ;
     mdm:answers "MQ11" .
+dbt:expectedIn a owl:DatatypeProperty ; rdfs:label "expected in"@en ;
+    rdfs:comment "Where an expected node is looked for: the project's manifest, its semantic manifest, or the warehouse (a mart's built relation)."@en ;
+    mdm:answers "MQ11", "MQ15" .
+dbt:foundIn a owl:DatatypeProperty ; rdfs:label "found in"@en ;
+    rdfs:comment "Where a found node was read: the project (its manifests) or the warehouse (a mart's built relation)."@en ;
+    mdm:answers "MQ11", "MQ15" .
+dbt:remedy a owl:DatatypeProperty ; rdfs:label "remedy"@en ;
+    rdfs:comment "What to do when a found node is missing or differs from the expected one: generate again (the project), or build again (the warehouse)."@en ;
+    mdm:answers "MQ11", "MQ15" .
 dbt:describe a owl:DatatypeProperty ; rdfs:label "description"@en ;
     rdfs:comment "How a message names an expected node."@en ; mdm:answers "MQ11" .
 dbt:hasField a owl:ObjectProperty ; rdfs:label "has field"@en ;

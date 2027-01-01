@@ -326,11 +326,11 @@ mdl:oneRowPer
 
 mdl:personal
     a owl:DatatypeProperty ;
-    rdfs:domain mdl:Attribute ;
+    rdfs:domain [ a owl:Class ; owl:unionOf ( mdl:Attribute mdl:KeyPart ) ] ;
     rdfs:range xsd:boolean ;
     rdfs:label "personal"@en ;
-    rdfs:comment "An attribute about a person (a phone, an email): it stays in the vault and the golden satellite, and is never a dimension of the semantic layer, so MetricFlow cannot list it (the satellite's or link's `personal` list)."@en ;
-    mdm:answers "MQ03", "MQ07" .
+    rdfs:comment "An attribute about a person (a phone, an email): it stays in the vault and the golden satellite, and is never a dimension of the semantic layer, so MetricFlow cannot list it (the satellite's or link's `personal` list). On a part of a hub's business key (the hub's `personal` list): the key stays in the vault and the key crosswalk <hub>_keys (marked personal there), and is never a column of a mart."@en ;
+    mdm:answers "MQ03", "MQ07", "MQ14" .
 
 mdl:datatype
     a owl:DatatypeProperty ;
@@ -538,6 +538,13 @@ mdl:history
     rdfs:label "history"@en ;
     rdfs:comment "How a dimension keeps its hub's changes: type1 (default), each entity's current golden row; type2, every golden row, keyed by entity and valid_from. Golden valid_from and valid_to say when Concilium's view changed, not business time."@en ;
     mdm:answers "MQ14" .
+
+mdl:materialized
+    a owl:DatatypeProperty ;
+    rdfs:range xsd:string ;
+    rdfs:label "materialized"@en ;
+    rdfs:comment "How a dimension or fact is built in the warehouse: view (the default: it reads the current vault, nothing to update) or table (rebuilt in full at each build). Incremental marts wait for the engine's change set (issue #32)."@en ;
+    mdm:answers "MQ15" .
 
 mdl:projects
     a owl:ObjectProperty ;

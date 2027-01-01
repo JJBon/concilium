@@ -75,10 +75,10 @@ applies deterministic rules to that profile (no model call, no network):
 | a **transaction link** | a file with a unique row id, a date, numbers, and columns that repeat: rows that are events, never updated (or, with no date, lines of something: two columns that point to things); its other columns, and its row id, are the payload |
 | a hub of a **transaction file's id** | a transaction file whose row id other files point to (invoices, from their lines, credit notes and accruals): the hub of the thing they name, keyed by that id; a transaction file that names another one by it carries an `ask` about matching the two by amount and date (issue #22, not built), never a link type that does not exist |
 | a hub of a transaction's **own id** | a transaction file that points to one hub only (a link joins two or more): its row id keys a hub of its own, with an `ask` whether it is one |
-| a **hub** and its business key | a code or email column, unique per record and mostly filled, found in two or more files; with a rule for rows missing the key (a name and another column found together in both files) |
+| a **hub** and its business key | a code or email column, unique per record and mostly filled, found in two or more files; with a rule for rows missing the key (a name and another column found together in both files). A key that looks personal (an email, or a name that says phone, address and the like, as for a personal attribute) is drafted `personal = ["<part>"]`, with the reason: it stays in the vault and the key crosswalk, never a column of a mart |
 | a **reference** of a link | a repeating column whose values are found among a hub's key, or a record id of one of the hub's sources (`refers_to`) |
 | a key's **normal form** | code-shaped values found in another file only once separators are removed (`999.000.013`, `999 000 013`, `999000013`): `normalise = { key = "id" }` on the hub (or on a `refers_to` column and the sources whose record ids it names), the counts in its `why` |
-| a hub of its own | a repeating code in a transaction file found in no other file (the thing the events point to); a hub's key is, of the master file's columns, the one other files point to |
+| a hub of its own | a repeating code in a transaction file found in no other file (the thing the events point to); a hub's key is, of the master file's columns, the one other files point to. A repeating column that looks personal (a contact phone) is no hub: it stays in the link's payload, drafted personal, and the link's `why` says so (issue #49) |
 | a **satellite** | the descriptive columns of one hub from one source |
 | **what one row is** (`one_row_per`) | on a link or satellite: of the file's columns that look like keys (codes, emails, dates, key-named integers; filled on half the rows or more), the smallest set of at most 3 that no two current rows share, among the element's own columns, the one with the most hub references first (a reference is named by its hub, a satellite's key by its parent); with none, the file's row id when it is one of the element's columns. Its `why` gives the count, and that a sample can be unique by chance |
 | a **point-in-time** table | a hub with two or more satellites, or with versions |
@@ -297,13 +297,15 @@ What the project holds (`concilium.model_dbt` has the details):
   rows with the stable entity id of each hub they point to, and a transaction link's payload
   (`<link>_entities`: one row per record id, its current version in staging, so a loan the
   source corrected counts once; a `unique` check on the record id tests it here), and each hub's stable ids (`<hub>_ids`: every id Concilium gave, its
-  origin, and `current_id`, the id that holds its records now). This is the only layer that
-  joins stable ids. It, the golden satellites and the semantic layer are off without an export,
+  origin, and `current_id`, the id that holds its records now), and each hub's **key
+  crosswalk** (`<hub>_keys`, below). This is the only layer that joins stable ids. It, the golden satellites and the semantic layer are off without an export,
   so the vault builds without Concilium.
 - `models/semantic/`: views of the hubs and links without datavault4dbt's ghost records, the
   time spine, and, with an export, the views the semantic models are on: `<hub>_current` (one
   row per stable entity id, its current reconciled values) and `<link>_facts` (each reconciled
   row). `_semantic_models.yml` holds MetricFlow's semantic models and metrics (next section).
+- `models/marts/`: with an export, the information marts: `dim_<name>` per accepted dimension
+  and `fct_<name>` per accepted fact, versioned, with enforced contracts (section 7).
 - Contracts: every vault model's columns and types, enforced by dbt. Each attribute's type comes
   from its datatype by the one strict cast rule (`concilium.datatypes`, the same as the
   profiler's and the engine's): a text that is not one fails a `concilium_casts` test, by count.
@@ -327,10 +329,12 @@ What the project holds (`concilium.model_dbt` has the details):
   which hold the data (the export holds every reconciled value), so a commit of the project
   carries none of it.
 - `concilium-generated.json`: what was generated, and each file's content hash (its text with
-  LF line ends), so the check names a generated file edited by hand.
+  LF line ends), so the check names a generated file edited by hand; and each mart's versions,
+  with the columns and types of each (section 7).
 
-The library gives 28 models without an export and 36 with one (two golden satellites, two id
-models, `loan_entities`, three semantic views), 3 semantic models and 3 metrics; on a second
+The library gives 28 models without an export and 41 with one (two golden satellites, two id
+models, two key crosswalks, `loan_entities`, three semantic views, and the marts
+`dim_member`, `dim_item` and `fct_loan`), 3 semantic models and 3 metrics; on a second
 load with one changed member row, that member's satellite gains one row and nothing else
 changes. Run dbt from the project folder: the source paths are relative to it.
 
@@ -412,7 +416,7 @@ error: model: the model model.toml cannot be built yet (37); nothing was loaded:
   - source 'customers': not accepted by a person (accepted_by)
   ...
   ... and 29 more (concilium model generate lists each one)
-29 elements are not accepted by a person: a person reviews each one and sets accepted_by = "<their name>" on the ones they accept (concilium model check counts them)
+36 elements are not accepted by a person: a person reviews each one and sets accepted_by = "<their name>" on the ones they accept (concilium model check counts them)
 ```
 
 The build never accepts an element. Then:
@@ -442,9 +446,11 @@ The build never accepts an element. Then:
    dbt said:
      ...
    ```
-4. **check**: `concilium model check --dbt`, semantic layer included, and the counts: per
-   source, the record ids in staging against the engine's records, and per reconciled link,
-   the rows of `<link>_entities` against the engine's records of that link (a mismatch fails
+4. **check**: `concilium model check --dbt`, semantic layer and marts included (each mart's
+   built relation against its contract), and the counts: per source, the record ids in
+   staging against the engine's records, per reconciled link, the rows of `<link>_entities`
+   against the engine's records of that link, per dimension, its stable entities against the
+   engine's entities of its hub, and per fact, its rows against its link's (a mismatch fails
    the build with both counts).
 
 **All or nothing.** Steps 2 to 4 work on a copy, in `dbt/.concilium-build/`: the export goes
@@ -524,18 +530,39 @@ its name), so they are checked too, and any node of the project that is disabled
 manifest parsed without an export has them off: the check then fails, saying they were not
 checked, unless `--vault-only` asks for the vault alone. `--tests` lists, per attribute, the data tests on it and how many rows
 broke each at the last run (from `target/run_results.json`; MQ06). The Python form is
-`concilium.dbt_check.check_dbt(model, directory, vault_only=False)`.
+`concilium.dbt_check.check_dbt(model, directory, vault_only=False, warehouse=None)`.
 
-## 7. Information marts: drafted and checked, not generated yet
+The information marts are checked the same way: each version of each mart (its file,
+relation, materialization, contract, latest version and deprecation date), each of its columns
+(name, type, position, what it implements) and each of its tests is compared with what the
+generator writes in the versions `concilium-generated.json` records; a mart added, removed or
+changed by hand is named, and so is a mart whose model has no dbt model at all:
+
+```
+  - models/marts/dim_member_v1.sql: not what was generated (edited by hand): edit the model and generate again
+  - dbt model 'dim_extra' (models/marts/dim_extra.sql): the model does not generate it (added by hand, or renamed): drift; ...
+  - the relationships test on fct_loan_v1.member_entity_id: the model generates it, and it is not in the project's manifest (removed, renamed or disabled): edit the model and generate again
+  - version 1 of the information mart dim_member (dim_member_v1): its contract_enforced is false in the project; the model generates true: edit the model and generate again
+  - dimension 'item': has no dbt model in the dbt project (an information mart: dim_<name> or fct_<name>): edit the model and generate again
+  - dimension 'member': the model gives dim_member the columns entity_id VARCHAR, email VARCHAR, joined_on DATE, ..., and its latest version 1 in the project has ...: generate again (a new version is added beside the old one, which stays until its deprecation date)
+```
+
+With the project's warehouse (after a build; `concilium build` always passes it), each built
+relation's columns and types are compared with its version's contract:
+
+```
+  - the relation dim_item_v1 as built: its columns and types is [["entity_id", "VARCHAR"], ["item_code", "VARCHAR"], ["extra", "INTEGER"]] in the warehouse; the model generates [["entity_id", "VARCHAR"], ["item_code", "VARCHAR"]]: build again (concilium build): the relation is not what the project builds
+```
+
+## 7. Information marts
 
 Some consumers query tables directly (SQL users, BI tools that do not read a semantic layer).
 For them a model declares **information marts**: dimensions from golden hubs, facts from links.
 They are projections of the model, never a second source of truth, and never designed by hand
 (issue #41; the rules are in [the design](design/modelling.md), section 15). `model suggest`
-drafts them, a person accepts them like any other element, `model check` checks them, and MQ13
-and MQ14 answer them. Nothing generates them yet: `model generate` lists them as left out
-(`information marts are not generated yet`) and writes the same project as without them; a
-later piece generates them as dbt views with contracts and versions.
+drafts them, a person accepts them like any other element, `model check` checks them, MQ13 and
+MQ14 answer them, and `model generate` writes each accepted one as a dbt model (below, "What is
+generated"); MQ15 says which versions implement each.
 
 `model suggest` drafts, on the library (`examples/library/model.toml`; the `why`s shortened):
 
@@ -614,11 +641,107 @@ refuse, by name:
 | the grain is the link's | a fact with its own `one_row_per` (loader), or `mdl:oneRowPer` on a fact (`declares what one row is ..., and only a link or a satellite can`) |
 
 In the RDF form a dimension is an `mdl:Dimension` (`mdl:dimensionOf` its hub, `mdl:goldenView`,
-`mdl:history`, `mdl:projects` each satellite attribute it shows) and a fact an `mdl:Fact`
+`mdl:history`, `mdl:materialized`, `mdl:projects` each satellite attribute it shows) and a fact an `mdl:Fact`
 (`mdl:factOf` its link, `mdl:projects`, and per hub its link joins an `mdl:usesDimension`
 `mdl:DimensionRole` with `mdl:role`, `mdl:reference` and `mdl:dimension`). Each hub has its
 golden views (`mdl:goldenView`, an `mdm:View`). Marts are elements like the others: each has
 its `why`, and a person accepts it (`accepted_by`).
+
+### What is generated
+
+With an export (the marts read the golden satellites and the reconciled links, so they are off
+without one, as those are), `model generate` writes, in `models/marts/`:
+
+- **`dim_<name>`** per accepted dimension: one row per stable entity id, its current golden row
+  (type 1); with `history = "type2"`, every golden row of each entity, with `valid_from` and
+  `valid_to` (when Concilium's view changed, not business time). Its columns, in order:
+  `entity_id`, (`valid_from`, `valid_to`,) the hub's business key, one column per part, named as
+  in `business_key`, then the columns the model projects, from `sat_<hub>_golden`. A dimension
+  with `columns = []` still has `entity_id` and the business key.
+- **`fct_<name>`** per accepted fact: one row per row of its link (a transaction link: each
+  record, from `<link>_entities`; a relationship link: each hash key, with the stable ids of its
+  latest record), the stable entity id of each hub the link joins, named by its role
+  (`member_entity_id`, `item_entity_id`; a link joining a hub twice gives two, by the role of
+  each), then the columns the model projects (a satellite's from its current row). Nothing is
+  computed: a column is a vault column, renamed at most.
+
+Each is a **view** by default; `materialized = "table"` on the dimension or fact builds a table
+instead, rebuilt in full at each build. `materialized = "incremental"` is refused by the loader:
+an incremental mart needs the engine's change set (the entities a merge, split or decision
+changed, issue #32), since a load date misses them.
+
+**The key crosswalk**, `models/reconciled/<hub>_keys` for every hub (with an export, like the
+rest of the reconciled layer), is where a consumer finds every key a source gives an entity:
+one row per record of the hub (each source's record in its current version; a transaction
+source's records are its distinct keys, `loans:B-0001`, as the engine reads them), with
+
+| Column | What |
+|---|---|
+| `entity_id` | the stable entity id that holds the record now: a merge or a split moves it at the next build (from the export's `<hub>__entities`) |
+| `source` | the record's source |
+| `record_id` | its record id (unique with `source`: a `concilium_unique_rows` test) |
+| the key's parts | as the source gives them, trimmed; none for a record keyed by `when_key_missing` |
+| `observed_at` | when the source said so (its `observed_at`) |
+
+A personal key part is marked `concilium_personal: true` in its column's meta, and the model's
+meta says so too: the crosswalk holds it, as the vault does, for the consumers allowed to see
+it. It is not a mart (no `dim_` or `fct_` name, no versions); `model check --dbt` compares it
+node by node like a mart (the model, each column, each test).
+
+**The business key a dimension shows** is chosen by survivorship, like any golden value, with
+the rules the hub's golden attributes use (`source_precedence` over the hub's `sources` in
+their order, then `most_recent`, each only while the candidates still differ). A hub with no
+satellite (`item`) keeps its key as its golden attribute, so its dimension shows that value. A
+hub with satellites does not (its key is not one of its attributes, and making it one would
+change the entity's definition, and so every store already loaded), so the project has
+`models/reconciled/<hub>_business_key`, one row per stable entity id, chosen from the key
+crosswalk: the records' keys are compared in the hub's normal form, and the key of the
+representative record (the latest, then the greatest record id) is kept, as the engine keeps a
+golden value's text. A record keyed by `when_key_missing` claims no key. Keys that still differ
+after both rules give none, as a golden value in conflict does. A **personal key** (a hub's
+`personal` names its parts) is never shown: the dimension has the stable entity id and the
+key's other parts, if any. On the library the member key, an email, is personal (`model
+suggest` drafts it so), so `dim_member` shows `entity_id` and the member's attributes only, and
+there is no `member_business_key`; the emails are in `member_keys`. Were the key not personal,
+each member would show its latest record's email, since a member's records agree on it in the
+normal form (after a person merges two records with different emails, `members` wins): Olga
+Fernlow's would be `OLGA.FERNLOW@EXAMPLE.NET`, from her events record, later than her members
+one, as her golden `name` is chosen.
+
+**How a fact references a dimension**: by the stable entity id, `<role>_entity_id` =
+`dim_<dimension>.entity_id`, a `relationships` test each (conformed dimensions: a hub's one
+dimension, under as many roles as the link gives it). For a type 2 dimension the fact carries
+the entity id only: join it to the dimension row valid at a time of your choice (`valid_from <=
+t < valid_to`, or `valid_to IS NULL` for now). The model declares no event date per fact, and
+the dimension's dates are Concilium's processing time, not business time, so no as-of join is
+built in.
+
+**Contracts and tests.** Every mart enforces its contract: its columns, in order, and their
+types from the model's datatypes (the same rule as the vault's), so dbt refuses a build whose
+SQL gives another column or type. `meta.concilium` on the mart and every column names the
+element it implements (the dimension or fact, the hub's key part, the satellite or link
+attribute, the role). The tests: `entity_id` unique and not null (type 2: `entity_id` and
+`valid_from` not null, and unique together, `concilium_unique_rows`); each role column a
+`relationships` test to its dimension; and a fact inherits its link's `one_row_per` as
+uniqueness of its columns (`concilium_unique_rows`, rows with a part missing aside) when it
+projects all of them. Failures are counts.
+
+**Versions.** Every mart is a versioned dbt model from version 1: the relation a consumer
+queries is `<model>_v<n>` (`dim_member_v1`), and `ref('dim_member')` is the latest.
+`concilium-generated.json` records each version's contract (its columns and types). When the
+model changes a mart's columns or types, `model generate` adds version `n + 1` beside the
+others; the one it replaces is kept as it was, with a `deprecation_date` 90 days from the
+generation (`--deprecation-days N`), in UTC with its offset (`2027-04-01T12:00:00+00:00`). An
+older version keeps its columns and types: a column whose type changed is cast back to the
+recorded one, so a version never changes in place. The next `model generate` after its
+deprecation date removes it, and `--retire dim_member_v1` removes it now; the latest version is
+never retired. A version that needs a column the model no longer gives (or now marks personal)
+stops `model generate`, naming the version, its date and `--retire`. A change of
+materialization is no new version (the contract is the same).
+
+**After a merge or a split**, the next build rebuilds the marts from the golden satellites and
+the reconciled links, so they show the history as restated: a fact's rows move to the kept
+entity after a merge and back after a split (as `late_fees` does).
 
 ## The model file
 
@@ -626,12 +749,12 @@ its `why`, and a person accepts it (`accepted_by`).
 |---|---|
 | `[model]` | `name`; `questions` (the questions file, relative to the model file; at most 64 kB); `base` (the absolute IRI the RDF form uses; default `urn:concilium:model:<name>/`) |
 | `[[sources]]` | `name`, `file`, `record_id` (a column or a list), `observed_at`, `versions` (for a source with one row per version of a record: the column that orders them, which is `observed_at`; `model suggest` sets it when the record id repeats), `columns` (`plain_name = "the file's column name"`, for columns whose name is not plain), `normalise` (`record_id_column = "id"`: references to its record ids compare them in the identifier normal form) |
-| `[[hubs]]` | `name`, `business_key` (columns), `sources` (those whose rows carry the key), `key_columns` (per source, when named otherwise: one column per part of the key, in its order), `when_key_missing`, `entity`, `normalise` (`key_part = "id"`: the key is compared in the identifier normal form, letters and digits only, upper case; the engine's text normal form otherwise) |
+| `[[hubs]]` | `name`, `business_key` (columns), `sources` (those whose rows carry the key), `key_columns` (per source, when named otherwise: one column per part of the key, in its order), `when_key_missing`, `entity`, `normalise` (`key_part = "id"`: the key is compared in the identifier normal form, letters and digits only, upper case; the engine's text normal form otherwise), `personal` (parts of the business key about a person, an email or a phone: they stay in the vault and the key crosswalk `<hub>_keys`, marked personal, and are never a column of a mart) |
 | `[[links]]` | `name`, `hubs`, `kind` (`relationship` or `transaction`), `from = { source, columns }` (one column per hub, in order), `refers_to` (per column, the `source.column` record ids it holds), `normalise` (per `refers_to` column, `"id"`: as the sources of those record ids say; a column that holds a hub's key is compared as the hub's key is), `payload` (`column = "datatype"`), `personal` (payload columns that are never a dimension), `one_row_per` (what one row is: hubs it joins, a `from` column for a hub it joins twice, and payload columns; not the metric's time `grain`) |
 | `[[satellites]]` | `name`, `parent` (a hub or link), `source`, `attributes` (`column = "datatype"`), `personal` (attributes about a person, a phone or an email: never a dimension of the semantic layer), `one_row_per` (its parent and attributes: a multi-active satellite names the attribute that tells its rows apart) |
 | `[[business_vault]]` | `pit` (hubs), `bridges` (`{ name, links }`) |
-| `[[dimensions]]` | `name`, `hub`, `view` (its golden view: `current`, the default and the one every hub has), `columns` (attributes of the hub's satellites, by name; `[]` for its stable ids only), `history` (`type1`, the default, or `type2`); no expression, no personal attribute (section 7) |
-| `[[facts]]` | `name`, `link`, `columns` (the link's payload columns or its satellites' attributes, `satellite.attribute` where a name is in more than one); its grain is its link's, and it uses a dimension for every hub its link joins (section 7) |
+| `[[dimensions]]` | `name`, `hub`, `view` (its golden view: `current`, the default and the one every hub has), `columns` (attributes of the hub's satellites, by name; `[]` for its stable ids only), `history` (`type1`, the default, or `type2`), `materialized` (`view`, the default, or `table`); no expression, no personal attribute (section 7) |
+| `[[facts]]` | `name`, `link`, `columns` (the link's payload columns or its satellites' attributes, `satellite.attribute` where a name is in more than one), `materialized` (`view`, the default, or `table`); its grain is its link's, and it uses a dimension for every hub its link joins (section 7) |
 | `[[metrics]]` | `name`, `question`, `measure = { link or satellite, column, agg }`, `time`, `grain`, `by` |
 | `[[checks]]` | `target` (`element.attribute`), `datatype`, `required`, `unique`, `values` |
 

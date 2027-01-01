@@ -63,6 +63,9 @@ GRAINS = ("day", "week", "month", "quarter", "year")
 # how a dimension keeps its hub's changes: type1, the current golden row of each entity; type2,
 # every golden row (valid_from, valid_to: when Concilium's view changed, not business time)
 HISTORIES = ("type1", "type2")
+# how a mart is built (issue #41): a view (the default: nothing to update) or a table rebuilt in
+# full at each build; incremental marts wait for the engine's change set (issue #32)
+MATERIALIZATIONS = ("view", "table")
 # the golden views of a model's hubs: every type the model derives has one view, current
 # (concilium.model_store)
 GOLDEN_VIEWS = ("current",)
@@ -122,6 +125,9 @@ class Hub(Element):
     # business key part: its normal form (KEY_NORMALISERS); the engine's text normal form by
     # default
     normalise: dict[str, str] = field(default_factory=dict)
+    # parts of the business key about a person (an email, a phone): the key stays in the vault
+    # and the key crosswalk (<hub>_keys, marked personal), never a column of a mart
+    personal: tuple[str, ...] = ()
 
     def columns_in(self, source: str) -> tuple[str, ...]:
         """The key's columns in one of the hub's sources."""
@@ -179,6 +185,7 @@ class Dimension(Element):
     view: str = "current"
     columns: tuple[str, ...] = ()
     history: str = "type1"
+    materialized: str = "view"  # MATERIALIZATIONS
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -190,6 +197,7 @@ class Fact(Element):
 
     link: str
     columns: tuple[str, ...] = ()
+    materialized: str = "view"  # MATERIALIZATIONS
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -547,7 +555,7 @@ def _hub(d: dict, i: int) -> Hub:
         d,
         w,
         {"name", "business_key"},
-        {"sources", "key_columns", "when_key_missing", "entity", "normalise"} | _COMMON,
+        {"sources", "key_columns", "when_key_missing", "entity", "normalise", "personal"} | _COMMON,
     )
     kc = d.get("key_columns", {})
     if not isinstance(kc, dict):
@@ -569,6 +577,7 @@ def _hub(d: dict, i: int) -> Hub:
         when_key_missing=_names(d.get("when_key_missing", []), f"{w} when_key_missing"),
         entity=_str(d["entity"], f"{w} entity") if "entity" in d else None,
         normalise=_normalise(d, w, business_key, "a part of the business key"),
+        personal=_personal(d, w, dict.fromkeys(business_key, "text"), "business key's parts"),
         **_common(d, w),
     )
 
@@ -810,6 +819,23 @@ def _mart_columns(d: dict, w: str, qualified: bool) -> tuple[str, ...]:
     return tuple(out)
 
 
+def _materialized(d: dict, w: str) -> str:
+    """A mart's ``materialized``: a view (the default) or a table rebuilt in full at each build.
+    Incremental marts are refused: they need the engine's change set (issue #32), since a load
+    date misses a steward's merge, split or revised decision."""
+    how = _str(d.get("materialized", "view"), f"{w} materialized")
+    if how == "incremental":
+        raise ConfigError(
+            f"{w} materialized: 'incremental' is not supported yet: an incremental mart needs "
+            "the engine's change set (the entities a merge, split or decision changed, issue "
+            "#32), since a load date misses them; use view (the default) or table (rebuilt in "
+            "full at each build)"
+        )
+    if how not in MATERIALIZATIONS:
+        raise ConfigError(f"{w} materialized: {how!r}; one of {', '.join(MATERIALIZATIONS)}")
+    return how
+
+
 def _dimension(d: dict, i: int) -> Dimension:
     w = _where("dimensions", d, i)
     if "one_row_per" in d or "grain" in d:
@@ -818,7 +844,7 @@ def _dimension(d: dict, i: int) -> Dimension:
             "one entity of its hub (by stable entity id; with type2 history, one golden row), so "
             "the dimension declares none"
         )
-    _keys(d, w, {"name", "hub", "columns"}, {"view", "history"} | _COMMON)
+    _keys(d, w, {"name", "hub", "columns"}, {"view", "history", "materialized"} | _COMMON)
     history = _str(d.get("history", "type1"), f"{w} history")
     if history not in HISTORIES:
         raise ConfigError(f"{w} history: {history!r}; one of {', '.join(HISTORIES)}")
@@ -827,6 +853,7 @@ def _dimension(d: dict, i: int) -> Dimension:
         view=_name(d.get("view", "current"), f"{w} view"),
         columns=_mart_columns(d, w, qualified=False),
         history=history,
+        materialized=_materialized(d, w),
         **_common(d, w),
     )
 
@@ -839,10 +866,11 @@ def _fact(d: dict, i: int) -> Fact:
             "row of its link, so the fact declares none: the link's one_row_per says what it is "
             "(MQ12)"
         )
-    _keys(d, w, {"name", "link", "columns"}, _COMMON)
+    _keys(d, w, {"name", "link", "columns"}, {"materialized"} | _COMMON)
     return Fact(
         link=_name(d["link"], f"{w} link"),
         columns=_mart_columns(d, w, qualified=True),
+        materialized=_materialized(d, w),
         **_common(d, w),
     )
 
@@ -1079,6 +1107,8 @@ def model_graph(model: Model) -> Graph:
             g.add((part, RDFS.label, Literal(k)))
             g.add((part, MDL.position, Literal(i, datatype=XSD.integer)))
             g.add((n, MDL.hasKeyPart, part))
+            if k in h.personal:
+                g.add((part, MDL.personal, Literal(True)))
             normalised(part, h.normalise.get(k))
             parts.append(part)
         for s in h.sources:
@@ -1162,6 +1192,7 @@ def model_graph(model: Model) -> Graph:
         g.add((n, MDL.dimensionOf, iri.hub(dm.hub)))
         g.add((n, MDL.goldenView, iri("hub", dm.hub, "view", dm.view)))
         g.add((n, MDL.history, Literal(dm.history)))
+        g.add((n, MDL.materialized, Literal(dm.materialized)))
         # a column is every satellite attribute of the hub of that name, as the golden view
         # reconciles them; of none, an IRI with no type (the shapes refuse it)
         for c in dm.columns:
@@ -1174,6 +1205,7 @@ def model_graph(model: Model) -> Graph:
         g.add((n, RDF.type, MDL.Fact))
         common(n, f)
         g.add((n, MDL.factOf, iri.link(f.link)))
+        g.add((n, MDL.materialized, Literal(f.materialized)))
         lk = links.get(f.link)
         # a column is the link's payload column of that name, else its satellites' attribute
         # (``satellite.attribute``: that satellite's); of none, an IRI with no type

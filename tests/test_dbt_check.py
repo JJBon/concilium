@@ -112,7 +112,13 @@ def test_parsed_with_an_export_the_golden_satellite_and_semantic_model_are_requi
     write(project, m)
     gone = ": the model generates it, and it is not in the project's semantic manifest " \
            "(removed, renamed or disabled): edit the model and generate again"  # fmt: skip
-    assert check(project, vault_only=False) == [
+    got = check(project, vault_only=False)
+    # the key crosswalk customer_keys, each of its columns and tests, is missing too
+    crosswalk = [v for v in got if "customer_keys" in v]
+    assert "the key crosswalk customer_keys: the model generates it, and it is not in the " \
+           "project's manifest (removed, renamed or disabled): edit the model and generate " \
+           "again" in crosswalk and len(crosswalk) == 9  # fmt: skip
+    assert [v for v in got if v not in crosswalk] == [
         "dimension 'reconciled_at' of semantic model 'customer'" + gone,
         "entity 'customer' of semantic model 'customer'" + gone,
         "hub 'customer': has no golden satellite model in the dbt project (its reconciled values, "

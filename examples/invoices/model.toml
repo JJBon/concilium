@@ -127,7 +127,7 @@ hub = "invoice"
 view = "current"
 columns = []
 history = "type1"
-why = "the hub invoice has no satellite: its dimension holds its stable entity ids only; used by the facts invoice_customer, invoice_line, credit_note and accrual; history type 1 (the current golden row of each entity), the default: type 2 (every golden row) is opt-in (are these the columns consumers need?)"
+why = "the hub invoice has no satellite: its dimension holds its stable entity ids and its business key (invoice); used by the facts invoice_customer, invoice_line, credit_note and accrual; history type 1 (the current golden row of each entity), the default: type 2 (every golden row) is opt-in (are these the columns consumers need?)"
 
 [[dimensions]]
 name = "item"
@@ -135,7 +135,7 @@ hub = "item"
 view = "current"
 columns = []
 history = "type1"
-why = "the hub item has no satellite: its dimension holds its stable entity ids only; used by the fact invoice_line; history type 1 (the current golden row of each entity), the default: type 2 (every golden row) is opt-in (are these the columns consumers need?)"
+why = "the hub item has no satellite: its dimension holds its stable entity ids and its business key (item_code); used by the fact invoice_line; history type 1 (the current golden row of each entity), the default: type 2 (every golden row) is opt-in (are these the columns consumers need?)"
 
 [[facts]]
 name = "invoice_customer"
