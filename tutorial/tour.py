@@ -856,6 +856,8 @@ KINDS = {
     "links": "link",
     "satellites": "satellite",
     "business_vault": "point-in-time",
+    "dimensions": "dimension",
+    "facts": "fact",
     "metrics": "metric",
     "checks": "check",
 }

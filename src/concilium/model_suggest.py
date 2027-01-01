@@ -37,6 +37,11 @@ instead of a silent choice. The rules (docs/design/modelling.md, section 6):
 - **satellite**: the descriptive columns of one hub from one source; versions of a record show
   which columns change, and columns that change apart are asked about;
 - **point-in-time table**: a hub with more than one satellite, or with versions;
+- **information marts** (issue #41): a dimension per hub, on its golden view current, type 1,
+  with its satellites' attributes by name but the personal ones (a hub with no satellite: its
+  stable ids only); a fact per link, with its payload and its satellites' attributes but its hub
+  references and personal ones. No ask: the why names where the columns come from, the roles
+  and the grain, and asks whether they are the columns consumers need (as one_row_per does);
 - **metric** (only with ``questions``): a question asking for a count, sum or average, matched
   by its words to a measure of a transaction link; a draft for the person, since a question's
   meaning cannot be measured; a rate needs two measures and is asked about;
@@ -273,6 +278,7 @@ class _Suggester:
         for h in hubs:
             h.pop("_group", None)
             h.pop("_header", None)
+        dimensions, facts = self.marts(hubs, links, sats)
         model: dict[str, Any] = {"name": name}
         if questions_file:
             model["questions"] = questions_file
@@ -287,6 +293,8 @@ class _Suggester:
             "links": [self.order(lk, "link") for lk in links],
             "satellites": sats,
             "business_vault": bv,
+            "dimensions": dimensions,
+            "facts": facts,
             "metrics": metrics,
             "checks": checks,
         }
@@ -1002,6 +1010,111 @@ class _Suggester:
             out.append({"pit": [h["name"]], "bridges": [], "why": why})
         return out
 
+    # ------------------------------------------------------------------ information marts
+
+    def marts(self, hubs, links, sats) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Draft information marts (issue #41): a dimension per hub and a fact per link, each
+        a projection a person checks (the question is in its why, as for one_row_per)."""
+        used_by: dict[str, list[str]] = {}
+        for lk in links:
+            for h in dict.fromkeys(lk["hubs"]):
+                used_by.setdefault(h, []).append(lk["name"])
+        dims = [self.dimension(h, [s for s in sats if s["parent"] == h["name"]],
+                               used_by.get(h["name"], [])) for h in hubs]  # fmt: skip
+        facts = [self.fact(lk, [s for s in sats if s["parent"] == lk["name"]]) for lk in links]
+        return dims, facts
+
+    @staticmethod
+    def dimension(h: dict[str, Any], sats: list[dict[str, Any]], facts: list[str]) -> dict:
+        """The hub's golden view, current, type 1: its satellites' attributes, one column per
+        name (the golden view reconciles an attribute by name, whatever satellite it came
+        from), in the satellites' order; a name personal in any of them is left out, since the
+        column would show every satellite's value of it."""
+        where: dict[str, list[str]] = {}
+        personal: set[str] = set()
+        for s in sats:
+            for a in s["attributes"]:
+                where.setdefault(a, []).append(s["name"])
+            personal |= set(s.get("personal", []))
+        columns = [a for a in where if a not in personal]
+        hn = h["name"]
+        if not sats:
+            why = f"the hub {hn} has no satellite: its dimension holds its stable entity ids only"
+        elif columns:
+            why = (
+                f"the hub {hn}'s reconciled attributes, one column per name as its golden view "
+                "current reconciles them: "
+                + ", ".join(f"{a} (from {_and(where[a])})" for a in columns)
+            )
+        else:
+            why = f"every attribute of the hub {hn}'s satellites is personal: its stable entity ids only"
+        left = [a for a in where if a in personal]
+        if left:
+            why += (
+                f"; {_n(len(left), 'personal attribute')} left out ({', '.join(left)}): a "
+                "personal attribute is never a column of a mart"
+            )
+        if facts:
+            why += f"; used by the fact{'s' if len(facts) > 1 else ''} {_and(facts)}"
+        why += (
+            "; history type 1 (the current golden row of each entity), the default: type 2 "
+            "(every golden row) is opt-in (are these the columns consumers need?)"
+        )
+        return {"name": hn, "hub": hn, "view": "current", "columns": columns,
+                "history": "type1", "why": why}  # fmt: skip
+
+    @staticmethod
+    def fact(lk: dict[str, Any], sats: list[dict[str, Any]]) -> dict[str, Any]:
+        """The link at its grain: its payload columns and its satellites' attributes, but its
+        hub references (the fact uses those through its dimensions' roles) and personal ones;
+        ``satellite.attribute`` where a name is in more than one of its satellites. A name is a
+        column once only: a satellite attribute named like a payload column is left out (the
+        plain name is the payload's), and of two satellites' the first is kept."""
+        refs = list(lk["from"]["columns"])
+        personal = set(lk.get("personal", []))
+        columns = [c for c in lk["payload"] if c not in refs and c not in personal]
+        left_refs = [c for c in lk["payload"] if c in refs]
+        left = [c for c in lk["payload"] if c in personal and c not in refs]
+        count: dict[str, int] = {}
+        for s in sats:
+            for a in s["attributes"]:
+                count[a] = count.get(a, 0) + 1
+        taken = set(lk["payload"]) | set(refs)  # a plain name is the payload's, personal or not
+        for s in sats:
+            for a in s["attributes"]:
+                if a in s.get("personal", []):
+                    left.append(f"{s['name']}.{a}")
+                elif a not in taken:
+                    columns.append(f"{s['name']}.{a}" if count[a] > 1 else a)
+                    taken.add(a)
+        kind = "transaction link" if lk["kind"] == "transaction" else "link"
+        grain = lk.get("one_row_per")
+        why = f"the {kind} {lk['name']} at its grain: " + (
+            f"one row per {_and(grain)} (the link's one_row_per)"
+            if grain
+            else "one row of the fact is one row of the link, which declares no one_row_per yet"
+        )
+        if columns:
+            why += f"; its columns {_and(columns)}"
+        roles = []
+        for h, c in zip(lk["hubs"], refs, strict=True):
+            role = h if lk["hubs"].count(h) == 1 else c
+            roles.append(f"{h} as {role} (through {c})")
+        why += "; it uses the dimension " + _and(roles)
+        for c in left_refs:
+            h = lk["hubs"][refs.index(c)]
+            why += (
+                f"; {c} is left out: it is the link's reference to the hub {h}, which the fact "
+                f"uses through the dimension {h}"
+            )
+        if left:
+            why += (
+                f"; {_n(len(left), 'personal column')} left out ({', '.join(left)}): a personal "
+                "column is never a column of a mart"
+            )
+        why += " (are these the columns consumers need?)"
+        return {"name": lk["name"], "link": lk["name"], "columns": columns, "why": why}
+
     # ------------------------------------------------------------------ metrics
 
     def metrics(self, links) -> list[dict[str, Any]]:
@@ -1284,6 +1397,13 @@ def format_suggestion(s: dict[str, Any]) -> str:
         )
     for b in d["business_vault"]:
         lines.append(f"  point-in-time for {', '.join(b['pit'])}")
+    for dm in d.get("dimensions", []):
+        lines.append(
+            f"  dimension {dm['name']} of {dm['hub']}: "
+            f"{', '.join(dm['columns']) or 'its stable entity ids only'}"
+        )
+    for f in d.get("facts", []):
+        lines.append(f"  fact {f['name']} of {f['link']}: {', '.join(f['columns'])}")
     for m in d["metrics"]:
         lines.append(
             f"  metric {m['name']} ({m['question']}, draft): {m['measure']['agg']} of "

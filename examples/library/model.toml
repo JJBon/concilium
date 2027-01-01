@@ -80,6 +80,28 @@ pit = ["member"]
 bridges = []
 why = "member has 2 satellites (member_members, member_events) and 3 of its members records have more than one version: a point-in-time table gives each one's version as of a date"
 
+[[dimensions]]
+name = "member"
+hub = "member"
+view = "current"
+columns = ["name", "joined_on", "signed_up_on"]
+history = "type1"
+why = "the hub member's reconciled attributes, one column per name as its golden view current reconciles them: name (from member_members and member_events), joined_on (from member_members), signed_up_on (from member_events); 1 personal attribute left out (phone): a personal attribute is never a column of a mart; used by the fact loan; history type 1 (the current golden row of each entity), the default: type 2 (every golden row) is opt-in (are these the columns consumers need?)"
+
+[[dimensions]]
+name = "item"
+hub = "item"
+view = "current"
+columns = []
+history = "type1"
+why = "the hub item has no satellite: its dimension holds its stable entity ids only; used by the fact loan; history type 1 (the current golden row of each entity), the default: type 2 (every golden row) is opt-in (are these the columns consumers need?)"
+
+[[facts]]
+name = "loan"
+link = "loan"
+columns = ["loan_id", "loaned_on", "days", "late_fee"]
+why = "the transaction link loan at its grain: one row per member, item and loaned_on (the link's one_row_per); its columns loan_id, loaned_on, days and late_fee; it uses the dimension member as member (through member_ref) and item as item (through item_code) (are these the columns consumers need?)"
+
 [[metrics]]
 name = "loans_per_month"
 question = "Q2"
