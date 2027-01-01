@@ -96,7 +96,7 @@ a question asks for them.
   7 business vault: Concilium reconciles each hub (golden satellites, stable ids, decisions,
     lineage); dbt builds point-in-time and bridge tables over them
         |
-  8 semantic layer: MetricFlow semantic models and metrics over the business vault
+  8 semantic layer: MetricFlow semantic models and metrics over the information marts
         |
   9 proof: PROV-O export of decisions and lineage, competency questions as tests
 ```
@@ -243,7 +243,7 @@ Core and `dbt-duckdb` until the packages above are known to work on v2. Versions
 | data **tests** | `[[checks]]` and the SHACL constraints | `required` -> `not_null`; `unique` -> `unique`; allowed values -> `accepted_values`; a link -> `relationships`; datatype and pattern -> a small generic test shipped with the project; Concilium records counts of broken rows only, never their values |
 | golden satellites (`sat_*_golden`) | Concilium per hub | Concilium reads the raw vault, reconciles, and writes view values, decisions and aliases into the same DuckDB file; dbt declares them as sources |
 | point-in-time and bridge models | `[[business_vault]]` | datavault4dbt's PIT over the hub's satellites and its golden satellite; bridge tables for BI later; a link's semantic model is already MetricFlow's bridge (junction) model, and a metric at one hub's grain sliced by another hub's dimension needs a declared rollup (#33) |
-| semantic models and metrics (YAML) | hubs, links, `[[metrics]]` | an entity per hub, keyed by **stable entity id** (merges and splits follow the aliases: MQ08); measures from transaction links; dimensions from the golden satellite through the PIT (MQ07) |
+| semantic models and metrics (YAML) | `[[dimensions]]`, `[[facts]]`, `[[metrics]]` | a semantic model per dimension and fact, over the latest version of its mart (section 15): an entity per hub, keyed by **stable entity id** (merges and splits follow the aliases: MQ08), a foreign entity per role of a fact; measures from a fact's columns; dimensions from the mart's columns (MQ07), never a personal one; MQ16 says which marts and columns each metric reads |
 | `entity.toml` per hub | hubs | today's engine format |
 
 ### Rules learned in the phase 0 spike
@@ -253,8 +253,9 @@ macros of about 40 lines, plus generated one-line delegates to the PostgreSQL ve
 46. Phase 3 ran it again on datavault4dbt 2.4.0, which the generated project pins: one port
 (the control snapshot's series alias) changed, and the same counts came out. Generation must also:
 
-- put semantic models on small filtered views, never straight on vault tables: datavault4dbt's ghost
-  records reach hubs, links, satellites and PITs and would be counted by metrics;
+- put semantic models on tables without ghost records, never straight on vault tables: datavault4dbt's
+  ghost records reach hubs, links, satellites and PITs and would be counted by metrics (the
+  semantic views did this first; since issue #41 the information marts do);
 - resolve missing business keys **before** staging (Concilium's missing-key rules and references):
   rows without a key all hash to the "unknown" key and produce duplicate satellite rows, and
   references that cannot be resolved show up as one all-zero member in metrics;
@@ -285,7 +286,8 @@ project is checked against the model **every time**, locally and in CI (`concili
    - every link model depends on the hub models it joins, and has a `relationships` test to each;
    - every satellite model depends on its parent hub or link model, and is incremental;
    - every attribute's column exists with the contract datatype the model declares;
-   - every semantic model's primary entity is a hub, keyed by the stable entity id;
+   - every dimension's semantic model is over the latest version of its mart, its entity the hub,
+     keyed by the stable entity id, and every fact's joins each of its roles to it;
    - every measure comes from a column the model declares as a measure, and every join a metric uses
      follows a declared link or bridge;
    - every metric answers a competency question (MQ04);
@@ -376,14 +378,15 @@ Recorded after the fourth review of phase 4:
   per record id, its latest version in staging, so a corrected transaction counts once; the
   `unique` check on the record id tests it there, not on the non-historized link, which keeps
   every version.
-- **Hub dimensions are Type 1.** A hub's semantic model shows the current reconciled value
-  (`<hub>_current`); a metric grouped by a hub's attribute groups by today's value, not the
-  value when the transaction happened. History is in the golden satellite (`valid_from`,
-  `valid_to`, processing times: when Concilium held each value) and the point-in-time table
-  (business dates). Deferred with #34.
+- **Hub dimensions are Type 1 by default.** A dimension's semantic model shows the current
+  reconciled value (`dim_<name>`); a metric grouped by a hub's attribute groups by today's value,
+  not the value when the transaction happened. A type 2 dimension is MetricFlow's slowly
+  changing one, but its `valid_from` and `valid_to` are processing times (when Concilium held
+  each value), so a fact dated before the first build joins no version. Business-time history
+  is in the point-in-time table. Deferred with #34.
 - **No metric on a hub's satellite.** It would measure the golden satellite's current value per
   entity, in time by reconciliation, not the satellite's rows: refused by the model shapes.
-- **Bridges** are not generated yet: a link's semantic model is MetricFlow's junction model;
+- **Bridges** are not generated yet: a fact's semantic model is MetricFlow's junction model;
   a metric across a link at another hub's grain needs a rollup (#33).
 - **The engine reads the source files**, not the raw vault (section 10 planned reading hub input
   from the raw vault); the counts compared at each build tie the two together.
@@ -439,7 +442,7 @@ validation. What this design adds is one loop: an agent proposes the model with 
 decides, the ontology checks the model and every generated dbt artifact, and Concilium reconciles the
 hubs between the raw vault and the metrics.
 
-## 15. Information marts (roadmap, #41)
+## 15. Information marts (#41)
 
 Decided 2026-12-31. The semantic layer stays the contract, but open-source MetricFlow only generates
 SQL, and dbt's saved-query exports run only on the dbt platform, so consumers that query tables
@@ -473,3 +476,16 @@ while `ldts` is the business date (#34). The engine therefore writes a change se
 entities whose records, membership or decisions changed), and the marts delete and reinsert those
 entities' rows. An incremental result must equal a full rebuild row for row in tests. Incremental marts
 wait for #32.
+
+**The semantic layer on the marts** (piece 4, done 2027-01-01). There is one path: raw vault,
+reconciled layer, marts, MetricFlow semantic models, metrics. The semantic views
+(`<hub>_current`, `<link>_facts`, the `_rows` views without ghost records) are gone, and each
+dimension and fact has one semantic model over the latest version of its mart, pinned
+(`ref('dim_member', v=1)`). A dimension's entity is its hub, keyed by the stable entity id; a
+fact's foreign entities are its roles, on `<role>_entity_id`, and a hub used under two roles is
+a `unique` entity of each role in the dimension's semantic model, so MetricFlow joins it either
+way. The metrics keep their names and numbers (a test compares them with the numbers before
+and with the engine's) and are computed from the fact of their link that projects their column
+and their time; a model whose metric no fact projects is refused. The RDF records which
+semantic model implements which mart and which columns each entity, dimension and measure
+reads (`dbt:readsColumn`, MQ16).

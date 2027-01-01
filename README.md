@@ -176,7 +176,7 @@ flowchart LR
 | Modelling | profile, suggest, check, generate, check the project | `crossprofile.py`, `model_suggest.py`, `model_dbt.py` |
 | MDM engine | matching, stable ids, survivorship, golden views, lineage, steward queue | `engine.py`, `cluster.py`, `sql.py`, `backend.py`, `steward.py` |
 | Data Vault | raw vault and business vault, by datavault4dbt on DuckDB through a shipped shim | generated project, `dbt/datavault4dbt_duckdb_shim` |
-| Semantic layer | MetricFlow semantic models and metrics generated from the model, keyed by stable entity id, checked against it; `concilium build` runs load, export, dbt and the check | `models/semantic`, `build.py` |
+| Semantic layer | MetricFlow semantic models on the information marts and metrics generated from the model, keyed by stable entity id, checked against it; `concilium build` runs load, export, dbt and the check | `models/semantic`, `build.py` |
 | Interfaces | CLI, Python API, MCP server (agents propose, people decide) | `cli.py`, `mcp_server.py` |
 
 ## Quick start
@@ -322,8 +322,9 @@ dbt project of the accepted elements only: staging with missing keys and referen
 first, then hubs, links, satellites and the point-in-time table with datavault4dbt 2.4.0 and a
 small DuckDB shim shipped with Concilium, contracts typed by the same strict cast rule as the
 engine, data tests that report counts, `meta.concilium` on every node, and, with an export, a
-golden satellite per hub and each link row's stable entity ids, and the MetricFlow semantic
-models and metrics of the model's `[[metrics]]`, keyed by stable entity id. It refuses while an
+golden satellite per hub and each link row's stable entity ids, the information marts, and the
+MetricFlow semantic models on them and the metrics of the model's `[[metrics]]`, keyed by stable
+entity id. It refuses while an
 element is an `ask` or a `draft`. `concilium model check model.toml --dbt dbt` reads dbt's
 manifest and MetricFlow's semantic manifest as RDF and checks them with SHACL against the model,
 so a hand edit that drops a test or a column, adds a metric or changes a measure is refused by

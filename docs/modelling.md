@@ -300,10 +300,9 @@ What the project holds (`concilium.model_dbt` has the details):
   origin, and `current_id`, the id that holds its records now), and each hub's **key
   crosswalk** (`<hub>_keys`, below). This is the only layer that joins stable ids. It, the golden satellites and the semantic layer are off without an export,
   so the vault builds without Concilium.
-- `models/semantic/`: views of the hubs and links without datavault4dbt's ghost records, the
-  time spine, and, with an export, the views the semantic models are on: `<hub>_current` (one
-  row per stable entity id, its current reconciled values) and `<link>_facts` (each reconciled
-  row). `_semantic_models.yml` holds MetricFlow's semantic models and metrics (next section).
+- `models/semantic/`: MetricFlow's time spine, and `_semantic_models.yml`, MetricFlow's
+  semantic models (on the information marts) and metrics (next section). There is no view of
+  its own any more: one path, raw vault, reconciled layer, marts, semantic models, metrics.
 - `models/marts/`: with an export, the information marts: `dim_<name>` per accepted dimension
   and `fct_<name>` per accepted fact, versioned, with enforced contracts (section 7).
 - Contracts: every vault model's columns and types, enforced by dbt. Each attribute's type comes
@@ -332,48 +331,87 @@ What the project holds (`concilium.model_dbt` has the details):
   LF line ends), so the check names a generated file edited by hand; and each mart's versions,
   with the columns and types of each (section 7).
 
-The library gives 28 models without an export and 41 with one (two golden satellites, two id
-models, two key crosswalks, `loan_entities`, three semantic views, and the marts
-`dim_member`, `dim_item` and `fct_loan`), 3 semantic models and 3 metrics; on a second
+The library gives 25 models without an export and 35 with one (two golden satellites, two id
+models, two key crosswalks, `loan_entities`, and the marts `dim_member`, `dim_item` and
+`fct_loan`), 3 semantic models (one per mart) and 3 metrics; on a second
 load with one changed member row, that member's satellite gains one row and nothing else
 changes. Run dbt from the project folder: the source paths are relative to it.
 
 ### The semantic layer: MetricFlow
 
 The semantic models and metrics are generated from the accepted model, never written by hand,
-and are on the semantic views only (never on a vault table, whose ghost records metrics would
-count):
+and are on the **information marts** (section 7; issue #41), never on a vault table, whose ghost
+records metrics would count, and never on a view of their own: the semantic layer and a
+traditional warehouse share one set of tables, so a person who queries `fct_loan_v1` in SQL and
+a person who asks MetricFlow read the same rows. Each semantic model reads the latest version of
+its mart, pinned (`model: ref('dim_member', v=1)`); a change that adds version 2 moves it to
+version 2 at the next generate, and the older version stays for SQL consumers until its
+deprecation date.
 
-- **A semantic model per hub**, its primary entity the hub keyed by **stable entity id**
-  (`entity_id`), its dimensions the hub's current reconciled values (a date or timestamp a time
-  dimension, anything else categorical) and `reconciled_at`, the time Concilium reconciled the
-  current value (a processing time, not a business date). An attribute listed in its
-  satellite's `personal` (a phone, an email: `model suggest` drafts those so, with the reason)
-  is no dimension and is not in the view, so MetricFlow cannot list it; it stays in the vault
-  and the golden satellite. A hub with no satellite has no dimension (its business key is not
-  shown). Since every link row points to a
-  stable id, a merge or a split decided by a person moves what points to it at the next build,
-  with nothing recomputed in dbt (MQ08).
-- **A semantic model per link** with reconciled rows: its primary entity the link row, a
-  foreign entity per hub it joins (the stable id it points to, named as the hub's entity so
-  that MetricFlow joins them), its dates and texts as dimensions, `loaded_at`, and a measure per
-  column and aggregation the metrics use, in time by the metric's `time`. A measure is named
-  after its link and column, `<link>_<column>_<aggregation>` (`loan_late_fee_sum`), since
-  MetricFlow needs measure names unique across semantic models and two links can each have a
-  column `amount` (`credit_note_amount_sum`, `accrual_amount_sum`); the same column summed in
-  another time adds `_by_<time>`. Measures are only the metrics' inputs: what people query, the
-  metric names, stay as the model declares them. (Before issue #35 a measure was
-  `<column>_<aggregation>`, and two links with one column name broke the build; a project
-  generated before then is drift for `model check --dbt` until it is generated again.)
+- **A semantic model per dimension** (`dim_<name>`), named after the dimension: its entity the
+  hub (`member`), keyed by the **stable entity id** (`entity_id`; primary for type 1), its
+  dimensions the mart's columns (a date or timestamp a time dimension, anything else
+  categorical): the reconciled attributes and the business key (`item__item_code`). A key
+  part named like the hub (the invoices' hub `invoice`, keyed by `invoice`) is no dimension:
+  MetricFlow gives a name one kind, and the entity already groups by it. A personal attribute
+  or key part (a phone, an email: `model suggest` drafts those so, with the reason) is no
+  column of the mart, so MetricFlow cannot list it; it stays in the vault, the golden satellite
+  and the key crosswalk. Since every fact row points to a stable id, a merge or a split
+  decided by a person moves what points to it at the next build, with nothing recomputed in
+  dbt (MQ08).
+- **A type 2 dimension** (`history = "type2"`) is MetricFlow's slowly changing dimension: its
+  entity is natural, `valid_from` and `valid_to` its validity window (MetricFlow 0.214, with
+  dbt-metricflow 0.16, takes it; the same at the DuckDB floor), so MetricFlow joins each fact row
+  to the version valid at the metric's time. Those dates are **processing time**, when
+  Concilium held the value, not business time: a loan dated before the first build finds no
+  version, and a metric grouped by that dimension's attributes puts it under no value (grouped
+  by the entity itself, `member`, it is counted as usual). Keep a dimension type 1 for metrics
+  by its attributes. MetricFlow allows no other entity beside a validity window, so a type 2
+  dimension joins under its hub's name only, not under roles (below); the semantic model has a
+  `primary_entity` of its own (`<dimension>_version`) for MetricFlow's names.
+- **A semantic model per fact** (`fct_<name>`), named after the fact: a foreign entity per role
+  on its role column (`member` on `member_entity_id`), which MetricFlow joins to the
+  dimension's entity of that name; its text, date and timestamp columns as dimensions; and a
+  measure per column and aggregation the metrics use, in time by the metric's `time`. A fact
+  has no key column of its own, so its `primary_entity` is its name (`loan__loaned_on`). A
+  hub the link joins twice is used under two roles (the link's columns, MQ13): each is a
+  foreign entity of the fact and a `unique` entity (on `entity_id`) of the type 1
+  dimension's semantic model, so the fact joins the dimension under each role
+  (`payer_ref__city`). A measure is named after its link and column,
+  `<link>_<column>_<aggregation>` (`loan_late_fee_sum`), since MetricFlow needs measure names
+  unique across semantic models and two links can each have a column `amount`
+  (`credit_note_amount_sum`, `accrual_amount_sum`); the same column summed in another time adds
+  `_by_<time>`. Measures are only the metrics' inputs: what people query, the metric names,
+  stay as the model declares them. (Before issue #35 a measure was `<column>_<aggregation>`,
+  and two links with one column name broke the build; a project generated before then is drift
+  for `model check --dbt` until it is generated again.)
 - **A simple metric per `[[metrics]]` element**: its measure, the question it answers as its
-  description, its `grain` as its default grain. A metric on a hub's satellite is refused (by
-  `model check` and `generate`): it would measure the golden satellite's current value of every
-  entity, in time by when Concilium reconciled it, not the satellite's rows. A metric on a link
-  is what `model suggest` drafts. A metric's `by` hubs are not part of the
-  metric: they are what it can be grouped by, through the entities (the check makes sure they
-  join).
+  description, its `grain` as its default grain. Its meaning and name are what the model
+  declares; it is computed from the fact of its link that projects its column and its time
+  (the first, in the model's order): `model check` refuses a metric that no fact of its link
+  projects (`measures late_fee of the link loan, and no fact of loan projects it: metrics are
+  computed from the information marts; add late_fee to the columns of a fact of loan, or a
+  [[facts]] of it (model suggest drafts one)`), one whose `time` is not a column of that fact,
+  and one on a personal column (`measures contact_phone, which is personal: a personal column
+  is never in a mart, so no metric measures it`). A metric whose fact is not accepted is left
+  out, as anything whose dependency is, and `generate` lists it (`metric 'late_fees': its fact
+  'loan' is not generated`); so is a metric with no `time`, since MetricFlow puts every
+  measure in time by a column of its semantic model and a mart has no load time (before the
+  marts, it was in time by the row's `loaded_at`). A metric on a hub's satellite is refused (by
+  `model check` and `generate`): it would measure the golden satellite's current value of
+  every entity, not the satellite's rows. A metric on a link is what `model suggest` drafts. A
+  metric's `by` hubs are not part of the metric: they are what it can be grouped by, through
+  the entities (the check makes sure they join).
 
-A link's semantic model is MetricFlow's bridge (junction) model: MetricFlow joins a foreign
+Before issue #41 the semantic models were on views of their own (`<hub>_current`,
+`<link>_facts`, and `<hub>_rows`, `<link>_rows` without ghost records), with two dimensions the
+marts do not have, `reconciled_at` and `loaded_at` (processing times); a project generated
+before then is drift for `model check --dbt` until it is generated again, and a query that
+grouped by `member__reconciled_at` or `loan__loaded_at` has no such dimension now. Every metric
+gives the same numbers as before (`tests/test_semantic_layer.py` compares them, and with the
+engine's).
+
+A fact's semantic model is MetricFlow's bridge (junction) model: MetricFlow joins a foreign
 entity to a primary one (a left join, at most two hops) and refuses primary to foreign and
 foreign to foreign as fan-out ([join logic](https://docs.getdbt.com/docs/build/join-logic)). So
 metrics on loans slice by member and by item. What cannot be generated is a metric at one hub's
@@ -393,7 +431,9 @@ mf query --metrics late_fees --group-by member,member__name --order -late_fees -
 
 MetricFlow runs on the warehouse file, offline. On the library it answers Q2 to Q4 as
 `answers.json` says (`tests/test_semantic_layer.py`): 11 months of loans, 19.78 days on
-average, 162.50 in late fees across 61 members.
+average, 162.50 in late fees across 61 members. MQ16 says what each metric reads: `late_fees`
+sums `fct_loan_v1.late_fee`, in time by `fct_loan_v1.loaned_on`, grouped by member through
+`fct_loan_v1.member_entity_id` and `dim_member_v1.entity_id`.
 
 ### Build: `concilium build`
 
@@ -425,7 +465,7 @@ The build never accepts an element. Then:
    reconciles each hub, keeping people's decisions; open items are counted, never decided;
 2. **export**: the store's golden satellites, references and stable ids to
    `dbt/concilium-export.duckdb` (or `--export`), which dbt reads, never the store itself;
-3. **dbt build** with that export (vault, business vault, reconciled, semantic; a failed data
+3. **dbt build** with that export (vault, business vault, reconciled, marts, semantic; a failed data
    test stops the build, named, never with its rows), then `mf validate-configs` (skipped, and
    said, for a model with no metric). When dbt or MetricFlow fails, the message shows their
    first errors: whole while dbt parses the project (they are about its files), and once SQL
@@ -483,12 +523,14 @@ column in the type its datatype gives, every vault model enforces its contract, 
 its tests, and every dbt node (seeds too) implements an element of the model. It also reads
 MetricFlow's `target/semantic_manifest.json` onto RDF (`dbt:SemanticModel`, `dbt:Entity`,
 `dbt:Dimension`, `dbt:Measure`, `dbt:Metric`) and checks, when the project was parsed with an
-export: every hub has its golden satellite and its one semantic model, keyed by the stable entity
-id, on its semantic view, with a dimension of the right type per attribute; every reconciled link
-its semantic model, with an entity that joins each hub's; every metric its one MetricFlow metric,
-of the model's aggregation of its column, in the right semantic model, in time by its `time`, at
-its `grain`, and joinable to each hub of its `by`; and every semantic node traces back to an
-element. A hand edit is named:
+export: every hub has its golden satellite; every dimension and fact its one semantic model,
+over the latest version of its mart; a dimension's keyed by the stable entity id (an entity
+named after its hub), with a dimension of the right type per column; a fact's with a foreign
+entity per role that joins its dimension's; no personal attribute or key part is a dimension or
+a measure; every metric its one MetricFlow metric, of the model's aggregation of its column,
+read from a column of the mart of a fact of its link, in time by its `time`, at its `grain`,
+and joinable to each hub of its `by`; and every semantic node traces back to an element (MQ16
+says which marts and columns each metric reads). A hand edit is named:
 
 ```
 The dbt project in dbt does not match the model 'library' (3):
@@ -558,6 +600,7 @@ relation's columns and types are compared with its version's contract:
 
 Some consumers query tables directly (SQL users, BI tools that do not read a semantic layer).
 For them a model declares **information marts**: dimensions from golden hubs, facts from links.
+MetricFlow's semantic models are on the same marts (section 6), so both read one set of tables.
 They are projections of the model, never a second source of truth, and never designed by hand
 (issue #41; the rules are in [the design](design/modelling.md), section 15). `model suggest`
 drafts them, a person accepts them like any other element, `model check` checks them, MQ13 and
@@ -791,8 +834,11 @@ and semantic model; MQ07 (`mq07.rq`) says where a hub attribute's reconciled val
 and from which records (the golden satellite's value, records and validity columns, its
 dimension, and the point-in-time table for each source's version on a business date); MQ08
 (`mq08.rq`) says, for a hub, which link rows and metrics follow a merge or a split and through
-which stable id (`<hub>_ids.current_id`, `<link>_entities.<column>__entity_id`, the link's
-semantic model's entity); MQ11 covers the semantic models and metrics. The rows themselves stay
+which stable id (`<hub>_ids.current_id`, `<link>_entities.<column>__entity_id`, the fact's role
+column `fct_<fact>.<role>_entity_id` and its semantic model's entity); MQ11 covers the semantic
+models and metrics; MQ16 (`mq16.rq`) says which marts and columns each metric reads (its
+measure's and its time's column in the fact's mart, and for each hub of its `by` the fact's
+role column and the dimension's entity id). The rows themselves stay
 in the warehouse: `tests/test_semantic_layer.py` runs the SQL and `mf query` the queries point
 to, through a merge and a split.
 MQ13 (`mq13.rq`) says which dimensions a fact uses, under which roles and through which column
