@@ -534,9 +534,10 @@ def _metric_loans(out: Path, tmp: Path) -> int:
 
 
 def test_m5_a_back_dated_loan_is_counted(built, tmp_path):
-    """M5 (p02): a loan dated before every loaded one reaches the metrics: the vault's
-    high-water mark is off, so a late row is added by its hash key, and the build compares the
-    engine's records with the warehouse's."""
+    """M5 (p02) and issue #34: a loan dated before every loaded one reaches the metrics: the
+    load date is the load time, so the vault's high-water mark (on) passes a late row, and the
+    build compares the engine's records with the warehouse's and checks that the load skipped
+    no staged row."""
     model, store, out = _copy_built(built, tmp_path)
     f, rows = _loans(model)
     head = rows[0].split(",")
@@ -546,10 +547,54 @@ def test_m5_a_back_dated_loan_is_counted(built, tmp_path):
     first = min(date.fromisoformat(r.split(",")[head.index("loaned_on")]) for r in rows[1:])
     late.update({"loan_id": "L09001", "loaned_on": (first - timedelta(days=1)).isoformat()})
     f.write_text("\n".join([*rows, ",".join(late[h] for h in head)]) + "\n", encoding="utf-8")
-    done = build(model, db=store, dbt_dir=out, echo=quiet)
+    done = build(model, db=store, dbt_dir=out, echo=quiet, load_time="2099-01-01 09:00:00")
     assert done["records"][("loan", "loans")] == len(rows)  # one more than before
     assert warehouse(out, "SELECT COUNT(*) FROM loan_entities") == [(len(rows),)]
     assert _metric_loans(out, tmp_path) == len(rows)
+    # in the vault at the build's load time, its business date kept
+    assert warehouse(out, "SELECT timezone('UTC', ldts), loaned_on FROM nhl_loan WHERE "
+                     "loan_id = 'L09001'") == [(datetime(2099, 1, 1, 9), date.fromisoformat(
+                         late["loaned_on"]))]  # fmt: skip
+
+
+def test_the_build_refuses_a_load_time_not_after_the_last_load(built, tmp_path, capsys):
+    """Issue #34: with a load time at or before the warehouse's latest load, the high-water
+    mark would skip every row; the build stops before loading, with both times."""
+    model, store, out = _copy_built(built, tmp_path)
+    before = store.read_bytes()
+    args = ["build", str(model), "--db", str(store), "--dbt", str(out), "--load-time",
+            "2026-01-01"]  # fmt: skip
+    assert cli.main(args) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: load: the load time 2026-01-01 00:00:00 is not after the "
+                          "warehouse's latest load (")  # fmt: skip
+    assert err.endswith("give a later --load-time (or none: now); nothing was loaded\n")
+    assert store.read_bytes() == before
+
+
+def test_a_warehouse_from_before_load_times_needs_a_full_refresh(built, tmp_path, capsys):
+    """Issue #34: a warehouse whose load dates were business dates (its satellites have no
+    observed_at) is named, and nothing is loaded; --full-refresh builds a new one from the
+    files, which then takes loads again."""
+    model, store, out = _copy_built(built, tmp_path)
+    con = duckdb.connect(str(out / "warehouse.duckdb"))
+    try:  # the satellites as the old convention built them
+        for s in ("sat_member_members_v0", "sat_member_events_v0"):
+            con.execute(f"ALTER TABLE {s} DROP COLUMN observed_at")
+    finally:
+        con.close()
+    args = ["build", str(model), "--db", str(store), "--dbt", str(out)]
+    assert cli.main(args) == 2
+    assert capsys.readouterr().err == (
+        "error: load: the warehouse warehouse.duckdb was built before load times (issue #34): "
+        "its load dates are business dates, and sat_member_events_v0, sat_member_members_v0 "
+        "have no observed_at; rebuild it from the source files with --full-refresh (the rows "
+        "no longer in the files are not kept); nothing was loaded\n"
+    )
+    done = build(model, db=store, dbt_dir=out, echo=quiet, full_refresh=True)
+    assert done["check"].violations == []
+    assert warehouse(out, "SELECT COUNT(*) FROM sat_member_members_v0 WHERE observed_at IS "
+                     "NULL") == [(0,)]  # fmt: skip
 
 
 def test_m5_a_corrected_loan_is_counted_once_and_builds_again(built, tmp_path):

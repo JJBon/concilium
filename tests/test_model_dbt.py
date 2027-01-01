@@ -195,11 +195,22 @@ def vault_rows(out: Path, table: str, key: str) -> set[tuple]:
         con.close()
 
 
+def gaps(out: Path, model: Path) -> list[str]:
+    from concilium.build import vault_gaps
+
+    con = duckdb.connect(str(out / "warehouse.duckdb"), read_only=True)
+    try:
+        con.execute(f"SET file_search_path = '{out.resolve().as_posix()}'")
+        return vault_gaps(con, load_model(model))
+    finally:
+        con.close()
+
+
 def test_a_back_dated_row_is_loaded_at_its_load_time(packages, tmp_path):
     """Issue #34: the load date is the load time and the high-water mark is on. A member's
     version and a loan dated before what is loaded, in a second load, are loaded (at the second
     load's time, their observed_at kept): the history on business time changes, the one on
-    load time keeps every earlier row, and a third load adds nothing."""
+    load time keeps every earlier row, and nothing staged is missing from the vault."""
     out = project(tmp_path, packages)
     lib = tmp_path / "library"
     assert not [f for f in (out / "models").rglob("*.sql") if "disable_hwm" in f.read_text()]
@@ -232,10 +243,28 @@ def test_a_back_dated_row_is_loaded_at_its_load_time(packages, tmp_path):
     assert count(out, AS_OF.format(member="M0012", day="2026-01-01")) == current["phone"]
     before = AS_OF.format(member="M0012", day="2025-05-01")
     assert count(out, f"SELECT COUNT(*) FROM ({before})") == 0  # not yet known
-    # the same files again add nothing
+    # the load skipped nothing; the same files again add nothing
+    assert gaps(out, lib / "model.toml") == []
     loaded(out, "2026-12-03 09:00:00")
     assert vault_rows(out, "sat_member_members_v0", "hk_member_h") == sat_after
     assert vault_rows(out, "nhl_loan", "hk_loan_l") == loans_after
+    assert gaps(out, lib / "model.toml") == []
+
+
+def test_a_load_time_before_the_last_load_skips_rows_and_the_check_says_so(packages, tmp_path):
+    """Why concilium build refuses a load time not after the warehouse's latest: with it, the
+    high-water mark skips the new rows, and the vault check counts what is missing."""
+    out = project(tmp_path, packages)
+    lib = tmp_path / "library"
+    loaded(out, "2026-11-30 09:00:00")
+    append(lib / "members.csv", phone="020 7946 0998", updated_at="2026-11-29 08:00:00")
+    append(lib / "loans.csv", loan_id="L09002", loaned_on="2026-11-29")
+    loaded(out, "2026-11-01 09:00:00")  # dbt alone does not refuse it
+    assert gaps(out, lib / "model.toml") == [
+        "satellite 'member_members': 1 version staged from members is not in "
+        "sat_member_members_v0 (the load skipped it)",
+        "link 'loan': 1 hash key staged from loans is not in nhl_loan (the load skipped it)",
+    ]
 
 
 def test_the_reconciled_links_carry_concilium_s_stable_ids(packages, tmp_path):
