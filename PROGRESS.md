@@ -13,6 +13,40 @@ A short log of what is done and what is next. Newest first.
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
 
+## 2027-01-01: information marts generated (#41, piece 3)
+
+`model generate` now writes each accepted mart as a dbt model in `models/marts/` (with an
+export, like the golden satellites): `dim_<name>`, one row per stable entity id (type 1: its
+current golden row; type 2: every golden row, with `valid_from`, `valid_to`), with the hub's
+business key and the projected columns; `fct_<name>`, one row per link row, with the stable
+entity id of each hub it joins named by role (`member_entity_id`) and the projected columns.
+Views by default, `materialized = "table"` to rebuild a table at each build; `incremental` is
+refused until the change set (#32). Each mart enforces its contract (columns and types from the
+ontology) and carries `meta.concilium` on every column; its tests are the key (unique, not
+null; type 2 with `valid_from`), a `relationships` test from each role to its dimension, and
+the link's `one_row_per` as uniqueness when the fact projects it.
+
+The business key a dimension shows is chosen by the hub's own survivorship
+(`source_precedence`, then `most_recent`, compared in the hub's normal form): a hub with no
+satellite keeps it as its golden value; a hub with satellites gets
+`models/reconciled/<hub>_business_key`, from its sources and the export's `<hub>__entities`
+(new in the export's sources), since making the key a golden attribute would change every
+loaded store's entity definition. Facts reference a type 2 dimension by entity id only: the
+consumer joins as of a time, since the dimension's dates are processing time.
+
+Every mart is a versioned dbt model (`dim_member_v1`); `concilium-generated.json` records each
+version's contract. A change to a mart's columns or types adds version n + 1 beside the old
+one, which keeps its columns (cast back to the recorded type) and gets a deprecation date 90
+days on (`--deprecation-days`), in UTC with its offset; the next generate after it removes it,
+`--retire` removes it earlier. `model check --dbt` compares each version, column and test with
+what the generator writes (hand edits, extra or missing marts, removed tests or contracts are
+named), and with the warehouse each built relation with its contract (`concilium build` always
+does). The build also compares each dimension's entities with the engine's and each fact's rows
+with its link's. The marts count as generated elements: a draft nobody accepted says 36
+elements not accepted, as `model check` does. MQ15 says which versions implement each mart.
+The library now gives 40 models with an export (lesson 14 updated). MetricFlow stays on the
+semantic views (piece 4 moves it).
+
 ## 0.2.0a1 (2027-01-01): the first release on PyPI
 
 The first real release (PyPI had only a name placeholder, 0.0.1a0; 0.1.0a1 was prepared but never
