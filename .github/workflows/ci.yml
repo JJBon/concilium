@@ -102,6 +102,7 @@ jobs:
         run: >-
           pytest -q -rs tests/test_model_generate.py tests/test_model_dbt.py
           tests/test_dbt_check.py tests/test_semantic_layer.py tests/test_marts_generate.py
+          tests/test_marts_semantic.py
           tests/test_tutorial.py
 
   dbt-floor:  # the dbt extra at the DuckDB floor: dbt-duckdb installs with duckdb 1.1
@@ -153,6 +154,7 @@ jobs:
         run: >-
           pytest -q -rs tests/test_model_generate.py tests/test_model_dbt.py
           tests/test_dbt_check.py tests/test_semantic_layer.py tests/test_marts_generate.py
+          tests/test_marts_semantic.py
           tests/test_tutorial.py
 
   wheel:
