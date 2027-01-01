@@ -22,6 +22,7 @@ brackets.
 | **confirmed, proposed** | A record's status. Confirmed: someone checked it, or the source is trusted. Proposed: nobody checked it yet. [1, 7] |
 | **conflict** | Values for one attribute that still differ after every survivorship rule has run. A person decides. [8] |
 | **correction** | A record that says another record's value was wrong (the `corrects` column). [7] |
+| **data vault** | A way to model a warehouse that keeps every source row: hubs (the business keys of a kind of thing), links (how things relate) and satellites (their details over time). Nothing is overwritten; history is insert-only. [14] |
 | **decided_by** | The person who made a decision. The engine refuses a decision without one. [8] |
 | **decision** | A person's answer to a steward queue item, kept with who decided and the question shown. [8] |
 | **entity** | The real thing in the world that records are about: here, one business. [1] |
@@ -34,6 +35,7 @@ brackets.
 | **fuzzy matching** | Comparing how alike two values are ("Gorse Hil" and "Gorse Hill") instead of asking whether they are equal. The engine does it with a trained Splink model (lesson 5). [5] |
 | **glue** | One ambiguous record that matches two different entities and, through a chain, merges them. [6] |
 | **golden record** | The traditional idea of one single "best" record per entity. This engine builds several views instead. [9] |
+| **Graph-Governed Data Vault** | Concilium's modelling approach, built for agents: a standard data vault whose business vault is where records are reconciled into stable entities, with marts and metrics generated from the model, and a knowledge graph (the ontology) that defines what each thing means and checks every layer. An agent can rely on the graph's rules instead of reading SQL. In a traditional data vault the master data comes from a separate MDM system. [14] |
 | **guard** | The engine's rule that only a person may resolve a queue item, and the question shown is recorded. A model may only propose; an agent never records a person's answer: the person types `concilium decide` themselves. [8] |
 | **incremental mode** | Adding one new record and recomputing only the entity it touches. Gives the same result as batch mode. [1] |
 | **ingest** | Feeding new records in as they arrive, a small batch at a time (`concilium ingest`), each batch in one transaction. [13] |
@@ -59,6 +61,7 @@ brackets.
 | **RDF** | A standard way to write facts as a graph of subject, link, object. The engine exports lineage as RDF. [10] |
 | **recall** | Of the pairs the engine should have joined, the share it found. [11] |
 | **record** | One row that one system holds about something. [1] |
+| **same-as link** | In a traditional data vault, a table that maps each duplicate business key to one chosen master key. Concilium's stable entity ids and id crosswalk do this job, and survive merges and splits. [14] |
 | **SHACL, shape** | A W3C language for rules the data must obey; a shape is one such rule. A SHACL check reports what breaks. [10] |
 | **source** | The system a record came from: here `registry`, `crm`, `invoicing`. [1] |
 | **source precedence** | The survivorship rule where the most trusted source wins, in the order given in the entity definition. [7] |
