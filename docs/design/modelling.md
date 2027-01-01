@@ -24,6 +24,31 @@ consumers outside the semantic layer are generated from the model (section 15).
 The idea follows "MDM as code": the model, the rules and the decisions are files and tables the user
 owns, versioned and reviewed like code, on the compute they already have.
 
+### Name: the Graph-Governed Data Vault
+
+Decided 2027-01-01. The approach is called a **Graph-Governed Data Vault**, always written out (no
+acronym). It is built for agents: through MCP, an agent reasons over the knowledge graph (the model,
+the lineage, the generated dbt and MetricFlow layer) rather than reading SQL, and relies on the graph's
+fixed rules, the Data Vault and dimensional conventions that the shapes check at every build. Context
+flows from the ontology to the data. The structure is standard Data Vault 2.0; its business vault is
+where records are reconciled. The tools for agents to query the graph are issue #46.
+
+| | Traditional Data Vault 2.0 | Graph-Governed Data Vault (Concilium) |
+|---|---|---|
+| Raw vault | insert-only hubs, links, satellites; a hub is the distinct list of business keys, loaded as the sources have them | the same (datavault4dbt) |
+| Master data | a separate MDM system, loaded into the vault as one more source (Linstedt and Olschimke, *Building a Scalable Data Warehouse with Data Vault 2.0*, ch. 9) | the MDM runs inside the vault: matching (rules, Splink), clustering, survivorship, the steward queue, decisions with lineage |
+| Duplicates | a same-as link maps each duplicate key to a master key chosen for reporting; dimensions are built from it (ibid.) | a stable entity id, not one of the keys, which survives merges, splits and revised decisions; the id crosswalk and `<link>_entities` play the same-as link's part |
+| Survivorship | a business rule in computed satellites, not prescribed | declared rules, with conflicts to a person; golden satellites keep the reconciled view's history |
+| Marts | information marts from the business vault, by hand or by a tool | generated from the accepted model (section 15) |
+| Checks | data tests | one ontology, accepted by a person, checks the model and every generated dbt and MetricFlow artifact (section 7) |
+
+| Agents | not addressed | read the knowledge graph through MCP, and get no answer from a graph that fails its shapes (#46) |
+
+So the structure stays Data Vault 2.0; what differs is that the business vault is a governed
+reconciliation layer, and that the graph is the contract agents read. "Data Vault" is used here as the name of the public modelling method (released
+in 2000 as a public-domain method); Concilium is not affiliated with its author or the Data Vault
+Alliance.
+
 ## 2. Competency questions
 
 Following the method of writing questions before the model and tracing every element to one (Ontology
