@@ -15,7 +15,7 @@ as the engine's own tests do. Made-up data; nothing prints a value.
 
 import json
 import shutil
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -435,15 +435,17 @@ def _metric_loans(out: Path, tmp: Path) -> int:
 
 
 def test_m5_a_back_dated_loan_is_counted(built, tmp_path):
-    """M5 (p02): a loan dated before the latest loaded one reaches the metrics: the vault's
+    """M5 (p02): a loan dated before every loaded one reaches the metrics: the vault's
     high-water mark is off, so a late row is added by its hash key, and the build compares the
     engine's records with the warehouse's."""
     model, store, out = _copy_built(built, tmp_path)
     f, rows = _loans(model)
     head = rows[0].split(",")
     late = dict(zip(head, rows[1].split(","), strict=True))
-    late.update({"loan_id": "L09001", "loaned_on": min(r.split(",")[head.index("loaned_on")]
-                                                       for r in rows[1:])})  # fmt: skip
+    # a day before every loaded loan: a copy of a loan on its own day would be a second row of
+    # one member, item and day, which the link's one_row_per refuses (#40)
+    first = min(date.fromisoformat(r.split(",")[head.index("loaned_on")]) for r in rows[1:])
+    late.update({"loan_id": "L09001", "loaned_on": (first - timedelta(days=1)).isoformat()})
     f.write_text("\n".join([*rows, ",".join(late[h] for h in head)]) + "\n", encoding="utf-8")
     done = build(model, db=store, dbt_dir=out, echo=quiet)
     assert done["records"][("loan", "loans")] == len(rows)  # one more than before
