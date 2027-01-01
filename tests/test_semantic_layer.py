@@ -155,6 +155,57 @@ def test_metricflow_answers_the_metric_questions(built, tmp_path):
     assert f"{sum(Decimal(r['late_fees']) for r in q4):.2f}" == key["Q4"]["total"]
 
 
+BEFORE = json.loads((Path(__file__).parent / "fixtures" / "library-metrics-before-marts.json")
+                    .read_text(encoding="utf-8"))  # fmt: skip
+
+
+def _number(x: str | None) -> str | None:
+    """A metric value as MetricFlow prints it, compared to 6 decimal places."""
+    return None if x in (None, "") else f"{Decimal(x):.6f}"
+
+
+def _answers(rows: list[dict], group: str | None) -> dict:
+    return {(r[group] if group else "total"): tuple(_number(r[m]) for m in METRICS)
+            for r in rows}  # fmt: skip
+
+
+def _engine_answers(out: Path, library: Path, group: str | None) -> dict:
+    """Each metric as the engine gives it, without dbt or MetricFlow: the loans of loans.csv,
+    each with the stable entity ids the engine resolved its member and item to (the export's
+    loan__references), and a member's name as the engine reconciled it (its golden view)."""
+    by = {None: "'total'", "metric_time__month": "strftime(date_trunc('month', CAST(l.loaned_on "
+          "AS DATE)), '%Y-%m-%d %H:%M:%S')", "member": "m.entity_id", "item": "i.entity_id",
+          "member__name": "g.name"}[group]  # fmt: skip
+    sql = f"""
+        SELECT {by} AS k, COUNT(l.loan_id), AVG(CAST(l.days AS INTEGER)),
+               SUM(CAST(l.late_fee AS DECIMAL(8, 2)))
+        FROM read_csv(?, all_varchar = true) AS l
+        LEFT JOIN x.loan__references AS m ON m.record_id = l.loan_id AND m.field = 'member_ref'
+        LEFT JOIN x.loan__references AS i ON i.record_id = l.loan_id AND i.field = 'item_code'
+        LEFT JOIN x.member__golden_current AS g ON g.entity_id = m.entity_id AND g.valid_to IS NULL
+        GROUP BY 1"""
+    con = duckdb.connect()
+    try:
+        con.execute(f"ATTACH '{out / EXPORT_NAME}' AS x (READ_ONLY)")
+        got = con.execute(sql, [str(library / "loans.csv")]).fetchall()
+    finally:
+        con.close()
+    return {k: (_number(str(n)), _number(str(avg)), _number(str(fee))) for k, n, avg, fee in got}
+
+
+@pytest.mark.parametrize("group", [None, "metric_time__month", "member", "item", "member__name"])
+def test_every_metric_gives_the_numbers_it_gave_before_the_marts(built, tmp_path, group):
+    """Issue #41, piece 4: the metrics are computed from the information marts now (fct_loan_v1
+    and its dimensions), and give the same numbers as on the semantic views before, for every
+    metric, in total and by each grouping (BEFORE, recorded from the earlier project), and the
+    numbers the engine gives (the export and the source file, no dbt)."""
+    tmp, out, _, _ = built
+    args = ["--metrics", ",".join(METRICS), *(["--group-by", group] if group else [])]
+    now = _answers(mf_rows(out, tmp_path / "now.csv", *args), group)
+    assert now == _answers(BEFORE[group or "total"], group)
+    assert now == _engine_answers(out, tmp / "library", group)
+
+
 def test_mq04_names_the_metricflow_metric_of_each_metric(built):
     tmp, out, model, _ = built
     g = joined_graph(load_model(model), out)
