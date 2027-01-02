@@ -846,7 +846,7 @@ def _open_metrics(settings: Settings):
 
         return MetricService.open(settings.dbt, settings.model)
     except ImportError as e:
-        raise ValueError(f"--dbt: reading metrics needs pip install 'concilium[dbt]' ({e})") from e
+        raise ValueError(f"--dbt: {e}") from e
 
 
 def _metric_tools(server: MCPServer, svc, ro: ToolAnnotations) -> None:

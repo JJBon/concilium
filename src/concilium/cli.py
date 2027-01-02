@@ -822,8 +822,7 @@ def _metrics(args) -> int:
     try:
         svc = MetricService.open(Path(args.dbt), Path(args.model) if args.model else None)
     except ImportError as e:
-        print(f"error: reading metrics needs MetricFlow: pip install 'concilium[dbt]' ({e})",
-              file=sys.stderr)  # fmt: skip
+        print(f"error: {e}", file=sys.stderr)
         return 2
     except (ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)

@@ -133,6 +133,14 @@ class MetricService:
         replace it."""
         from .model_dbt import MARKER
 
+        try:
+            import dbt_metricflow  # noqa: F401
+            import metricflow  # noqa: F401
+            import yaml  # noqa: F401
+        except ImportError as e:
+            raise ImportError(
+                f"reading metrics needs MetricFlow: pip install 'concilium[dbt]' ({e})"
+            ) from e
         dbt_dir = Path(dbt_dir)
         if not (dbt_dir / MARKER).is_file():
             raise ValueError(
