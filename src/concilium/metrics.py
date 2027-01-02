@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import difflib
 import json
-import os
 import re
 import threading
 from dataclasses import dataclass, field, replace
@@ -117,7 +116,7 @@ class MetricService:
 
     @classmethod
     def open(
-        cls, dbt_dir: Path, model: Path | None = None, *, keep_open: bool | None = None
+        cls, dbt_dir: Path, model: Path | None = None, *, keep_open: bool = False
     ) -> MetricService:
         """Open a build: its MetricFlow semantic manifest and its warehouse, read-only.
 
@@ -127,9 +126,11 @@ class MetricService:
         data directory, ``var('concilium_data')``, and the file name in its header); when none
         is found, everything is refused as when the check fails.
 
-        ``keep_open``: hold the warehouse open between queries (default: yes, but on Windows,
-        where an open file cannot be replaced and ``concilium build`` would fail to swap in its
-        new warehouse; there it is opened for the queries that run and closed after them)."""
+        ``keep_open``: hold the warehouse open between queries (about 1.5 ms a query instead of
+        17 on the library example, one query at a time; queries running at once share one
+        opening either way). Off by default: while the file is open, no other program can open
+        it for writing (``mf query``, ``dbt``), and on Windows ``concilium build`` cannot
+        replace it."""
         from .model_dbt import MARKER
 
         dbt_dir = Path(dbt_dir)
@@ -138,9 +139,7 @@ class MetricService:
                 f"{dbt_dir} is not a generated dbt project (no {MARKER}): run concilium model "
                 "generate, then concilium build"
             )
-        if keep_open is None:
-            keep_open = os.name != "nt"
-        return cls(dbt_dir, model, keep_open)
+        return cls(dbt_dir, model, bool(keep_open))
 
     @property
     def build(self) -> str:
@@ -738,11 +737,14 @@ class _Build:
         if "{{" in rest or "{%" in rest or "{#" in rest:
             raise MetricRefused("a filter holds references as {{ Dimension('name') }} only")
         try:
-            tree = sqlglot.parse_one(rest, read=self.dialect)
+            trees = [x for x in sqlglot.parse(rest, read=self.dialect) if x is not None]
         except sqlglot.errors.ParseError as e:
             raise MetricRefused(
                 f"the filter cannot be read: {str(e).splitlines()[0][:200]}"
             ) from None
+        if len(trees) != 1 or type(trees[0]).__name__ == "Block":
+            raise MetricRefused("a filter is one condition (no ; and no second statement)")
+        tree = trees[0]
         for node in tree.walk():
             node = node[0] if isinstance(node, tuple) else node
             kind = type(node).__name__
