@@ -316,7 +316,9 @@ class Engine:
     def _ensure_golden(self, read_only: bool) -> None:
         """Each view's golden satellite. A store that has entities but no satellite yet (made
         before them) gets one row per entity, valid from now; one whose columns differ (a
-        changed definition, being rebuilt) keeps its history in the columns both have."""
+        changed definition, being rebuilt, or a store made before business time) keeps its
+        history in the columns both have (the business times of a row made before them are
+        empty until its entity is next recomputed)."""
         layout = sql.golden_layout(self.et)
         empty = "SELECT " + ", ".join(f"CAST(NULL AS {t}) AS {quote_ident(c)}" for c, t in layout)
         for view, table in self.golden_tables.items():
@@ -330,7 +332,7 @@ class Engine:
                 if self.db.query(f"SELECT 1 AS x FROM {self.t.entities} LIMIT 1"):
                     self._open_golden(view, sql.golden_rows(
                         self.et, view, self.t.values, self.t.lineage, self.t.entities
-                    ), _now())  # fmt: skip
+                    ), _now(), business=False)  # fmt: skip
                 continue
             have = self.db.columns(table)
             if read_only or have == [c for c, _ in layout]:
@@ -363,11 +365,15 @@ class Engine:
             cols.append(f"{expr} AS {quote_ident(c)}")
         return ", ".join(cols)
 
-    def _open_golden(self, view: str, rows_sql: str, now: datetime) -> None:
+    def _open_golden(self, view: str, rows_sql: str, now: datetime, *, business: bool = True
+                     ) -> None:  # fmt: skip
+        """Insert the rows, valid (held) from now. ``business``: the rows have their business
+        times (``sql.business_history``); otherwise they are left empty (not known)."""
         cols = [c for c, _ in sql.golden_layout(self.et)]
         stamp = f"CAST({quote_literal(now.isoformat(sep=' '))} AS TIMESTAMP)"
+        empty = {"valid_to", *(() if business else sql.BUSINESS_TIMES)}
         pick = ", ".join(
-            stamp if c == "valid_from" else "CAST(NULL AS TIMESTAMP)" if c == "valid_to"
+            stamp if c == "valid_from" else "CAST(NULL AS TIMESTAMP)" if c in empty
             else f"n.{quote_ident(c)}"
             for c in cols
         )  # fmt: skip
@@ -721,11 +727,19 @@ class Engine:
                 "x WHERE record_id NOT IN (SELECT record_id FROM tmp_touch)",
             )
         self._note_dangling("tmp_new")
+        # a version that arrives late changes no current value, but its entity's business
+        # history: the entity is recomputed (the rest comes out as it was)
+        late = (
+            " UNION SELECT record_id FROM tmp_versions_new WHERE record_id IN (SELECT record_id "
+            f"FROM {self.t.entities})"
+            if self.et.versions
+            else ""
+        )
         self._table(
             "tmp_scope_ids",
             f"SELECT record_id FROM tmp_touch UNION SELECT e.record_id FROM {self.t.entities} e "
             f"WHERE e.entity_id IN (SELECT entity_id FROM {self.t.entities} WHERE record_id IN "
-            "(SELECT record_id FROM tmp_touch))",
+            f"(SELECT record_id FROM tmp_touch{late}))",
         )
         self._close_scope()
         self._recompute(now, full=False)
@@ -1211,9 +1225,12 @@ class Engine:
         self._golden(now, full=full)
 
     def _golden(self, now: datetime, *, full: bool) -> None:
-        """Move each view's golden satellite on: the current row of an entity in scope ends
-        now if the entity is gone (merged away, or not reloaded) or anything in it changed,
-        and the entity's new row starts now.
+        """Move each view's golden satellite on: the rows Concilium holds of an entity in scope
+        (its business history as known until now) end now if the entity is gone (merged away,
+        or not reloaded) or the row is no longer in its business history, and the rows of its
+        business history that it did not hold start now (``sql.golden_layout``). A row of the
+        past that did not change is kept as it is, so a late record changes the business
+        history without touching what was held before.
 
         The satellites' time never goes backwards: a ``now`` that is not later than their
         latest change (a caller's ``now`` in the past, a clock stepped back, or two operations
@@ -1243,22 +1260,26 @@ class Engine:
             else "entity_id IN (SELECT entity_id FROM tmp_old_entities UNION SELECT entity_id "
             "FROM tmp_entities)"
         )
+        history = self._business_history()
         for view, table in self.golden_tables.items():
-            self._table(
-                "tmp_gold_new",
-                sql.golden_rows(self.et, view, "tmp_values", "tmp_lineage", "tmp_entities"),
-            )
+            self._table("tmp_gold_new", history[view])
             self._table("tmp_gold_cur", f"SELECT * FROM {table} WHERE valid_to IS NULL AND {scope}")
             self._table(
                 "tmp_gold_end",
-                f"SELECT * FROM tmp_gold_cur c WHERE NOT EXISTS (SELECT 1 FROM tmp_gold_new n "
-                f"WHERE {same})",
+                f"SELECT *, NOT EXISTS (SELECT 1 FROM tmp_gold_new n WHERE {same}) AS _ends FROM "
+                "tmp_gold_cur c WHERE entity_id IN (SELECT entity_id FROM tmp_gold_cur c WHERE "
+                f"NOT EXISTS (SELECT 1 FROM tmp_gold_new n WHERE {same}))",
             )
+            # the rows held of an entity with a row that ends: written again, the ones that end
+            # with valid_to now, the others as they were
             db.delete_where(
                 table,
                 "valid_to IS NULL AND entity_id IN (SELECT entity_id FROM tmp_gold_end)",
             )
-            ended = ", ".join(stamp if c == "valid_to" else quote_ident(c) for c in cols)
+            ended = ", ".join(
+                f"CASE WHEN _ends THEN {stamp} END" if c == "valid_to" else quote_ident(c)
+                for c in cols
+            )
             db.insert_select(table, f"SELECT {ended} FROM tmp_gold_end", columns=cols)
             self._open_golden(
                 view,
@@ -1266,6 +1287,63 @@ class Engine:
                 f"WHERE {same})",
                 now,
             )
+
+    def _business_history(self) -> dict[str, str]:
+        """The business history of every entity in tmp_entities, per view (a SELECT each, over
+        working tables): survivorship, the decisions in force and the lineage at each business
+        instant of the entity (``sql.business_points``), as ``_recompute`` runs them now."""
+        et, db = self.et, self.db
+        cols = sql.record_columns(et)
+        qcols = ", ".join(quote_ident(c) for c in cols)
+        versions = "tmp_scope"
+        if et.versions:  # every version of the records in scope (a record kept before: itself)
+            v = self.t.record_versions
+            self._table(
+                "tmp_b_versions",
+                f"SELECT {qcols} FROM {v} WHERE record_id IN (SELECT record_id FROM tmp_scope) "
+                f"UNION ALL SELECT {qcols} FROM tmp_scope s WHERE NOT EXISTS (SELECT 1 FROM {v} "
+                "x WHERE x.record_id = s.record_id)",
+            )
+            versions = "tmp_b_versions"
+        self._table("tmp_b_points", sql.business_points(versions, "tmp_entities"))
+        self._table(
+            "tmp_b_keyed", sql.business_scope(versions, "tmp_entities", "tmp_b_points", cols)
+        )
+        self._table("tmp_b_scope", "SELECT * EXCLUDE (_entity) FROM tmp_b_keyed")
+        self._table("tmp_b_entities", "SELECT record_id, _entity AS entity_id FROM tmp_b_keyed")
+        self._table("tmp_b_surv", sql.survivors(et, "tmp_b_scope", "tmp_b_entities"))
+        self._table("tmp_b_latest", sql.business_decisions("tmp_latest", "tmp_b_points"))
+        self._table(
+            "tmp_b_dclaims",
+            sql.business_decision_claims(self.t.decision_claims, "tmp_latest", "tmp_b_points"),
+        )
+        if db.query("SELECT 1 AS x FROM tmp_b_latest LIMIT 1"):
+            self._table("tmp_b_claims", sql.all_claims(et, "tmp_b_scope", "tmp_b_entities"))
+            db.insert_select(
+                "tmp_b_surv",
+                sql.reopened_claims("tmp_b_surv", "tmp_b_claims", "tmp_b_latest", "tmp_b_dclaims"),
+            )
+        self._table("tmp_b_groups", sql.groups("tmp_b_surv"))
+        self._table(
+            "tmp_b_applied",
+            sql.applied_decisions("tmp_b_groups", "tmp_b_surv", "tmp_b_latest", "tmp_b_dclaims"),
+        )
+        none = f"(SELECT * FROM {self.t.values} WHERE FALSE)"  # changed_at is not golden
+        self._table(
+            "tmp_b_values",
+            sql.view_values(et, "tmp_b_surv", "tmp_b_groups", "tmp_b_applied", none, "NULL"),
+        )
+        self._table(
+            "tmp_b_lineage", sql.business_lineage(sql.lineage(et, "tmp_b_surv", "tmp_b_values"))
+        )
+        return {
+            view: sql.business_history(
+                et,
+                sql.golden_rows(et, view, "tmp_b_values", "tmp_b_lineage", "tmp_b_entities"),
+                "tmp_b_points",
+            )
+            for view in self.golden_tables
+        }
 
     def _cluster(self, now: datetime, *, full: bool) -> None:
         """Cluster the scope (union-find over the edges) and give each cluster its stable id
@@ -1609,30 +1687,46 @@ class Engine:
         entity_id: str | None = None,
         *,
         as_of: datetime | None = None,
+        business_at: datetime | None = None,
         history: bool = False,
     ) -> list[dict[str, Any]]:
-        """Rows of the view's golden satellite (``<type>__golden_<view>``): by default each
-        entity's current row; ``as_of``: the rows valid at that time (the engine's time);
-        ``history``: every row. With ``entity_id``, that entity only: for the current row an
-        old id (an alias) finds the entity that absorbed it; for history, its own rows."""
+        """Rows of the view's golden satellite (``<type>__golden_<view>``), which keeps two
+        times (``sql.golden_layout``): by default each entity's current row.
+
+        ``business_at``: the row true at that business instant (at the sources), as Concilium
+        holds it now; ``as_of``: as Concilium held it at that processing instant (the engine's
+        time), the current row then, or with ``business_at`` the row it held true at that
+        business instant; ``history``: every row, of both times. With ``entity_id``, that
+        entity only: for the current row an old id (an alias) finds the entity that absorbed
+        it; for history, its own rows."""
         if view not in self.golden_tables:
             raise ValueError(
                 f"{self.et.name} has no view {view!r}; its views are {', '.join(self.golden_tables)}"
             )
         table = self.golden_tables[view]
+
+        def at(t: datetime) -> str:
+            return f"CAST({quote_literal(t.isoformat(sep=' '))} AS TIMESTAMP)"
+
         where = []
-        if as_of is not None:
-            t = f"CAST({quote_literal(as_of.isoformat(sep=' '))} AS TIMESTAMP)"
-            where.append(f"valid_from <= {t} AND (valid_to IS NULL OR valid_to > {t})")
-        elif not history:
-            where.append("valid_to IS NULL")
+        if not history:
+            if as_of is not None:
+                t = at(as_of)
+                where.append(f"valid_from <= {t} AND (valid_to IS NULL OR valid_to > {t})")
+            else:
+                where.append("valid_to IS NULL")
+            if business_at is not None:
+                b = at(business_at)
+                where.append(f"business_from <= {b} AND (business_to IS NULL OR business_to > {b})")
+            else:
+                where.append("business_to IS NULL")
         if entity_id is not None:
-            if as_of is None and not history:
+            if as_of is None and business_at is None and not history:
                 entity_id = self.current_id(entity_id) or entity_id
             where.append(f"entity_id = {quote_literal(entity_id)}")
         return self.db.query(
             f"SELECT * FROM {table} WHERE {' AND '.join(where) or 'TRUE'} "
-            "ORDER BY entity_id, valid_from"
+            "ORDER BY entity_id, valid_from, business_from NULLS FIRST"
         )
 
     def lineage(self, view: str, entity_id: str, attribute: str) -> list[str]:
@@ -2325,7 +2419,7 @@ class Engine:
                     f"SELECT record_id, observed_at FROM {self.t.record_versions}"
                 )
             ]
-        for table in self.golden_tables.values():  # the current rows, without their times
+        for table in self.golden_tables.values():  # the rows held now, with business time only
             out[table] = [
                 tuple(tuple(x) if isinstance(x, list) else x for x in r.values())
                 for r in self.db.query(

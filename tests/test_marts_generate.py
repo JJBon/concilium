@@ -260,7 +260,8 @@ def test_the_marts_are_built_with_one_row_per_entity_and_per_link_row(built):
                                                                     "item_entity_id"]  # fmt: skip
     # the mart is the golden view, projected: the same values as sat_member_golden's current rows
     same = ("SELECT COUNT(*) FROM dim_member_v1 d JOIN sat_member_golden g USING (entity_id) "
-            "WHERE g.valid_to IS NULL AND d.name IS NOT DISTINCT FROM g.name "
+            "WHERE g.valid_to IS NULL AND g.business_to IS NULL "
+            "AND d.name IS NOT DISTINCT FROM g.name "
             "AND d.joined_on IS NOT DISTINCT FROM g.joined_on")  # fmt: skip
     assert rows(wh, same) == [(entities["member"],)]
 
@@ -429,7 +430,7 @@ def _business_key_is_the_survivor(tmp: Path, out: Path) -> None:
         entity = dict(con.execute("SELECT record_id, entity_id FROM x.member__entities").fetchall())
         shown = dict(
             con.execute(
-                "SELECT entity_id, email FROM dim_member_v1 WHERE valid_to IS NULL"
+                "SELECT entity_id, email FROM dim_member_v1 WHERE business_to IS NULL"
             ).fetchall()
         )
     finally:
@@ -478,10 +479,10 @@ def _business_key_is_the_survivor(tmp: Path, out: Path) -> None:
 
 @pytest.mark.dbt
 def test_type2_table_and_a_second_version_build(packages, tmp_path):
-    """A type 2 dimension (a row per golden row, keyed by entity id and valid_from) whose key
-    is not personal (so it shows the survivor), a fact built as a table, and, after a model
-    change, version 2 beside version 1: both built, the fact's relationships test against the
-    latest."""
+    """A type 2 dimension (a row per period of each entity's business history, keyed by entity
+    id and business_from) whose key is not personal (so it shows the survivor), a fact built as
+    a table, and, after a model change, version 2 beside version 1: both built, the fact's
+    relationships test against the latest."""
     lib = tmp_path / "library"
     path = accept(lib)
     edit(path, lambda d: section(d, "hubs", "member").pop("personal"))
@@ -493,23 +494,33 @@ def test_type2_table_and_a_second_version_build(packages, tmp_path):
     done = build(path, db=tmp_path / "store.duckdb", dbt_dir=out, echo=quiet)
     wh = out / "warehouse.duckdb"
     cols = [c for c, *_ in rows(wh, "DESCRIBE dim_member_v1")]
-    assert cols[:4] == ["entity_id", "valid_from", "valid_to", "email"]
+    assert cols[:5] == ["entity_id", "business_from", "business_to", "known_from", "email"]
     _business_key_is_the_survivor(tmp_path, out)
-    n, current = rows(wh, "SELECT COUNT(*), COUNT(DISTINCT entity_id) FILTER (WHERE valid_to "
+    n, current = rows(wh, "SELECT COUNT(*), COUNT(DISTINCT entity_id) FILTER (WHERE business_to "
                           "IS NULL) FROM dim_member_v1")[0]  # fmt: skip
-    assert current == done["load"]["member"]["entities"] and n >= current
-    assert rows(wh, "SELECT COUNT(*) FROM (SELECT entity_id, valid_from FROM dim_member_v1 "
+    assert current == done["load"]["member"]["entities"] and n > current
+    assert rows(wh, "SELECT COUNT(*) FROM (SELECT entity_id, business_from FROM dim_member_v1 "
                     "GROUP BY ALL HAVING COUNT(*) > 1)") == [(0,)]  # fmt: skip
+    # the periods of each entity follow one another, with no gap and no overlap
+    assert rows(wh, "SELECT COUNT(*) FROM (SELECT business_to, LEAD(business_from) OVER (PARTITION "
+                    "BY entity_id ORDER BY business_from) AS nxt FROM dim_member_v1) x WHERE "
+                    "business_to IS DISTINCT FROM nxt") == [(0,)]  # fmt: skip
     kinds = dict(rows(wh, "SELECT table_name, table_type FROM information_schema.tables"))
     assert kinds["fct_loan_v1"] == "BASE TABLE" and kinds["dim_member_v1"] == "VIEW"
     # MetricFlow's slowly changing dimension: by the entity every loan counts; by an attribute,
-    # a loan joins the version valid at its date, and the versions are processing time (from
-    # the first build on), so the library's loans, dated before it, find none (docs/modelling.md)
+    # a loan joins the version true at its date (business time, issue #34): each loan is under
+    # its member's email, but for the few dated before any source said anything of the member
+    # (no version was true then), which are under none. The same numbers from the export alone
+    # are in tests/test_semantic_layer.py
     by = mf_rows(out, tmp_path / "by.csv", "--metrics", "loans_per_month", "--group-by", "member")
     assert sum(int(r["loans_per_month"]) for r in by) == 300 and all(r["member"] for r in by)
     attr = mf_rows(out, tmp_path / "attr.csv", "--metrics", "loans_per_month", "--group-by",
                    "member__email")  # fmt: skip
-    assert [(r["member__email"], r["loans_per_month"]) for r in attr] == [("", "300")]
+    got = {r["member__email"]: int(r["loans_per_month"]) for r in attr}
+    (before,) = rows(wh, "SELECT COUNT(*) FROM fct_loan_v1 f WHERE NOT EXISTS (SELECT 1 FROM "
+                         "dim_member_v1 d WHERE d.entity_id = f.member_entity_id AND "
+                         "d.business_from <= f.loaned_on)")[0]  # fmt: skip
+    assert sum(got.values()) == 300 and got.get("", 0) == before < 10 and len(got) > 50
 
     # a change to the fact: version 2 beside version 1 (its metric goes too: no fact projects it)
     def change(d):

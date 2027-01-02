@@ -1,5 +1,7 @@
-"""Golden satellites: one row per stable entity id per change of a view, with typed values,
-statuses, rules, decisions and lineage; valid_from and valid_to are the engine's times."""
+"""Golden satellites: the golden history of each stable entity id, with typed values, statuses,
+rules, decisions and lineage, in two times (issue #34): valid_from and valid_to are the engine's
+(processing time: when Concilium held the row), business_from and business_to the sources'
+(business time: when it was true). The business history is in tests/test_business_time.py."""
 
 import warnings
 from datetime import datetime
@@ -24,6 +26,12 @@ def typed_members(attributes=None, **over):
     return member_type(attributes=attrs, **over)
 
 
+def current_rows(rows):
+    """The rows that were an entity's current row (no business end), over processing time:
+    how Concilium's view of the current value changed."""
+    return [r for r in rows if r["business_to"] is None]
+
+
 def rec(no, email, name, phone=None, joined=None, **kw):
     return {**member(no, email, name, phone, **kw), "joined_on": joined}
 
@@ -41,7 +49,7 @@ def m():
 def test_the_layout_is_documented_and_typed(m):
     assert m.golden_tables == {"current": "member__golden_current"}
     assert m.db.columns("member__golden_current") == [
-        "entity_id", "valid_from", "valid_to",
+        "entity_id", "valid_from", "valid_to", "business_from", "business_to",
         "name", "name__status", "name__rule", "name__decision_id", "name__records",
         "phone", "phone__status", "phone__rule", "phone__decision_id", "phone__records",
         "joined_on", "joined_on__text", "joined_on__status", "joined_on__rule",
@@ -49,6 +57,8 @@ def test_the_layout_is_documented_and_typed(m):
     ]  # fmt: skip
     (row,) = m.golden("current", m.entity_of("1"))
     assert row["valid_from"] == T(1) and row["valid_to"] is None
+    # business time: true at the sources since the record was observed, with no end
+    assert row["business_from"] == datetime(2026, 1, 1) and row["business_to"] is None
     assert str(row["joined_on"]) == "2025-04-01" and row["joined_on__text"] == "2025-04-01"
     assert (row["name"], row["name__status"], row["name__rule"]) == ("Ada Birch", "settled",
                                                                     "agreement")  # fmt: skip
@@ -60,7 +70,7 @@ def test_a_change_ends_the_row_and_starts_a_new_one(m):
     ada = m.entity_of("1")
     m.add_records([rec("2", "ADA@example.org", "Ada Birch", "555 0199", when="2026-02-01")],
                   now=T(2))  # fmt: skip
-    rows = m.golden("current", ada, history=True)
+    rows = current_rows(m.golden("current", ada, history=True))
     assert [(r["valid_from"], r["valid_to"]) for r in rows] == [(T(1), T(2)), (T(2), None)]
     old, new = rows
     assert (old["phone"], new["phone"]) == ("555 0101", "555 0199")
@@ -120,12 +130,14 @@ def test_a_store_made_before_the_satellites_gets_them(tmp_path):
     path = tmp_path / "s.duckdb"
     e = Engine(typed_members(), DuckDBBackend(path))
     e.add_records([rec("1", "ada@example.org", "Ada Birch", joined="2025-04-01")], now=T(1))
-    want = [{k: v for k, v in r.items() if k != "valid_from"} for r in e.golden("current")]
+    times = ("valid_from", "business_from")
+    want = [{k: v for k, v in r.items() if k not in times} for r in e.golden("current")]
     e.db.con.execute("DROP TABLE member__golden_current")
     e.db.con.close()
     again = Engine(typed_members(), DuckDBBackend(path))
     got = again.golden("current")
-    assert [{k: v for k, v in r.items() if k != "valid_from"} for r in got] == want
+    assert [{k: v for k, v in r.items() if k not in times} for r in got] == want
+    assert got[0]["business_from"] is None  # not known until the entity is recomputed
 
 
 def test_a_rebuilt_definition_keeps_the_history_it_can(tmp_path):
@@ -142,14 +154,15 @@ def test_a_rebuilt_definition_keeps_the_history_it_can(tmp_path):
     r.reload(now=T(3))
     rows = r.golden("current", history=True)
     # the kept text casts as the reload does, so the reload changes nothing: no new row
-    assert [(x["valid_from"], x["valid_to"]) for x in rows] == [(T(1), T(2)), (T(2), None)]
+    assert [(x["valid_from"], x["valid_to"]) for x in current_rows(rows)] == [(T(1), T(2)),
+                                                                             (T(2), None)]  # fmt: skip
     assert "joined_on" not in rows[0] and rows[0]["phone"] is None  # "555 0101" is no integer
     assert rows[0]["phone__text"] == "555 0101"  # and its text is kept
     assert rows[-1]["phone__text"] == "555 0102" and rows[-1]["phone"] is None
 
 
 @pytest.mark.parametrize("name", ["valid_from", "valid_to", "Valid_From", "VALID_TO", "Entity_Id",
-                                  "Record_ID"])  # fmt: skip
+                                  "Record_ID", "business_from", "Business_To"])  # fmt: skip
 def test_the_golden_columns_are_reserved_in_any_case(name):
     """Review 3 (p11): an attribute named valid_to was accepted, then every write failed."""
     from concilium.config import ConfigError
@@ -179,7 +192,7 @@ def test_a_rebuilt_datatype_casts_the_history_strictly(tmp_path):
     attrs = {"name": {"survivorship": ["most_recent"]},
              "phone": {"survivorship": ["most_recent"], "datatype": "integer"}}  # fmt: skip
     r = Engine(member_type(attributes=attrs), DuckDBBackend(path), definition_changed="rebuild")
-    rows = r.golden("current", history=True)
+    rows = current_rows(r.golden("current", history=True))
     assert [(x["phone"], x["phone__text"]) for x in rows] == [
         (None, "12.7"),  # not 13
         (12, "12"),
@@ -198,6 +211,8 @@ def test_golden_time_never_goes_backwards():
     e.add_records([rec("2", "a@x.org", "Ann", "2", when="2026-02-09")], now=T(1))  # backwards
     e.add_records([rec("3", "a@x.org", "Ann", "3", when="2026-02-10")], now=T(1))  # again
     rows = e.golden("current", history=True)
+    assert all(r["valid_to"] is None or r["valid_to"] > r["valid_from"] for r in rows)
+    rows = current_rows(rows)
     us = timedelta(microseconds=1)
     assert [(r["valid_from"], r["valid_to"], r["phone"]) for r in rows] == [
         (T(5), T(5) + us, "1"),
@@ -218,11 +233,12 @@ def test_a_store_made_before_the_satellites_opened_read_only_shows_them(tmp_path
     path = tmp_path / "s.duckdb"
     e = Engine(typed_members(), DuckDBBackend(path))
     e.add_records([rec("1", "ada@example.org", "Ada Birch", joined="2025-04-01")], now=T(1))
-    want = [{k: v for k, v in r.items() if k != "valid_from"} for r in e.golden("current")]
+    times = ("valid_from", "business_from")
+    want = [{k: v for k, v in r.items() if k not in times} for r in e.golden("current")]
     e.db.con.execute("DROP TABLE member__golden_current")
     e.db.con.close()
     ro = Engine(typed_members(), DuckDBBackend(path, read_only=True))
-    got = [{k: v for k, v in r.items() if k != "valid_from"} for r in ro.golden("current")]
+    got = [{k: v for k, v in r.items() if k not in times} for r in ro.golden("current")]
     assert got == want
     ro.db.con.close()
     assert not DuckDBBackend(path).has_table("member__golden_current")  # nothing was written

@@ -206,3 +206,37 @@ dbt:fieldName a owl:DatatypeProperty ; rdfs:label "field name"@en ; mdm:answers 
 dbt:fieldValue a owl:DatatypeProperty ; rdfs:label "field value"@en ;
     rdfs:comment "The field's value, normalised (none for an empty one, JSON for a mapping)."@en ;
     mdm:answers "MQ11" .
+
+# Time kinds (issue #34): the columns whose values are instants, by their role, each with the
+# time it is in (mdl:TimeKind, in model.ttl); the check gives each such column its kind when it
+# joins the graphs, and the shapes hold a type 2 dimension's validity window to business time.
+dbt:TimeRole a owl:Class ; rdfs:label "time role"@en ;
+    rdfs:comment "A column role (meta.concilium_role) whose values are instants of one time kind."@en ;
+    mdm:answers "MQ17" .
+dbt:roleName a owl:DatatypeProperty ; rdfs:label "role name"@en ;
+    rdfs:comment "The meta.concilium_role a time role is."@en ; mdm:answers "MQ17" .
+# dbt:timeKind (above) also gives each time role its kind (mdl:BusinessTime or
+# mdl:ProcessingTime), and each column of that role, when the check joins the graphs.
+dbt:validity a owl:DatatypeProperty ; rdfs:label "validity"@en ;
+    rdfs:comment "start or end: the dimension of a semantic model that starts or ends its validity window (MetricFlow's validity_params, a type 2 dimension); MetricFlow joins an event to the row whose window holds the event's time."@en ;
+    mdm:answers "MQ17" .
+dbt:BusinessFromRole a dbt:TimeRole ; rdfs:label "business from"@en ; dbt:roleName "business_from" ;
+    dbt:timeKind mdl:BusinessTime ;
+    rdfs:comment "When a golden row became true at the sources: in a golden satellite, and in a type 2 dimension, where it starts the validity window."@en ;
+    mdm:answers "MQ17" .
+dbt:BusinessToRole a dbt:TimeRole ; rdfs:label "business to"@en ; dbt:roleName "business_to" ;
+    dbt:timeKind mdl:BusinessTime ;
+    rdfs:comment "When a golden row stopped being true at the sources (empty: it still is); it ends a type 2 dimension's validity window."@en ;
+    mdm:answers "MQ17" .
+dbt:ValidFromRole a dbt:TimeRole ; rdfs:label "valid from"@en ; dbt:roleName "valid_from" ;
+    dbt:timeKind mdl:ProcessingTime ;
+    rdfs:comment "When Concilium came to hold a golden row (a golden satellite; a type 2 dimension version made before business time)."@en ;
+    mdm:answers "MQ17" .
+dbt:ValidToRole a dbt:TimeRole ; rdfs:label "valid to"@en ; dbt:roleName "valid_to" ;
+    dbt:timeKind mdl:ProcessingTime ;
+    rdfs:comment "When Concilium stopped holding a golden row (empty: it holds it now)."@en ;
+    mdm:answers "MQ17" .
+dbt:KnownFromRole a dbt:TimeRole ; rdfs:label "known from"@en ; dbt:roleName "known_from" ;
+    dbt:timeKind mdl:ProcessingTime ;
+    rdfs:comment "Since when Concilium holds a row of a type 2 dimension (the golden satellite's valid_from; every row of the dimension is held now)."@en ;
+    mdm:answers "MQ17" .

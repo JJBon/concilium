@@ -1,0 +1,25 @@
+# MQ17 Which time does each history answer?
+# On the model's graph joined with its dbt project (concilium.dbt_check.joined_graph), parsed
+# with an export (issue #34). Each column of the project that holds instants of a history, by
+# its role: the model (?model, ?relation for a mart's version), the column, its time kind
+# (?timeKind: "business time", when a value was true at the sources, what was true on a day; or
+# "processing time", when Concilium held it, what was known on a day) and, when MetricFlow joins
+# on it, the semantic model whose validity window it starts or ends (?semanticModel,
+# ?validity). A golden satellite has both; a type 2 dimension's window is business time, so
+# a metric grouped by its attributes puts each event under the version true at its date.
+# Parameters: ?model (optional)
+PREFIX mdl: <https://w3id.org/concilium/model#>
+PREFIX dbt: <https://w3id.org/concilium/dbt#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT DISTINCT ?model ?relation ?column ?timeKind ?semanticModel ?validity
+WHERE {
+  ?m a dbt:Model ; dbt:name ?model ; dbt:relation ?relation ; dbt:hasColumn ?c .
+  ?c dbt:name ?column ; dbt:timeKind ?k . ?k rdfs:label ?kl .
+  BIND (STR(?kl) AS ?timeKind)
+  OPTIONAL {
+    ?sm a dbt:SemanticModel ; dbt:name ?semanticModel ; dbt:hasDimension ?d .
+    ?d dbt:readsColumn ?c ; dbt:validity ?validity .
+  }
+}
+ORDER BY ?model ?relation ?column

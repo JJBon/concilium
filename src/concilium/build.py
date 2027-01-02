@@ -347,7 +347,10 @@ def _mart_counts(con, m, counts: dict, entities: dict[str, int], dbt_dir: Path) 
         if isinstance(e, Dimension):
             if e.hub not in entities:
                 continue
-            where = "valid_to IS NULL" if e.history == "type2" else "TRUE"
+            # a type 2 version's current rows: no business end (before business time, #34: no
+            # processing end)
+            have = {r[0] for r in con.execute(f"DESCRIBE {rel}").fetchall()}
+            where = next((f"{c} IS NULL" for c in ("business_to", "valid_to") if c in have), "TRUE")
             n = con.execute(
                 f"SELECT COUNT(DISTINCT entity_id) FROM {rel} WHERE {where}"
             ).fetchone()[0]

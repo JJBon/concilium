@@ -215,6 +215,10 @@ def semantic_graph(semantic: dict, manifest: dict | None = None) -> Graph:
             grain = (d.get("type_params") or {}).get("time_granularity")
             if grain:
                 g.add((x, DBT.granularity, Literal(str(grain))))
+            validity = (d.get("type_params") or {}).get("validity_params") or {}
+            for which in ("start", "end"):
+                if validity.get(f"is_{which}"):
+                    g.add((x, DBT.validity, Literal(which)))
             g.add((s, DBT.hasDimension, x))
             dims[d["name"]] = x
         default_time = (sm.get("defaults") or {}).get("agg_time_dimension")
@@ -769,6 +773,26 @@ def _describe_dbt(g: Graph, node) -> str:
     return _describe(g, node)
 
 
+def _time_kinds(g: Graph) -> None:
+    """Each column of a time role its time kind (``dbt:TimeRole`` in dbt.ttl: business time or
+    processing time, issue #34), and the time kinds' names (model.ttl), for the shapes and
+    MQ17."""
+    from .ontology import _parse
+
+    roles = _parse("dbt.ttl")
+    kinds = {}
+    for r in roles.subjects(RDF.type, DBT.TimeRole):
+        kinds[str(roles.value(r, DBT.roleName))] = roles.value(r, DBT.timeKind)
+    for col in list(g.subjects(RDF.type, DBT.Column)):
+        k = kinds.get(str(g.value(col, DBT.role)))
+        if k is not None:
+            g.add((col, DBT.timeKind, k))
+    vocab = _parse("model.ttl")
+    for k in vocab.subjects(RDF.type, MDL.TimeKind):
+        for p, o in vocab.predicate_objects(k):
+            g.add((k, p, o))
+
+
 def join(model: Model, dbt_g: Graph, *, export_layers: bool = True) -> Graph:
     """The model's graph (of the elements a generation takes) joined with the project's (its
     manifest's and its semantic manifest's). With ``export_layers`` the layers built from an
@@ -782,6 +806,7 @@ def join(model: Model, dbt_g: Graph, *, export_layers: bool = True) -> Graph:
     _expected_types(g)
     _expected_semantics(g, model)
     _expected_grains(g, model)
+    _time_kinds(g)
     return g
 
 

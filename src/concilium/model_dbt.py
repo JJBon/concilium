@@ -35,8 +35,10 @@ it holds, per element of the model (docs/modelling.md, "Generating the dbt proje
   snapshot ending at the load date) and ``pit_<hub>_business`` (Concilium's, on business
   time: each satellite's version true from one ``observed_at`` to the next, as ranges
   ``valid_from``, ``valid_to``); with an export, ``sat_<hub>_golden``, the golden
-  satellite: Concilium's reconciled values by **stable entity id**, ``valid_from`` and
-  ``valid_to`` (when Concilium held them) and the records behind each value;
+  satellite: Concilium's reconciled values by **stable entity id**, in two times (``valid_from``
+  and ``valid_to``: processing time, when Concilium held them; ``business_from`` and
+  ``business_to``: business time, when they were true at the sources) and the records behind
+  each value;
 - ``models/reconciled``: with ``--vars '{concilium_export: FILE}'`` (a ``concilium export``
   file, attached read-only), each link's rows with the stable entity id of every hub it points
   to, from the export's ``<link>__references`` (``<link>_entities``, with a transaction link's
@@ -53,13 +55,13 @@ it holds, per element of the model (docs/modelling.md, "Generating the dbt proje
   Everything built from the export is off without one (``var('concilium_export')``), so the
   vault builds without Concilium;
 - ``models/marts``: with an export, the information marts: a dbt model per ``[[dimensions]]``
-  (``dim_<name>``: one row per stable entity id, type 1, or per golden row, type 2, with the
-  hub's business key and the projected columns) and per ``[[facts]]`` (``fct_<name>``: one row
-  per row of its link, the stable entity id of each hub it joins named by role,
-  ``<role>_entity_id``, and the projected columns), views by default (``materialized =
-  "table"`` rebuilds a table at each build), each a versioned model with an enforced contract
-  and its tests (the key unique and not null, ``relationships`` from each role to its
-  dimension, the link's ``one_row_per`` as uniqueness); a change to a mart's columns or types
+  (``dim_<name>``: one row per stable entity id, type 1, or per period of its business history
+  as Concilium holds it, type 2, with the hub's business key and the projected columns) and
+  per ``[[facts]]`` (``fct_<name>``: one row per row of its link, the stable entity id of each
+  hub it joins named by role, ``<role>_entity_id``, and the projected columns), views by
+  default (``materialized = "table"`` rebuilds a table at each build), each a versioned model
+  with an enforced contract and its tests (the key unique and not null, ``relationships``
+  from each role to its dimension, the link's ``one_row_per`` as uniqueness); a change to a mart's columns or types
   adds a version beside the old one, which stays until its deprecation date
   (``mart_versions``);
 - ``profiles.yml`` (``TimeZone: UTC``), ``packages.yml``, and ``concilium-generated.json``,
@@ -106,7 +108,7 @@ from .model import (
     fact_roles,
     row_grain,
 )
-from .sql import ident_sql, text_normal_form
+from .sql import BUSINESS_TIMES, CURRENT_ROW, ident_sql, text_normal_form
 
 DATAVAULT4DBT = "2.4.0"  # the version the shim was ported to and tested on (phase 0 rerun)
 SHIM = "datavault4dbt_duckdb_shim"
@@ -418,8 +420,7 @@ def generated_names(model: Model) -> list[tuple[str, str, str, str, Any]]:
         h = hubs[d.hub]
         roles = {d.hub, *dimension_roles(model, d)}
         keys = [k for k in h.business_key if k not in h.personal and k not in roles]
-        for c in [*(("valid_from", "valid_to") if d.history == "type2" else ()), *keys,
-                  *d.columns]:  # fmt: skip
+        for c in [*(TYPE2_TIMES if d.history == "type2" else ()), *keys, *d.columns]:
             element(c, "dimension", f"column {c!r} of dimension {d.name!r}")
     for f in model.facts:
         who = f"fact {f.name!r}"
@@ -1023,10 +1024,10 @@ def _project(w: _Writer, m: Model, data_dir: str | Path | None, seed: bool = Fal
     where {{ text_column }} is not null and {{ column_name }} is null
 {%- endtest -%}
 
-{#- The entities with more than one current row (valid_to empty) in a golden satellite: a
-    count of entities, never a value. -#}
+{#- The entities with more than one current row (held now, with no business end) in a golden
+    satellite: a count of entities, never a value. -#}
 {%- test concilium_one_current(model, column_name) -%}
-    select 1 as broken from {{ model }} where valid_to is null
+    select 1 as broken from {{ model }} where valid_to is null and business_to is null
     group by {{ column_name }} having count(*) > 1
 {%- endtest -%}
 
@@ -2171,9 +2172,10 @@ def _export_tables(m: Model, iri: _Iris) -> list[dict]:
 
 def _golden(w: _Writer, m: Model, iri: _Iris) -> list[dict]:
     """``sat_<hub>_golden``: each hub's golden satellite from the export, keyed by stable entity
-    id, with its history (``valid_from``, ``valid_to``: when Concilium held each value) and the
-    records behind each value; a table, so that the semantic layer reads it without the
-    export attached."""
+    id, with its history in two times (``valid_from``, ``valid_to``: processing time, when
+    Concilium held each row; ``business_from``, ``business_to``: business time, when it was true
+    at the sources, ``sql.golden_layout``) and the records behind each value; a table, so that
+    the semantic layer reads it without the export attached."""
     docs = []
     for h in m.hubs:
         h_iri = iri.hub(h.name)
@@ -2183,8 +2185,9 @@ def _golden(w: _Writer, m: Model, iri: _Iris) -> list[dict]:
         w.add(
             f"models/business_vault/{golden_model(h.name)}.sql",
             f"-- the golden satellite of hub {h.name}: Concilium's reconciled values, by stable "
-            "entity id, with\n-- when Concilium held each (valid_from, valid_to) and the records "
-            "behind it (from a `concilium export`)\n"
+            "entity id, with\n-- when Concilium held each (valid_from, valid_to: processing time), "
+            "when it was true at the\n-- sources (business_from, business_to: business time) and "
+            "the records behind it (from a `concilium export`)\n"
             f"{{{{ config(materialized='table', enabled={EXPORT_ON}) }}}}\n"
             f"SELECT {cols_sql}\nFROM {{{{ source('concilium', '{h.name}__golden_current') }}}}",
             "--",
@@ -2196,8 +2199,8 @@ def _golden(w: _Writer, m: Model, iri: _Iris) -> list[dict]:
                 cols.append(_col(c, h_iri, "entity_id", t, [_test("not_null", h_iri), one]))
             elif c == "valid_from":
                 cols.append(_col(c, h_iri, "valid_from", t, [_test("not_null", h_iri)]))
-            elif c == "valid_to":
-                cols.append(_col(c, h_iri, "valid_to", t))
+            elif c in ("valid_to", *BUSINESS_TIMES):
+                cols.append(_col(c, h_iri, c, t))
             elif c in attrs:
                 cols.append(_col(c, h_iri, "golden_value", t))
             elif c.endswith("__records"):
@@ -2400,7 +2403,7 @@ def semantic_dimensions(m: Model, e: Dimension | Fact, iri: _Iris | None = None
                         ) -> list[tuple[MartColumn, str]]:  # fmt: skip
     """The mart's columns that are MetricFlow dimensions of its semantic model, each with its
     type (time or categorical). A dimension's: every column but the entity id (type 2: its
-    valid_from and valid_to are the validity window); a fact's: its text, date and timestamp
+    business_from and business_to are the validity window); a fact's: its text, date and timestamp
     columns (numbers are what measures aggregate), not its role columns (entities). A mart
     has no personal column, so no personal dimension. A business key part named like an entity
     of the semantic model (the hub ``invoice`` keyed by ``invoice``) is no dimension: MetricFlow
@@ -2426,7 +2429,8 @@ def _semantic_models(w: _Writer, m: Model, iri: _Iris, versions: dict[str, dict]
     """MetricFlow's semantic models and metrics (``_semantic_models.yml``), on the information
     marts (the latest version of each, pinned: ``ref('dim_member', v=1)``), never on a vault
     table. A semantic model per dimension: its entity the hub (primary; natural for type 2,
-    whose ``valid_from`` and ``valid_to`` are MetricFlow's validity window), keyed by the
+    whose ``business_from`` and ``business_to``, business time, are MetricFlow's validity
+    window, so that an event joins the version true at its date), keyed by the
     stable entity id, and each role facts use it under as another entity; its columns as
     dimensions. A semantic model per fact: a foreign entity per role (``<role>_entity_id``),
     its text and dates as dimensions, and a measure per (attribute, aggregation, time) the
@@ -2485,14 +2489,14 @@ def _semantic_models(w: _Writer, m: Model, iri: _Iris, versions: dict[str, dict]
                          for r in dimension_roles(m, d)]  # fmt: skip
         dims = []
         for c, kind in semantic_dimensions(m, d, iri):
-            x = _dim(c.name, kind, c.iri, "dimension" if c.role not in ("valid_from", "valid_to")
-                     else c.role)  # fmt: skip
-            if type2 and c.role in ("valid_from", "valid_to"):
-                x["type_params"]["validity_params"] = {"is_start": c.role == "valid_from",
-                                                       "is_end": c.role == "valid_to"}  # fmt: skip
+            x = _dim(c.name, kind, c.iri, "dimension" if c.role not in TYPE2_TIMES else c.role)
+            if type2 and c.role in BUSINESS_TIMES:
+                x["type_params"]["validity_params"] = {"is_start": c.role == "business_from",
+                                                       "is_end": c.role == "business_to"}  # fmt: skip
             dims.append(x)
-        rows = ("every golden row of each stable entity id, valid from valid_from to valid_to "
-                "(when Concilium held it: processing time)" if type2 else
+        rows = ("each period of each stable entity id's business history, valid from "
+                "business_from to business_to (when it was true at the sources: business time; "
+                "known_from: since when Concilium holds it)" if type2 else
                 "one row per stable entity id (a merge or a split moves what points to it)")  # fmt: skip
         sm: dict[str, Any] = {
             "name": d.name,
@@ -2592,6 +2596,15 @@ def _key_model_needed(m: Model, h: Hub) -> bool:
     )
 
 
+# A type 2 dimension's times (issue #34), each with the golden satellite's column it reads: its
+# rows are the business history Concilium holds now, true at the sources from business_from to
+# business_to (business time: MetricFlow's validity window), held since known_from (processing
+# time: when Concilium came to hold the row; every row is held now, so it has no known_to). A
+# version before business time keeps valid_from and valid_to (processing time).
+TYPE2_TIMES = {"business_from": "business_from", "business_to": "business_to",
+               "known_from": "valid_from"}  # fmt: skip
+
+
 @dataclasses.dataclass(frozen=True)
 class MartColumn:
     name: str
@@ -2619,7 +2632,9 @@ def _available(m: Model, e: Dimension | Fact, iri: _Iris) -> dict[str, MartColum
         d_iri = str(iri("dimension", e.name))
         layout = dict(golden_layout(m, h))
         add(MartColumn("entity_id", layout["entity_id"], d_iri, "entity_id", "g.entity_id"))
-        for c in ("valid_from", "valid_to"):
+        for c, expr in TYPE2_TIMES.items():
+            add(MartColumn(c, layout[expr], d_iri, c, f"g.{expr}"))
+        for c in ("valid_from", "valid_to"):  # a type 2 version before business time (#34)
             add(MartColumn(c, layout[c], d_iri, c, f"g.{c}"))
         in_golden = _key_in_golden(m, h)
         for k in h.business_key:
@@ -2667,14 +2682,15 @@ def _available(m: Model, e: Dimension | Fact, iri: _Iris) -> dict[str, MartColum
 
 def mart_columns(m: Model, e: Dimension | Fact, iri: _Iris | None = None) -> list[MartColumn]:
     """The columns of the mart as the model gives them now, in order. A dimension: the stable
-    entity id (with type 2, ``valid_from`` and ``valid_to``), the hub's business key (but its
+    entity id (with type 2, ``business_from``, ``business_to`` and ``known_from``:
+    ``TYPE2_TIMES``), the hub's business key (but its
     personal parts, which stay in the key crosswalk ``<hub>_keys``), then its columns; a fact: the stable entity id of each hub its link joins, named by role
     (``<role>_entity_id``), then its columns."""
     iri = iri or _Iris(m)
     have = _available(m, e, iri)
     if isinstance(e, Dimension):
         h = next(x for x in m.hubs if x.name == e.hub)
-        names = ["entity_id", *(("valid_from", "valid_to") if e.history == "type2" else ()),
+        names = ["entity_id", *(TYPE2_TIMES if e.history == "type2" else ()),
                  *(k for k in h.business_key if k not in h.personal)]  # fmt: skip
         names += [c for c in e.columns if c not in names]
         cols = [have[n] for n in names]
@@ -2704,21 +2720,34 @@ def _sat_alias(name: str) -> str:
 
 
 def _dimension_sql(m: Model, e: Dimension, cols: list[MartColumn], version: int) -> str:
+    """A version of a dimension's mart. Which golden rows it has depends on its columns: with
+    ``business_from`` (type 2), the business history Concilium holds now; with ``valid_from``
+    only (a type 2 version before business time, issue #34), each current row Concilium held,
+    over processing time, as that version had; otherwise (type 1) each current row."""
     h = next(x for x in m.hubs if x.name == e.hub)
-    type2 = any(c.name == "valid_from" for c in cols)
+    names = {c.name for c in cols}
     select = ",\n    ".join(f"{c.expr} AS {_qi(c.name)}" for c in cols)
     frm = f"FROM {{{{ ref('{golden_model(h.name)}') }}}} AS g"
     if any(c.expr.startswith("k.") for c in cols):
         frm += (f"\nLEFT JOIN {{{{ ref('{business_key_model(h.name)}') }}}} AS k "
                 "ON k.entity_id = g.entity_id")  # fmt: skip
-    rows = ("every golden row of each stable entity id (type 2: valid_from and valid_to say when "
-            "Concilium's view changed, not business time)" if type2 else
-            "one row per stable entity id, its current golden row (type 1)")  # fmt: skip
+    if "business_from" in names:
+        rows = ("each period of each stable entity id's business history as Concilium holds it "
+                "now (type 2: true at the sources from business_from to business_to, held since "
+                "known_from)")  # fmt: skip
+        where = "g.valid_to IS NULL"
+    elif "valid_from" in names:
+        rows = ("each current golden row Concilium held of each stable entity id (type 2 before "
+                "business time: valid_from and valid_to are processing time)")  # fmt: skip
+        where = "g.business_to IS NULL"
+    else:
+        rows = "one row per stable entity id, its current golden row (type 1)"
+        where = " AND ".join(f"g.{x}" for x in CURRENT_ROW.split(" AND "))
     return (
         f"-- dimension {e.name} ({mart_model(e)}, version {version}) of hub {h.name}, golden view "
         f"{e.view}: {rows},\n-- with the hub's business key as survivorship chose it and the "
         "columns the model projects; nothing is computed here\n"
-        f"SELECT\n    {select}\n{frm}" + ("" if type2 else "\nWHERE g.valid_to IS NULL")
+        f"SELECT\n    {select}\n{frm}\nWHERE {where}"
     )
 
 
@@ -2765,7 +2794,8 @@ def _fact_grain(m: Model, e: Fact) -> list[str]:
 def _mart_tests(m: Model, e: Dimension | Fact, cols: list[MartColumn], iri: _Iris,
                 dims: dict[str, str]) -> tuple[dict[str, list], list]:  # fmt: skip
     """The data tests of one version of a mart: per column, and on the model. A dimension: its
-    key unique and not null (type 2: the entity id and valid_from together); a fact: a
+    key unique and not null (type 2: the entity id and business_from together, or valid_from
+    in a version before business time); a fact: a
     relationships test from each role column to its dimension, and its link's one_row_per as
     uniqueness of those columns (rows with a part missing aside). Failures are counts."""
     names = [c.name for c in cols]
@@ -2773,10 +2803,14 @@ def _mart_tests(m: Model, e: Dimension | Fact, cols: list[MartColumn], iri: _Iri
     model_tests: list = []
     e_iri = str(iri("dimension" if isinstance(e, Dimension) else "fact", e.name))
     if isinstance(e, Dimension):
-        if "valid_from" in names:
+        start = next((x for x in ("business_from", "valid_from") if x in names), None)
+        if start:
+            # business_from is empty for an entity no source gave a time (true from no known
+            # instant), so only valid_from, always set, is tested not null
             by["entity_id"] = [_test("not_null", e_iri)]
-            by["valid_from"] = [_test("not_null", e_iri)]
-            t = _test(UNIQUE_ROWS, e_iri, {"columns": ["entity_id", "valid_from"]})
+            if start == "valid_from":
+                by["valid_from"] = [_test("not_null", e_iri)]
+            t = _test(UNIQUE_ROWS, e_iri, {"columns": ["entity_id", start]})
             t[UNIQUE_ROWS]["config"]["meta"]["concilium_role"] = "dimension_key"
             model_tests.append(t)
         else:
