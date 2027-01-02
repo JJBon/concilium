@@ -40,6 +40,7 @@ The ontology follows a "competency questions first" method:
 uv venv && uv pip install -e '.[dev]'
 ruff check . && ruff format --check .
 pytest
+pytest -n auto  # the same, in parallel (pytest-xdist), as CI runs it
 ```
 
 ## Code of conduct
