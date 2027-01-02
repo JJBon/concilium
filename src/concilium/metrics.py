@@ -232,6 +232,7 @@ _FILTER_NODES = {
 }  # fmt: skip
 _FILTER_FUNCTIONS = {"now", "to_timestamp", "to_date", "make_date", "make_timestamp",
                      "date_trunc", "strptime"}  # fmt: skip
+_UNIT_PARENTS = {"Interval", "DateTrunc", "TimestampTrunc", "DatetimeTrunc"}
 _PLACEHOLDER = "__concilium_ref_{}__"
 
 
@@ -767,6 +768,11 @@ class _Build:
                     f"a filter compares the metric's columns with values: {what} is not allowed",
                     "comparisons, AND, OR, NOT, IN, BETWEEN, LIKE, IS NULL, casts and date "
                     "functions, with columns as {{ Dimension('name') }}",
+                )
+            if kind == "Var" and type(node.parent).__name__ not in _UNIT_PARENTS:
+                raise MetricRefused(
+                    f"the filter names {node.sql()} directly: a bare word is a unit of an "
+                    "INTERVAL or a date_trunc only"
                 )
             if isinstance(node, exp.Column) and (
                 node.table or not re.fullmatch(r"__concilium_ref_\d+__", node.name)

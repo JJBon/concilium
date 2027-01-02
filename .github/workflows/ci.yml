@@ -27,7 +27,8 @@ permissions:
 #   path) and runs .github/scripts/smoke_installed.py: the README quick start, the shipped
 #   ontology and shapes, and the concilium command.
 # - dbt, dbt-2, dbt-3: `.[dev,dbt]` and CONCILIUM_REQUIRE=dbt, in three shards (the matrix of
-#   the `dbt` job; a new dbt test file goes in the shard that finishes first): the generated
+#   the `dbt` job; a new dbt test file goes in the shard that finishes first; a shard may add
+#   extras, as dbt-3 adds mcp, pinned, for the MCP metric tools' tests): the generated
 #   dbt project is built with dbt (`dbt deps` fetches datavault4dbt from dbt Hub, kept in
 #   pytest's cache between runs), checked against its model, and lesson 14 runs end to end.
 #   Made-up data only.
@@ -55,7 +56,7 @@ env:
   # these skips the tests. Keep out of it every file a test reads (README.md, CLAUDE.md,
   # docs/modelling.md, the tutorial); test_line_endings still checks every file (core).
   DOCS_ONLY: >-
-    docs/architecture.md docs/backends.md docs/ingest.md docs/mcp.md docs/state.md
+    docs/architecture.md docs/backends.md docs/ingest.md docs/mcp.md docs/metrics.md docs/state.md
     docs/design/* docs/reviews/*
     PROGRESS.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md
 
@@ -194,9 +195,13 @@ jobs:
             tests: >-
               tests/test_tutorial.py tests/test_model_dbt.py
               tests/test_invoices_example.py tests/test_hub_from_transactions.py
-              tests/test_key_normalisers.py
+              tests/test_key_normalisers.py tests/test_metrics.py
+            # the MCP metric tools' tests too (test_metrics.py), at the mcp job's pinned SDK
+            extras: dev,dbt,mcp
+            pins: mcp==2.4.1
+            require: dbt,mcp
     env:
-      CONCILIUM_REQUIRE: dbt
+      CONCILIUM_REQUIRE: ${{ matrix.require || 'dbt' }}
       TEST: ${{ needs.changes.outputs.test }}
     steps:
       - uses: actions/checkout@v4
@@ -216,7 +221,7 @@ jobs:
           restore-keys: datavault4dbt-
       - name: Install with dbt (dbt-core, dbt-duckdb, dbt-metricflow)
         if: env.TEST == 'true'
-        run: pip install -e '.[dev,dbt]'
+        run: pip install -e '.[${{ matrix.extras || 'dev,dbt' }}]' ${{ matrix.pins }}
       - name: Generate, build and check the dbt project; tutorial lesson 14 (synthetic data only)
         if: env.TEST == 'true'
         run: pytest -q -rs $XDIST ${{ matrix.tests }}
@@ -253,6 +258,7 @@ jobs:
         run: >-
           pytest -q -rs $XDIST
           tests/test_model_dbt.py tests/test_semantic_layer.py tests/test_marts_generate.py
+          tests/test_metrics.py
 
   windows:
     if: github.event_name != 'pull_request'
@@ -284,7 +290,7 @@ jobs:
       run:
         shell: bash
     env:
-      CONCILIUM_REQUIRE: dbt
+      CONCILIUM_REQUIRE: ${{ matrix.require || 'dbt' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -293,7 +299,7 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install with dbt on Windows
-        run: pip install -e '.[dev,dbt]'
+        run: pip install -e '.[${{ matrix.extras || 'dev,dbt' }}]' ${{ matrix.pins }}
       - name: Generate, build and check the dbt project; tutorial lesson 14 (synthetic data only)
         run: pytest -q -rs $XDIST ${{ matrix.tests }}
 

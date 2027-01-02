@@ -35,11 +35,17 @@ default the one beside the project, below).
 from pathlib import Path
 from concilium.metrics import GroupBy, MetricQuery, MetricRefused, MetricService, Order
 
-svc = MetricService.open(Path("dbt"))           # the model beside the project is checked
+svc = MetricService.open(Path("dbt"))  # the model beside the project is checked
 for t in svc.tables():
     print(t.name, t.additive, [c.name for c in t.columns])
-r = svc.query(MetricQuery(("late_fees",), (GroupBy("member__name"), GroupBy("metric_time", "month")),
-                          order_by=(Order("late_fees", descending=True),), limit=5))
+r = svc.query(
+    MetricQuery(
+        ("late_fees",),
+        (GroupBy("member__name"), GroupBy("metric_time", "month")),
+        order_by=(Order("late_fees", descending=True),),
+        limit=5,
+    )
+)
 print([c.name for c in r.columns], r.rows, r.build)
 ```
 
@@ -56,7 +62,8 @@ value; then what it can be grouped by, as MetricFlow lists it for that metric:
 | `time` | `metric_time`, `metric_time__day` ... `metric_time__year` | the metric's time: at its default grain (the metric's `grain`, else the day), and at each grain |
 
 Each column has a type (`text`, `integer`, `decimal`, `float`, `date`, `timestamp`, `boolean`),
-found by binding MetricFlow's SQL for the metric grouped by every column (nothing is read), a
+found by binding MetricFlow's SQL for the metric grouped by every column (nothing is read:
+`metric_time` is a `timestamp`, a `date` on DuckDB 1.1, as DuckDB types `date_trunc`), a
 description, and its element's IRI (`meta.concilium`). `additive` says whether the metric's
 values add up: a sum or a count does; an average, a distinct count, a median, a minimum or a
 maximum does not, and a tool must never add its rows up (it asks for the grouping it needs).

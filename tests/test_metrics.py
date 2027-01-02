@@ -17,9 +17,10 @@ import os
 import shutil
 import threading
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import duckdb
 import pytest
 from dbt_run import library_project, mf_rows
 from metric_answers import METRICS, answers, engine_answers, number
@@ -32,6 +33,8 @@ from concilium.model_dbt import MARKER, text_sha256
 
 pytestmark = pytest.mark.dbt
 GRAINS = ("day", "week", "month", "quarter", "year")
+# MetricFlow's date_trunc of a date, typed as DuckDB types it: a timestamp (a date on 1.1)
+TIME = str(duckdb.sql("SELECT date_trunc('month', DATE '2026-01-31')").types[0]).lower()
 
 
 def quiet(_line: str) -> None:
@@ -75,13 +78,21 @@ def _copy_built(built, tmp_path: Path) -> tuple[Path, Path, Path]:
     return w / "library" / "model.toml", w / "store.duckdb", w / "dbt"
 
 
+def _day(v) -> date:
+    return v.date() if isinstance(v, datetime) else v
+
+
 def _result(r, group: str | None) -> dict:
-    """A result as metric_answers.answers reads mf's CSV: text keys, numbers to 6 places."""
+    """A result as metric_answers.answers reads mf's CSV: text keys (a day as mf prints it, at
+    midnight), numbers to 6 places."""
     names = [c.name for c in r.columns]
     out = {}
     for row in r.rows:
         d = dict(zip(names, row, strict=True))
-        key = "total" if group is None else ("" if d[group] is None else str(d[group]))
+        k = d.get(group)
+        if isinstance(k, date) and not isinstance(k, datetime):
+            k = datetime(k.year, k.month, k.day)
+        key = "total" if group is None else ("" if k is None else str(k))
         out[key] = tuple(number(None if d[m] is None else str(d[m])) for m in METRICS)
     return out
 
@@ -105,7 +116,7 @@ def test_each_metric_is_a_table_of_its_dimensions(svc, built):
         assert by["member__name"].iri == f"{base}satellite/member_members/attribute/name"
         for g in GRAINS:
             c = by[f"metric_time__{g}"]
-            assert (c.kind, c.grain, c.type) == ("time", g, "timestamp")
+            assert (c.kind, c.grain, c.type) == ("time", g, TIME)
             assert c.iri == f"{base}link/loan/attribute/loaned_on"
         assert all(c.description for c in cols)
     # the grain metric_time has when none is asked: the metric's own (loans per month)
@@ -167,11 +178,11 @@ def test_a_result_names_its_columns_its_build_and_metricflows_sql(svc, ran):
     r = svc.query(q)
     assert [(c.name, c.type, c.kind, c.grain) for c in r.columns] == [
         ("member__name", "text", "dimension", None),
-        ("metric_time__month", "timestamp", "time", "month"),
+        ("metric_time__month", TIME, "time", "month"),
         ("late_fees", "decimal", "metric", None),
     ]
     assert len(r.rows) == 3 and r.rows[0][2] >= r.rows[1][2] >= r.rows[2][2]
-    assert all(row[1].date() >= date(2026, 6, 1) for row in r.rows)
+    assert all(_day(row[1]) >= date(2026, 6, 1) for row in r.rows)
     assert r.build == svc.build and ran == [r.sql]
     assert '"warehouse"."main"."fct_loan_v1"' in r.sql and "LIMIT 3" in r.sql
     # the same question by other names: metric_time__month, a string group-by, -name order
@@ -411,8 +422,8 @@ def test_the_cli_lists_and_queries_the_metrics(svc, built, capsys):
     assert text.startswith(f"build {svc.build}\n")
     assert "\nlate_fees (decimal; adds up): Q4: " in text
     assert "\naverage_loan_days (float; does not add up: never sum its rows): Q3: " in text
-    assert "\n  metric_time__month  timestamp  time, by month\n" in text
-    assert "\n  metric_time  timestamp  time, by month (its default grain)\n" in text
+    assert f"\n  metric_time__month  {TIME}  time, by month\n" in text
+    assert f"\n  metric_time  {TIME}  time, by month (its default grain)\n" in text
     args = ["metrics", "query", out, "--metric", "late_fees", "--by", "member__name", "--grain",
             "month", "--order=-late_fees", "--limit", "4", "--sql"]  # fmt: skip
     assert cli.main(args) == 0
