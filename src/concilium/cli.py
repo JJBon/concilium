@@ -481,6 +481,17 @@ def _main(argv: list[str] | None = None) -> int:
         "revise return the question, the options and the concilium decide command for the "
         "person to run (default: $CONCILIUM_STRICT=1); recommended beyond the tutorial",
     )
+    mc.add_argument(
+        "--dbt",
+        metavar="DIR",
+        help="a built dbt project (concilium build): offers list_metrics and metric, its "
+        "metrics through MetricFlow, read-only (needs concilium[dbt])",
+    )
+    mc.add_argument(
+        "--model",
+        help="with --dbt: the model file to check the project against (model check --dbt; "
+        "default: the one beside the project)",
+    )
     args = p.parse_args(argv)
 
     if args.cmd == "decide":
@@ -503,6 +514,8 @@ def _main(argv: list[str] | None = None) -> int:
             read_only=args.read_only,
             agent=args.agent,
             strict=args.strict,
+            dbt=args.dbt,
+            model=args.model,
         )
 
     if args.cmd == "profile":

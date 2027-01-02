@@ -82,6 +82,8 @@ FILE_SUFFIXES = (".csv", ".tsv", ".parquet", ".json", ".jsonl", ".ndjson")
 QUESTION_SUFFIXES = (".md", ".txt")  # the questions file model_suggest reads
 MAX_QUESTIONS_BYTES = 64 * 1024
 MAX_MODEL_FILES = 20  # files in one model_suggest call
+MAX_METRIC_ROWS = 10_000  # rows one metric call returns (the answer says when it was cut)
+MAX_METRIC_ITEMS = 20  # metrics, group-by columns, filters or orders in one metric call
 # arguments that would name who decides; refused with a message saying why
 IDENTITY_ARGS = {"decided_by", "person", "by", "who", "user", "steward", "proposed_by", "as_person"}
 _KNOWN_ERRORS = (
@@ -118,6 +120,11 @@ class Settings:
     max_file_bytes: int = MAX_FILE_BYTES
     max_file_rows: int = MAX_FILE_ROWS
     cwd: Path = field(default_factory=Path.cwd)
+    # the built dbt project whose metrics list_metrics and metric read (concilium build), and
+    # the model to check it against (model check --dbt; default: the one beside it); no
+    # metric tools without it
+    dbt: Path | None = None
+    model: Path | None = None
 
 
 @dataclass
@@ -466,11 +473,21 @@ def build_server(settings: Settings) -> MCPServer:
                 "their answer is recorded."
             )
             + " Never pass a person's name to a tool."
+            + (
+                " Metrics: list_metrics shows each metric as a table (its columns, whether it "
+                "adds up); metric answers one through MetricFlow on the build, read-only, and "
+                "names the build. Never add up the rows of a metric that does not add up "
+                "(an average): ask metric for the grouping you need."
+                if settings.dbt
+                else ""
+            )
         ),
         log_level="WARNING",
     )
     _install_middleware(server, _refuse_undeclared_arguments(server))
     server._concilium = state  # for tests and the resources  # type: ignore[attr-defined]
+    metrics = _open_metrics(settings)
+    server._metrics = metrics  # type: ignore[attr-defined]
     ro = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True)
 
     def run(fn, *args, **kwargs):
@@ -574,6 +591,9 @@ def build_server(settings: Settings) -> MCPServer:
     async def stats_resource() -> dict[str, Any]:
         out, _ = run(state.summary)
         return _clean(out)
+
+    if metrics is not None:
+        _metric_tools(server, metrics, ro)
 
     if settings.read_only:
         return server
@@ -817,6 +837,95 @@ def build_server(settings: Settings) -> MCPServer:
     return server
 
 
+def _open_metrics(settings: Settings):
+    """The metrics of the built project the server was started with (``--dbt``), or None."""
+    if settings.dbt is None:
+        return None
+    try:
+        from .metrics import MetricService
+
+        return MetricService.open(settings.dbt, settings.model)
+    except ImportError as e:
+        raise ValueError(f"--dbt: reading metrics needs pip install 'concilium[dbt]' ({e})") from e
+
+
+def _metric_tools(server: MCPServer, svc, ro: ToolAnnotations) -> None:
+    """``list_metrics`` and ``metric``: the build's metrics through MetricFlow, read-only, by
+    the same rules as the PostgreSQL gateway (concilium.metrics): declared metrics and columns
+    only, no personal column, nothing while ``model check --dbt`` fails."""
+    from .metrics import GroupBy, MetricQuery, MetricRefused, Order
+
+    def column(c) -> dict[str, Any]:
+        out = {"name": c.name, "type": c.type, "kind": c.kind}
+        if c.grain:
+            out["grain"] = c.grain
+        return out
+
+    def fresh() -> None:
+        try:
+            svc.reload()  # a newer build, once concilium build has swapped it in
+        except Exception:  # noqa: BLE001 - the build that answered keeps answering
+            pass
+
+    @server.tool(annotations=ro)
+    async def list_metrics() -> dict[str, Any]:
+        """The governed metrics of the build, each as a table: its value column, then the
+        columns it can be grouped by (entities, dimensions, metric_time at each grain, as
+        metric_time__month), with types, descriptions and the model's IRIs; `additive` says
+        whether its values add up (a sum, a count) or not (an average: never add its rows up).
+        Empty, with the reason, while the build does not match its model. No personal
+        attribute is ever a column."""
+        fresh()
+        out = {"build": svc.build, "refused": svc.refusal, "metrics": []}
+        for t in svc.tables():
+            out["metrics"].append({
+                "name": t.name, "description": t.description, "additive": t.additive,
+                "iri": t.iri, "type": t.columns[0].type,
+                "columns": [column(c) | {"description": c.description, "iri": c.iri}
+                            for c in t.columns[1:]],
+            })  # fmt: skip
+        return out
+
+    Name = Annotated[str, Field(min_length=1, max_length=MAX_ID)]
+
+    @server.tool(annotations=ro)
+    async def metric(
+        metrics: Annotated[list[Name], Field(min_length=1, max_length=MAX_METRIC_ITEMS)],
+        group_by: Annotated[list[Name], Field(max_length=MAX_METRIC_ITEMS)] = [],  # noqa: B006
+        where: Annotated[
+            list[Annotated[str, Field(min_length=1, max_length=MAX_TEXT)]],
+            Field(max_length=MAX_METRIC_ITEMS),
+        ] = [],  # noqa: B006
+        order_by: Annotated[list[Name], Field(max_length=MAX_METRIC_ITEMS)] = [],  # noqa: B006
+        limit: Annotated[int, Field(ge=1, le=MAX_METRIC_ROWS)] = 100,
+    ) -> dict[str, Any]:
+        """A governed metric (or several with the same columns), as MetricFlow computes it on
+        the build, read-only. group_by: columns from list_metrics (member, member__name,
+        metric_time__month; a time column takes a grain as __day, __week, __month, __quarter,
+        __year). where: filters in MetricFlow's syntax, comparing columns with values:
+        "{{ Dimension('member__name') }} = 'x'", "{{ TimeDimension('metric_time', 'day') }} >=
+        '2026-06-01'". order_by: a metric or a group-by column, -name for descending. Returns
+        the columns, at most `limit` rows (`cut` says when there were more), the build it came
+        from and MetricFlow's SQL. An undeclared metric or column, a personal attribute, or a
+        build that does not match its model is refused, with the reason, and nothing runs."""
+        fresh()
+        q = MetricQuery(
+            tuple(metrics), tuple(GroupBy(g) for g in group_by), tuple(where),
+            tuple(Order(o.lstrip("-"), o.startswith("-")) for o in order_by), limit + 1,
+        )  # fmt: skip
+        try:
+            r = svc.query(q)
+        except MetricRefused as e:
+            raise ToolError(f"Refused: {e}; nothing was run.") from None
+        except Exception as e:  # never a stack trace to the client
+            raise ToolError(f"internal error ({type(e).__name__}); nothing was returned") from None
+        return _clean({
+            "build": r.build, "columns": [column(c) for c in r.columns],
+            "rows": [list(x) for x in r.rows[:limit]], "cut": len(r.rows) > limit,
+            "sql": r.sql,
+        })  # fmt: skip
+
+
 def _strict_decision_tools(server: MCPServer, settings: Settings, run) -> None:
     """``resolve`` and ``revise`` in strict mode: the same names and arguments, but they never
     ask through the client and never record. They return the question, the options and the
@@ -955,6 +1064,8 @@ def serve(
     read_only: bool = False,
     agent: str = "mcp-agent",
     strict: bool = False,
+    dbt: str | None = None,
+    model: str | None = None,
 ) -> int:
     """``concilium mcp``: run the server over stdio until the client closes it."""
     try:
@@ -966,7 +1077,11 @@ def serve(
             read_only=read_only,
             agent=agent,
             strict=strict,
+            dbt=Path(dbt) if dbt else None,
+            model=Path(model) if model else None,
         )
+        if model and not dbt:
+            raise ValueError("--model: give the built dbt project with --dbt too")
         for d in settings.allow_dirs:
             if not d.is_dir():
                 raise ValueError(f"--allow-dir {d}: not a directory")
