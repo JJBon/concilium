@@ -151,9 +151,9 @@ def run_dbt(argv: list[str]) -> tuple[int, str]:
         errors="replace", timeout=900,
     )  # fmt: skip
     if argv == ["dbt", "deps"] and done.returncode == 0:
-        cache = DBT_CACHE["packages"]
-        shutil.rmtree(cache / "datavault4dbt", ignore_errors=True)
-        shutil.copytree(Path("dbt_packages") / "datavault4dbt", cache / "datavault4dbt")
+        from dbt_run import keep_packages
+
+        keep_packages(Path("dbt_packages") / "datavault4dbt", DBT_CACHE["packages"])
     return done.returncode, done.stdout + done.stderr
 
 
