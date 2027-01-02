@@ -509,6 +509,11 @@ average, 162.50 in late fees across 61 members. MQ16 says what each metric reads
 sums `fct_loan_v1.late_fee`, in time by `fct_loan_v1.loaned_on`, grouped by member through
 `fct_loan_v1.member_entity_id` and `dim_member_v1.entity_id`.
 
+To read the metrics as tables, from the command line, Python, an agent (`list_metrics` and
+`metric` in the MCP server) or a BI tool, with the same refusals everywhere, see
+[metrics.md](metrics.md): `concilium metrics query dbt --metric late_fees --by member__name
+--grain month`. MetricFlow still writes every statement that runs.
+
 ### Build: `concilium build`
 
 ```
