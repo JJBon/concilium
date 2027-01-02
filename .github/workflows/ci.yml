@@ -38,10 +38,19 @@ permissions:
 #   dbt project is built with dbt (`dbt deps` fetches datavault4dbt from dbt Hub, kept in
 #   pytest's cache between runs), checked against its model, and lesson 14 runs end to end.
 #   Made-up data only.
-# - dbt-floor: the dbt extra at the DuckDB floor (dbt-duckdb with duckdb 1.1).
+# - dbt-floor, dbt-floor-2: the dbt extra at the DuckDB floor (dbt-duckdb with duckdb 1.1),
+#   in two shards (the matrix of the `dbt-floor` job, the same fields as the dbt shards).
+# A new test file in a shard (dbt, dbt-floor): add its path, on a line of its own, to the
+#   `tests` of the shard that finished first in the last run on main (job times: gh run view
+#   <id> --json jobs); a file that needs another extra adds `extras` (all of the shard's
+#   extras), `pins` (pip requirements) and `require` (CONCILIUM_REQUIRE) to that shard, as
+#   dbt-3 does. A new shard is one more `include` entry with a new `name`; `ci-passed` needs
+#   nothing more, because a matrix job is one entry in its `needs` (dbt, dbt-floor) and fails
+#   when any of its shards fails. The Windows dbt shards are the dbt ones (*dbt-shards).
 # - minimum: the lowest versions pyproject allows (duckdb 1.1, sqlglot 25, rdflib 7.0,
 #   pyshacl 0.26), the whole suite, with the gateway's test driver. When it fails, raise the
-#   floor in pyproject.
+#   floor in pyproject. Two shards: minimum-2 runs the files in MINIMUM_2 (the job's env),
+#   minimum every other file, so a new test file needs no list.
 # - mcp-latest: the newest mcp below 3 (pyproject allows >=2.4,<3), the same tests. It warns
 #   (continue-on-error) when a new SDK release breaks the server, without blocking; see
 #   docs/mcp.md, "Maintenance". When it passes on a newer version, raise the pin in `mcp`.
@@ -63,8 +72,8 @@ env:
   # these skips the tests. Keep out of it every file a test reads (README.md, CLAUDE.md,
   # docs/modelling.md, the tutorial); test_line_endings still checks every file (core).
   DOCS_ONLY: >-
-    docs/architecture.md docs/backends.md docs/ingest.md docs/mcp.md docs/metrics.md docs/state.md
-    docs/design/* docs/reviews/*
+    docs/architecture.md docs/backends.md docs/gateway.md docs/ingest.md docs/mcp.md
+    docs/metrics.md docs/state.md docs/design/* docs/examples/* docs/reviews/*
     PROGRESS.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md
 
 jobs:
@@ -236,9 +245,28 @@ jobs:
 
   dbt-floor:  # the dbt extra at the DuckDB floor: dbt-duckdb installs with duckdb 1.1
     needs: changes
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Balanced by measured time at duckdb 1.1 (pytest --durations=0, summed per file,
+          # issue #50): test_semantic_layer.py alone is about half of it, so a third shard
+          # would not finish sooner. To add a file, see "A new test file in a shard" above.
+          - name: dbt-floor
+            tests: >-
+              tests/test_semantic_layer.py
+            # the defaults, spelled out once: actionlint checks matrix.<field> against the
+            # fields the entries have, and a shard without them gets these
+            extras: dev,dbt
+            pins: ""
+            require: dbt
+          - name: dbt-floor-2
+            tests: >-
+              tests/test_marts_generate.py tests/test_metrics.py tests/test_model_dbt.py
     env:
-      CONCILIUM_REQUIRE: dbt
+      CONCILIUM_REQUIRE: ${{ matrix.require || 'dbt' }}
       TEST: ${{ needs.changes.outputs.test }}
     steps:
       - uses: actions/checkout@v4
@@ -259,14 +287,11 @@ jobs:
       - name: Install with dbt and the lowest duckdb pyproject allows
         if: env.TEST == 'true'
         run: |
-          pip install -e '.[dev,dbt]' 'duckdb==1.1.*'
+          pip install -e '.[${{ matrix.extras || 'dev,dbt' }}]' 'duckdb==1.1.*' ${{ matrix.pins }}
           pip show duckdb | grep -E '^(Name|Version)'
       - name: Build the library with dbt and MetricFlow at duckdb 1.1 (synthetic data only)
         if: env.TEST == 'true'
-        run: >-
-          pytest -q -rs $XDIST
-          tests/test_model_dbt.py tests/test_semantic_layer.py tests/test_marts_generate.py
-          tests/test_metrics.py
+        run: pytest -q -rs $XDIST ${{ matrix.tests }}
 
   windows:
     if: github.event_name != 'pull_request'
@@ -344,11 +369,26 @@ jobs:
             "$RUNNER_TEMP/clean/bin/python" "$GITHUB_WORKSPACE/.github/scripts/smoke_installed.py" \
             "$GITHUB_WORKSPACE"
 
-  minimum:
+  minimum:  # two shards, named minimum (the name the ruleset requires) and minimum-2
     needs: changes
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: minimum  # the whole suite but MINIMUM_2's files: a new test file runs here
+            shard: 1
+          - name: minimum-2
+            shard: 2
     env:
       TEST: ${{ needs.changes.outputs.test }}
+      # The files minimum-2 runs and minimum skips, about half of the suite's summed time at
+      # these versions (pytest --durations=0, issue #50): 714 s of 1489 s. To move a file to
+      # minimum-2, add its path here; nothing else changes.
+      MINIMUM_2: >-
+        tests/test_modes_differential.py tests/test_tutorial.py tests/test_cannot_link.py
+        tests/test_bounds.py tests/test_integrity.py tests/test_versions.py tests/test_modes.py
     steps:
       - uses: actions/checkout@v4
         if: env.TEST == 'true'
@@ -365,7 +405,12 @@ jobs:
           pip show duckdb sqlglot rdflib pyshacl | grep -E '^(Name|Version)'
       - name: Tests (synthetic data only)
         if: env.TEST == 'true'
-        run: pytest -q -rs $XDIST
+        run: |
+          if [ "${{ matrix.shard }}" = 1 ]; then
+            pytest -q -rs $XDIST $(printf -- '--ignore=%s ' $MINIMUM_2)
+          else
+            pytest -q -rs $XDIST $MINIMUM_2
+          fi
 
   mcp-latest:
     needs: changes
