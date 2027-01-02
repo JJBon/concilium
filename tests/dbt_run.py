@@ -5,6 +5,7 @@ use) into pytest's cache (the session fixture ``packages`` in conftest.py), and 
 it from there; without the network those tests skip.
 """
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -42,9 +43,26 @@ def fetch_packages(request, tmp_path_factory):
         done = dbt(out, "deps")
         if done.returncode != 0:
             pytest.skip("dbt deps could not fetch datavault4dbt from dbt Hub (no network?)")
-        shutil.rmtree(cache)
-        shutil.copytree(out / "dbt_packages" / "datavault4dbt", cache / "datavault4dbt")
+        keep_packages(out / "dbt_packages" / "datavault4dbt", cache)
     return cache
+
+
+def keep_packages(fetched: Path, cache: Path) -> None:
+    """Copy a fetched datavault4dbt into pytest's cache in one step: copied beside it, then
+    renamed into place. Several pytest-xdist workers may fetch at once; the first rename wins,
+    and no worker ever reads a half-copied package."""
+    final = cache / "datavault4dbt"
+    part = cache / f"datavault4dbt.part-{os.getpid()}"
+    shutil.rmtree(part, ignore_errors=True)
+    shutil.copytree(fetched, part)
+    if final.exists() and not (final / "dbt_project.yml").is_file():
+        shutil.rmtree(final, ignore_errors=True)  # left half-copied by an older run
+    try:
+        os.rename(part, final)
+    except OSError:
+        if not (final / "dbt_project.yml").is_file():
+            raise
+        shutil.rmtree(part, ignore_errors=True)  # another worker's copy is in place
 
 
 def place_packages(out: Path, packages: Path) -> None:
