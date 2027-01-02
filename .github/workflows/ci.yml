@@ -49,7 +49,8 @@ permissions:
 #   when any of its shards fails. The Windows dbt shards are the dbt ones (*dbt-shards).
 # - minimum: the lowest versions pyproject allows (duckdb 1.1, sqlglot 25, rdflib 7.0,
 #   pyshacl 0.26), the whole suite, with the gateway's test driver. When it fails, raise the
-#   floor in pyproject.
+#   floor in pyproject. Two shards: minimum-2 runs the files in MINIMUM_2 (the job's env),
+#   minimum every other file, so a new test file needs no list.
 # - mcp-latest: the newest mcp below 3 (pyproject allows >=2.4,<3), the same tests. It warns
 #   (continue-on-error) when a new SDK release breaks the server, without blocking; see
 #   docs/mcp.md, "Maintenance". When it passes on a newer version, raise the pin in `mcp`.
@@ -368,11 +369,26 @@ jobs:
             "$RUNNER_TEMP/clean/bin/python" "$GITHUB_WORKSPACE/.github/scripts/smoke_installed.py" \
             "$GITHUB_WORKSPACE"
 
-  minimum:
+  minimum:  # two shards, named minimum (the name the ruleset requires) and minimum-2
     needs: changes
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: minimum  # the whole suite but MINIMUM_2's files: a new test file runs here
+            shard: 1
+          - name: minimum-2
+            shard: 2
     env:
       TEST: ${{ needs.changes.outputs.test }}
+      # The files minimum-2 runs and minimum skips, about half of the suite's summed time at
+      # these versions (pytest --durations=0, issue #50): 714 s of 1489 s. To move a file to
+      # minimum-2, add its path here; nothing else changes.
+      MINIMUM_2: >-
+        tests/test_modes_differential.py tests/test_tutorial.py tests/test_cannot_link.py
+        tests/test_bounds.py tests/test_integrity.py tests/test_versions.py tests/test_modes.py
     steps:
       - uses: actions/checkout@v4
         if: env.TEST == 'true'
@@ -389,7 +405,12 @@ jobs:
           pip show duckdb sqlglot rdflib pyshacl | grep -E '^(Name|Version)'
       - name: Tests (synthetic data only)
         if: env.TEST == 'true'
-        run: pytest -q -rs $XDIST
+        run: |
+          if [ "${{ matrix.shard }}" = 1 ]; then
+            pytest -q -rs $XDIST $(printf -- '--ignore=%s ' $MINIMUM_2)
+          else
+            pytest -q -rs $XDIST $MINIMUM_2
+          fi
 
   mcp-latest:
     needs: changes
