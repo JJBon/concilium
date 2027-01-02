@@ -17,6 +17,28 @@ A short log of what is done and what is next. Newest first.
    SQL to metric queries through MetricFlow, with the same refusals as the agents' tools (#46).
    A spike checks which tools connect first.
 
+## Reading metrics: the core of the gateway and the agents' metric tools (#57 layer 1, #46)
+
+- **`concilium.metrics.MetricService`**: a built project's metrics as tables, one per metric (its
+  entities, dimensions and `metric_time` at each grain, typed by binding MetricFlow's SQL;
+  whether it adds up), and a metric query (metrics, group-by columns with a grain, filters,
+  order, limit) answered by MetricFlow on the warehouse, attached read-only with external
+  access off. **MetricFlow writes every statement that runs**: a compile-only SQL client hands
+  MetricFlow's renderer for the engine the query, and nothing here writes metric SQL.
+- **The same refusals everywhere**, by name and with nothing run: an undeclared metric or column
+  (with close names), a personal attribute (checked against the model by IRI and name), a filter
+  that is more than comparisons of declared columns with values, what MetricFlow refuses, and
+  everything while `model check --dbt` fails (the model given, or the one beside the project).
+- **Builds:** each answer names its build (the generated manifest's hash, dbt's build time);
+  `reload()` switches to a newer build once `concilium build` has swapped it in, and a query
+  already running finishes on the old one. Several threads may query at once (measured: 17 ms
+  a lone query with the warehouse opened for it, 1.6 ms held open, 0.9 ms a query from six
+  threads).
+- **`concilium metrics list|query`** and the MCP tools **`list_metrics`** and **`metric`**
+  (`concilium mcp --dbt DIR`), read-only, on the same core; the PostgreSQL front end (layer 2)
+  builds on it. Tests: every library metric equals `mf query` and the engine's numbers.
+  [docs/metrics.md](docs/metrics.md).
+
 ## 0.3.0a1 (2027-01-02): information marts, metrics on them, and bitemporal history
 
 An alpha: the API and file formats may still change. Python 3.11-3.13, Linux, macOS and Windows.

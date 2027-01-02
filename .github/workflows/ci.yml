@@ -18,7 +18,13 @@ permissions:
 #   but skip their install and test steps (a required check that does not run would block
 #   the merge; a skipped matrix job would report under the wrong name). Pushes to main, the
 #   schedule and manual runs always test everything.
-# - core: the engine alone, `.[dev]`. Tests that need an optional extra skip cleanly.
+# - core: the engine alone, `.[dev,gateway-test]`. Tests that need another optional extra skip
+#   cleanly. The PostgreSQL gateway (concilium serve, docs/gateway.md) needs no extra and its
+#   tests no dbt (a fake MetricService): tests/test_pg_translate.py, test_pg_catalog.py
+#   (replays tests/fixtures/pg_sessions), test_pg_protocol.py, test_pg_cli.py, and
+#   test_pg_psycopg.py, end to end with psycopg, the test extra gateway-test; with
+#   CONCILIUM_REQUIRE=gateway-test they must run here. scripts/gateway-drivers/run.sh
+#   (pgjdbc, Npgsql in Docker) is manual, not in CI.
 # - splink: `.[dev,splink]`. CONCILIUM_REQUIRE=splink turns a skip for Splink into a failure,
 #   so the Splink adapter's tests (and lesson 5) must run here.
 # - mcp: `.[dev,mcp]` with the mcp SDK version last tested (pinned below), and
@@ -27,13 +33,15 @@ permissions:
 #   path) and runs .github/scripts/smoke_installed.py: the README quick start, the shipped
 #   ontology and shapes, and the concilium command.
 # - dbt, dbt-2, dbt-3: `.[dev,dbt]` and CONCILIUM_REQUIRE=dbt, in three shards (the matrix of
-#   the `dbt` job; a new dbt test file goes in the shard that finishes first): the generated
+#   the `dbt` job; a new dbt test file goes in the shard that finishes first; a shard may add
+#   extras, as dbt-3 adds mcp, pinned, for the MCP metric tools' tests): the generated
 #   dbt project is built with dbt (`dbt deps` fetches datavault4dbt from dbt Hub, kept in
 #   pytest's cache between runs), checked against its model, and lesson 14 runs end to end.
 #   Made-up data only.
 # - dbt-floor: the dbt extra at the DuckDB floor (dbt-duckdb with duckdb 1.1).
 # - minimum: the lowest versions pyproject allows (duckdb 1.1, sqlglot 25, rdflib 7.0,
-#   pyshacl 0.26), the whole suite. When it fails, raise the floor in pyproject.
+#   pyshacl 0.26), the whole suite, with the gateway's test driver. When it fails, raise the
+#   floor in pyproject.
 # - mcp-latest: the newest mcp below 3 (pyproject allows >=2.4,<3), the same tests. It warns
 #   (continue-on-error) when a new SDK release breaks the server, without blocking; see
 #   docs/mcp.md, "Maintenance". When it passes on a newer version, raise the pin in `mcp`.
@@ -55,7 +63,7 @@ env:
   # these skips the tests. Keep out of it every file a test reads (README.md, CLAUDE.md,
   # docs/modelling.md, the tutorial); test_line_endings still checks every file (core).
   DOCS_ONLY: >-
-    docs/architecture.md docs/backends.md docs/ingest.md docs/mcp.md docs/state.md
+    docs/architecture.md docs/backends.md docs/ingest.md docs/mcp.md docs/metrics.md docs/state.md
     docs/design/* docs/reviews/*
     PROGRESS.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md
 
@@ -100,6 +108,7 @@ jobs:
         python-version: ["3.11", "3.12", "3.13"]
     env:
       TEST: ${{ needs.changes.outputs.test }}
+      CONCILIUM_REQUIRE: gateway-test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -107,8 +116,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: pyproject.toml
-      - name: Install (no optional extras)
-        run: pip install -e '.[dev]'
+      - name: Install (no optional extras but the gateway's test driver)
+        run: pip install -e '.[dev,gateway-test]'
       - name: Lint
         run: |
           ruff check .
@@ -194,9 +203,13 @@ jobs:
             tests: >-
               tests/test_tutorial.py tests/test_model_dbt.py
               tests/test_invoices_example.py tests/test_hub_from_transactions.py
-              tests/test_key_normalisers.py
+              tests/test_key_normalisers.py tests/test_metrics.py
+            # the MCP metric tools' tests too (test_metrics.py), at the mcp job's pinned SDK
+            extras: dev,dbt,mcp
+            pins: mcp==2.4.1
+            require: dbt,mcp
     env:
-      CONCILIUM_REQUIRE: dbt
+      CONCILIUM_REQUIRE: ${{ matrix.require || 'dbt' }}
       TEST: ${{ needs.changes.outputs.test }}
     steps:
       - uses: actions/checkout@v4
@@ -216,7 +229,7 @@ jobs:
           restore-keys: datavault4dbt-
       - name: Install with dbt (dbt-core, dbt-duckdb, dbt-metricflow)
         if: env.TEST == 'true'
-        run: pip install -e '.[dev,dbt]'
+        run: pip install -e '.[${{ matrix.extras || 'dev,dbt' }}]' ${{ matrix.pins }}
       - name: Generate, build and check the dbt project; tutorial lesson 14 (synthetic data only)
         if: env.TEST == 'true'
         run: pytest -q -rs $XDIST ${{ matrix.tests }}
@@ -253,6 +266,7 @@ jobs:
         run: >-
           pytest -q -rs $XDIST
           tests/test_model_dbt.py tests/test_semantic_layer.py tests/test_marts_generate.py
+          tests/test_metrics.py
 
   windows:
     if: github.event_name != 'pull_request'
@@ -284,7 +298,7 @@ jobs:
       run:
         shell: bash
     env:
-      CONCILIUM_REQUIRE: dbt
+      CONCILIUM_REQUIRE: ${{ matrix.require || 'dbt' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -293,7 +307,7 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install with dbt on Windows
-        run: pip install -e '.[dev,dbt]'
+        run: pip install -e '.[${{ matrix.extras || 'dev,dbt' }}]' ${{ matrix.pins }}
       - name: Generate, build and check the dbt project; tutorial lesson 14 (synthetic data only)
         run: pytest -q -rs $XDIST ${{ matrix.tests }}
 
@@ -347,7 +361,7 @@ jobs:
       - name: Install with the lowest dependency versions pyproject allows
         if: env.TEST == 'true'
         run: |
-          pip install -e '.[dev]' 'duckdb==1.1.*' 'sqlglot==25.*' 'rdflib==7.0.*' 'pyshacl==0.26.*'
+          pip install -e '.[dev,gateway-test]' 'duckdb==1.1.*' 'sqlglot==25.*' 'rdflib==7.0.*' 'pyshacl==0.26.*'
           pip show duckdb sqlglot rdflib pyshacl | grep -E '^(Name|Version)'
       - name: Tests (synthetic data only)
         if: env.TEST == 'true'

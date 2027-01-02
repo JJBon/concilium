@@ -17,7 +17,7 @@ pip install -e '.[mcp]'      # or: uv pip install -e '.[mcp]'
 
 ```sh
 concilium mcp --entity <entity.toml> --db <state.duckdb> --person "<your name>" \
-    [--allow-dir <dir>]... [--read-only] [--strict] [--agent <id>]
+    [--allow-dir <dir>]... [--read-only] [--strict] [--agent <id>] [--dbt <dir> [--model <model.toml>]]
 ```
 
 | Option | What it fixes |
@@ -28,6 +28,8 @@ concilium mcp --entity <entity.toml> --db <state.duckdb> --person "<your name>" 
 | `--read-only` | Opens an existing database read-only and offers no `load`, `profile`, `model_suggest`, `add_records`, `propose`, `resolve` or `revise`. |
 | `--strict` | No tool records a decision, even when the client can ask: `resolve` and `revise` return the question, the options and the `concilium decide` command for the person to type (also `CONCILIUM_STRICT=1`). See "Strict mode". |
 | `--agent` | The id proposals are recorded under, as a model (default `mcp-agent`). |
+| `--dbt` | A built dbt project (`concilium build`): offers `list_metrics` and `metric`, its metrics through MetricFlow, read-only (needs `concilium[dbt]`). None given: neither is offered. |
+| `--model` | With `--dbt`: the model file the project is checked against (`model check --dbt`; default: the one beside the project). |
 
 It talks over stdio, so the client starts it as a subprocess.
 
@@ -96,6 +98,8 @@ should be a choice each person makes: copy the example and set your own name.
 | `propose` | The agent's suggestion for an item, with a reason (required). It changes nothing. |
 | `resolve` | Asks the person to decide an item (see below). |
 | `revise` | Asks the person whether to revise an earlier decision of a person. |
+| `list_metrics` | With `--dbt`: the build's metrics, each as a table: its value column, then what it can be grouped by (entities, dimensions, `metric_time` at each grain, as `metric_time__month`), with types, descriptions and the model's IRIs, and whether it adds up (`additive`: a sum or a count does, an average does not). Empty, with the reason (`refused`), while the build does not match its model. |
+| `metric` | With `--dbt`: `metrics`, `group_by`, `where` (MetricFlow's filter syntax, comparisons only), `order_by` (`-name` descending) and `limit` (default 100, up to 10,000): MetricFlow's answer on the build, read-only; the columns, the rows, `cut` when there were more, the build it came from and MetricFlow's SQL. An undeclared metric or column, a personal attribute, or a build that fails `model check --dbt` is refused as a tool error, and nothing runs. See [metrics.md](metrics.md). |
 
 Resources (small): `concilium://stats` and `concilium://entity/{entity_id}/views`.
 
@@ -200,6 +204,12 @@ the MCP server, in strict mode, where decisions must stay out of its reach.
 ## Limits and safety
 
 - One database and one entity type, fixed at start. No tool runs SQL or takes a table name.
+- **Metrics** (`--dbt`): one built project, fixed at start; each call answers from its newest
+  build (a new one is picked up once `concilium build` has swapped it in). MetricFlow writes
+  every statement that runs; the warehouse is attached read-only with external access off; a
+  filter may only compare the metric's declared columns with values; no personal attribute is
+  ever a column. Nothing is answered while `model check --dbt` fails. The same core answers the
+  PostgreSQL gateway (issue #57): [metrics.md](metrics.md).
 - `load` and `profile` read only regular files in the allowed directories, after resolving
   symlinks and `..`, with a known suffix and at most 500 MB. A path is read as one exact
   file, never as a pattern: DuckDB's readers take `*`, `?`, `[...]` and `{...}` as globs (and

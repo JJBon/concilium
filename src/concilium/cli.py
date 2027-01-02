@@ -401,6 +401,53 @@ def _main(argv: list[str] | None = None) -> int:
         default=30.0,
         help="seconds a batch waits for another writer to finish (default 30), then stops",
     )
+    mt = sub.add_parser(
+        "metrics",
+        help="read a build's metrics through MetricFlow, read-only (needs concilium[dbt]); see "
+        "docs/metrics.md",
+    )
+    mtsub = mt.add_subparsers(dest="metrics_cmd", required=True)
+    mtl = mtsub.add_parser(
+        "list", help="each metric as a table: its columns, their types, whether it adds up"
+    )
+    mtq = mtsub.add_parser(
+        "query", help="a metric by its dimensions, as MetricFlow answers it on the build"
+    )
+    for x in (mtl, mtq):
+        x.add_argument("dbt", metavar="DBT_DIR", help="the built dbt project (concilium build)")
+        x.add_argument(
+            "--model",
+            help="the model file to check the project against (model check --dbt; default: the "
+            "one beside the project, that it was generated from)",
+        )
+    mtq.add_argument("--metric", action="append", required=True, help="a metric (repeatable)")
+    mtq.add_argument(
+        "--by",
+        action="append",
+        default=[],
+        metavar="COLUMN",
+        help="a column to group by (repeatable): member, member__name, metric_time__month",
+    )
+    mtq.add_argument(
+        "--grain",
+        choices=["day", "week", "month", "quarter", "year"],
+        help="group by metric_time at this grain too (or, with --by metric_time, its grain)",
+    )
+    mtq.add_argument(
+        "--where",
+        action="append",
+        default=[],
+        help="a filter in MetricFlow's syntax (repeatable): "
+        "\"{{ Dimension('member__name') }} = 'x'\"",
+    )
+    mtq.add_argument(
+        "--order",
+        action="append",
+        default=[],
+        help="order by a column or a metric (repeatable); --order=-name for descending",
+    )
+    mtq.add_argument("--limit", type=int, help="at most this many rows")
+    mtq.add_argument("--sql", action="store_true", help="print MetricFlow's SQL after the rows")
     mc = sub.add_parser(
         "mcp",
         help="run the MCP server for agents over stdio (needs concilium[mcp]); see docs/mcp.md",
@@ -434,12 +481,32 @@ def _main(argv: list[str] | None = None) -> int:
         "revise return the question, the options and the concilium decide command for the "
         "person to run (default: $CONCILIUM_STRICT=1); recommended beyond the tutorial",
     )
+    mc.add_argument(
+        "--dbt",
+        metavar="DIR",
+        help="a built dbt project (concilium build): offers list_metrics and metric, its "
+        "metrics through MetricFlow, read-only (needs concilium[dbt])",
+    )
+    mc.add_argument(
+        "--model",
+        help="with --dbt: the model file to check the project against (model check --dbt; "
+        "default: the one beside the project)",
+    )
+    from .pg.cli import add_parser as _add_serve_parser
+
+    _add_serve_parser(sub)
     args = p.parse_args(argv)
 
     if args.cmd == "decide":
         return _decide(args)
     if args.cmd == "build":
         return _build(args)
+    if args.cmd == "metrics":
+        return _metrics(args)
+    if args.cmd == "serve":
+        from .pg.cli import run as _serve
+
+        return _serve(args)
     if args.cmd == "mcp":
         try:
             from .mcp_server import serve
@@ -454,6 +521,8 @@ def _main(argv: list[str] | None = None) -> int:
             read_only=args.read_only,
             agent=args.agent,
             strict=args.strict,
+            dbt=args.dbt,
+            model=args.model,
         )
 
     if args.cmd == "profile":
@@ -748,6 +817,82 @@ def _build(args) -> int:
         print(f"error: {e.step}: {e}", file=sys.stderr)
         return e.code
     return 0
+
+
+def _metrics(args) -> int:
+    """``concilium metrics list|query``: 0 when answered, 1 when refused, 2 on an error."""
+    try:
+        from .metrics import GroupBy, MetricQuery, MetricRefused, MetricService
+    except ImportError as e:  # pragma: no cover
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    try:
+        svc = MetricService.open(Path(args.dbt), Path(args.model) if args.model else None)
+    except ImportError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    except (ValueError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    try:
+        if args.metrics_cmd == "list":
+            if svc.refusal:
+                print(f"refused: {svc.refusal}", file=sys.stderr)
+                return 1
+            print(f"build {svc.build}")
+            for t in svc.tables():
+                adds = "adds up" if t.additive else "does not add up: never sum its rows"
+                print(f"\n{t.name} ({t.columns[0].type}; {adds}): {t.description}")
+                for c in t.columns[1:]:
+                    grain = f", by {c.grain}" if c.grain else ""
+                    grain += " (its default grain)" if c.name == "metric_time" else ""
+                    print(f"  {c.name}  {c.type}  {c.kind}{grain}")
+            return 0
+        by = [GroupBy(b) for b in args.by]
+        if args.grain:
+            at = [i for i, b in enumerate(by) if b.name == "metric_time"]
+            if at:
+                by[at[0]] = GroupBy("metric_time", args.grain)
+            else:
+                by.append(GroupBy("metric_time", args.grain))
+        q = MetricQuery(tuple(args.metric), tuple(by), tuple(args.where), tuple(args.order),
+                        args.limit)  # fmt: skip
+        try:
+            r = svc.query(q)
+        except MetricRefused as e:
+            print(f"refused: {e}", file=sys.stderr)
+            return 1
+        print(_table([c.name for c in r.columns], r.rows))
+        print(f"({len(r.rows)} row{'s' if len(r.rows) != 1 else ''}; build {r.build})")
+        if args.sql:
+            print(r.sql)
+        return 0
+    finally:
+        svc.close()
+
+
+def _table(head: list[str], rows: list[tuple]) -> str:
+    """Rows as a plain text table, numbers to the right."""
+    from datetime import datetime
+    from decimal import Decimal
+
+    def cell(v) -> str:
+        if v is None:
+            return ""
+        if isinstance(v, datetime):
+            return v.isoformat(sep=" ") if v.time() != datetime.min.time() else str(v.date())
+        return str(v)
+
+    body = [[cell(v) for v in r] for r in rows]
+    right = [bool(rows) and all(isinstance(r[i], (int, float, Decimal)) or r[i] is None
+                                for r in rows) for i in range(len(head))]  # fmt: skip
+    width = [max([len(h), *(len(r[i]) for r in body)]) for i, h in enumerate(head)]
+
+    def line(cells):
+        return "  ".join(c.rjust(w) if r else c.ljust(w)
+                         for c, w, r in zip(cells, width, right, strict=True)).rstrip()  # fmt: skip
+
+    return "\n".join([line(head), line(["-" * w for w in width]), *(line(r) for r in body)])
 
 
 def _model_check_dbt(m, args) -> int:
