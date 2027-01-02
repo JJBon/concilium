@@ -115,7 +115,8 @@ generated files' header names. A seeded or moved project has none beside it; wit
 everything is refused, as when the check fails.
 
 **`reload()`** switches to a newer build: one whose warehouse, `target/semantic_manifest.json`,
-`target/run_results.json` or `concilium-generated.json` changed on disk. While `concilium build`
+`target/run_results.json` or `concilium-generated.json` changed on disk, or the model it is
+checked against did (the check runs again). While `concilium build`
 works (`DIR/.concilium-build` exists) the last good build's files are in place and keep
 answering, and nothing switches until the build has swapped its own in (all or nothing,
 modelling.md). The new build is loaded and checked beside the old one, then takes its place at

@@ -174,7 +174,8 @@ class MetricService:
         """Switch to a newer build if ``concilium build`` has finished one; True if it did.
 
         A build is newer when its warehouse, ``target/semantic_manifest.json``,
-        ``target/run_results.json`` or ``concilium-generated.json`` changed on disk. While
+        ``target/run_results.json`` or ``concilium-generated.json`` changed on disk, or the model
+        it is checked against did (it is checked again). While
         ``concilium build`` works (``DIR/.concilium-build`` exists) the last good build's files
         are in place and keep answering: nothing is switched until it has swapped in its own.
         The new build is loaded and checked beside the old one, then takes its place at once;
@@ -183,7 +184,7 @@ class MetricService:
             return False
         with self._reload_lock:
             old = self._current
-            if _fingerprint(self.dbt_dir) == old.fingerprint:
+            if _fingerprint(self.dbt_dir, self.model) == old.fingerprint:
                 return False
             if (self.dbt_dir / _BUILDING).exists():
                 return False
@@ -247,9 +248,11 @@ def _files(dbt_dir: Path) -> tuple[Path, ...]:
             dbt_dir / MARKER)  # fmt: skip
 
 
-def _fingerprint(dbt_dir: Path) -> tuple:
-    """What identifies a build on disk: each of its files' identity (inode, time, size)."""
-    return tuple(_stat(p) for p in _files(dbt_dir))
+def _fingerprint(dbt_dir: Path, model: Path | None = None) -> tuple:
+    """What identifies a build on disk: each of its files' identity (inode, time, size), and the
+    model's it is checked against (an edited model is checked again)."""
+    path = model if model is not None else model_beside(dbt_dir)
+    return (*(_stat(p) for p in _files(dbt_dir)), path, _stat(path) if path else None)
 
 
 def _column_type(duck: str) -> ColumnType:
@@ -364,7 +367,7 @@ def _load(dbt_dir: Path, model: Path | None, keep_open: bool) -> _Build:
             b = _Build(dbt_dir, model, keep_open)
         except _Stale:
             continue
-        if _fingerprint(dbt_dir) == b.fingerprint:
+        if _fingerprint(dbt_dir, model) == b.fingerprint:
             return b
         b.retire()
     return _Build(dbt_dir, model, keep_open, raise_stale=False)
@@ -380,7 +383,7 @@ class _Build:
 
         self.dbt_dir = dbt_dir
         self.keep_open = keep_open
-        self.fingerprint = _fingerprint(dbt_dir)
+        self.fingerprint = _fingerprint(dbt_dir, model)
         self.warehouse = warehouse_path(dbt_dir)
         self.label = _label(dbt_dir)
         self.refusal: str | None = None

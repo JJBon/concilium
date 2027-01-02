@@ -260,11 +260,13 @@ def test_dates_and_text_in_a_filter(svc):
 
 def test_a_failing_check_refuses_everything_with_its_first_violations(built, tmp_path, ran):
     """While the build does not match its model (here: the model declares a metric the build
-    does not have), no table is listed and every query is refused with the check's reason."""
+    does not have), no table is listed and every query is refused with the check's reason;
+    once the model matches again, reload checks it again and answers."""
     model, _, out = _copy_built(built, tmp_path)
     import tomllib
 
-    data = tomllib.loads(model.read_text(encoding="utf-8"))
+    good = model.read_text(encoding="utf-8")
+    data = tomllib.loads(good)
     late = next(x for x in data["metrics"] if x["name"] == "late_fees")
     data["metrics"].append({**late, "name": "late_fees_again"})
     model.write_text(dump_model(data), encoding="utf-8")
@@ -276,9 +278,14 @@ def test_a_failing_check_refuses_everything_with_its_first_violations(built, tmp
         assert s.refusal.endswith("no metric is answered until it passes")
         with pytest.raises(MetricRefused, match="model check --dbt fails"):
             s.query(MetricQuery(("late_fees",)))
+        assert ran == []
+        assert s.reload() is False  # nothing changed
+        model.write_text(good, encoding="utf-8")  # the model as it was built: checked again
+        os.utime(model, ns=(time.time_ns(), time.time_ns() + 10**9))
+        assert s.reload() is True and s.refusal is None
+        assert s.query(MetricQuery(("late_fees",))).rows
     finally:
         s.close()
-    assert ran == []
     # the model given by hand wins over the one beside the project
     s = MetricService.open(out, built[2])
     try:
