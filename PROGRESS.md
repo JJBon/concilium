@@ -13,6 +13,37 @@ A short log of what is done and what is next. Newest first.
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
 
+## 2027-01-01: golden history in business time (#34, track B)
+
+The golden history keeps two times. **Business time** (`business_from`, `business_to`): when a
+golden row was true at the sources, for metrics and point-in-time questions. **Processing
+time** (`valid_from`, `valid_to`, as before): when Concilium held it, for audit. The row true at
+a business instant is what survivorship (the same rules, the people's decisions in force) gives
+over what the sources had said by then, each record as its latest version observed at or
+before it; so `most_recent`, `source_precedence` and the others need no rule of their own, a
+decision holds from when its conflict began (`valid_from` says when it was known), and batch
+and incremental runs agree. The engine runs its survivorship once over every (entity, instant)
+pair (the benchmark's batch load about 25% longer, an incremental record about 45%). The rows
+held now are the business history as known now; the current row is the held one with no
+`business_to` (`Engine.golden(view, business_at=, as_of=)`). A late record, or a late version
+(which now recomputes its entity), ends the rows it changes and starts their successors; the
+rows held before stay as they were. A store made before opens as it is (no
+`DefinitionChanged`): its rows have no business times until each entity is recomputed.
+`business_from` and `business_to` are reserved attribute names.
+
+A type 2 dimension's mart gets a new version: each period of the business history held now,
+with `business_from`, `business_to` and `known_from` (processing time: since when Concilium
+holds the row); the version before keeps `valid_from` and `valid_to` and its meaning. Type 1
+is unchanged (its current row). MetricFlow's validity window is business time, so a metric
+grouped by a type 2 dimension's attributes puts each event under the version true at its date:
+a test renames three members midway and compares every metric, in total, by member and by
+name, with the engine's numbers from the export alone (also at the dbt floor). The ontology
+names both kinds (`mdl:TimeKind`, `mdl:BusinessTime`, `mdl:ProcessingTime`; each time column's
+kind by its role, `dbt:TimeRole`); the golden satellite must keep both, `model check --dbt`
+refuses a type 2 dimension a metric is grouped through whose validity window is not business
+time, and MQ17 says which time each history answers. The check on a fact's relationships test
+now looks at its dimension's latest version only (a second version of a dimension was refused).
+
 ## 2027-01-01: the semantic layer on the marts (#41, piece 4)
 
 One path now: raw vault, reconciled layer, information marts, MetricFlow semantic models,

@@ -282,12 +282,15 @@ record id only.
 ## Golden satellites
 
 `<type>__golden_<view>` is the documented output of each view, and the table a warehouse reads
-(dbt declares it as a source in phase 3). It has **one row per stable entity id per change**:
+(dbt declares it as a source in phase 3). It is the **golden history** of each stable entity id,
+in two times (issue #34): one row per period of its business history, per change of what
+Concilium holds:
 
 | Column | |
 |---|---|
 | `entity_id` | the stable id |
-| `valid_from`, `valid_to` | the engine's time of the operation that made the row, and of the one that ended it (NULL while current) |
+| `valid_from`, `valid_to` | **processing time**: the engine's time of the operation that made the row, and of the one that ended it (NULL while Concilium holds it) |
+| `business_from`, `business_to` | **business time**: when the row was true at the sources, from their `observed_at` (`business_to` NULL: still true; `business_from` NULL: no record of the entity has a time) |
 | `<attribute>` | the view's value, in the attribute's datatype (text for text; NULL when it is in conflict, or its text does not cast) |
 | `<attribute>__text` | the text, for an attribute with a datatype |
 | `<attribute>__status` | `settled`, `decided` or `conflict` (NULL: no record gives a value) |
@@ -295,11 +298,21 @@ record id only.
 | `<attribute>__decision_id` | the person's decision that chose it, a pointer into `<type>__decisions` |
 | `<attribute>__records` | the records behind it (its lineage then), sorted |
 
-These names are reserved: no attribute may be named `entity_id`, `valid_from` or `valid_to`, in
+These names are reserved: no attribute may be named `entity_id`, `valid_from`, `valid_to`,
+`business_from` or `business_to`, in
 any case (DuckDB compares column names in any case), and no attribute name has a double
 underscore, so none ends in `__text`, `__status`, `__rule`, `__decision_id` or `__records`. A
 definition that does is refused in those words. **Upgrading**: a store whose definition has an
-attribute named `valid_from` or `valid_to` must rename it (and rebuild) before it opens.
+attribute named `valid_from`, `valid_to`, `business_from` or `business_to` must rename it (and
+rebuild) before it opens.
+
+**Business time.** The row true at a business instant is what survivorship gives over what the
+sources had said by then: each record as its latest version observed at or before it (a record
+with no `observed_at` counts at every instant), the same rules, and the people's decisions in
+force, each holding where the claims are ones the person saw. The rows change only at the
+sources' `observed_at`; an entity's first row starts at its earliest, its last has no end, and
+the rows Concilium holds now follow one another with no gap or overlap. The **current row** is
+the held row with no `business_to`. Entity membership is as Concilium knows it now.
 
 A row ends, and the entity's next row starts, at the operation that changed anything in it: a
 value, its status, the rule or decision behind it, or the records behind it (MQ07 asks which
@@ -310,23 +323,32 @@ merge, the absorbed id's last row ends and the surviving id's next row starts at
 new row (its records changed) and each new id its first; an entity a batch load no longer holds
 ends.
 
-- The times are **transaction time** (when the engine's view changed), not the sources'
-  `observed_at`.
+- `valid_from` and `valid_to` are **processing time** (transaction time: when the engine's view
+  changed); `business_from` and `business_to` are **business time** (from the sources'
+  `observed_at`). A record that arrives late (observed before the ones loaded, or an earlier
+  version of a record, which now recomputes its entity) changes the business history: the rows
+  it changes end, their successors start, and every other row stays as it was held, so the
+  history as held at an earlier processing time reads as it did.
 - **The times never go backwards.** An operation whose time (`now`, given by the caller or read
   from the clock) is not later than the satellite's latest change is recorded 1 microsecond
   after that change, so no row ends before it starts and none is empty; the operation itself
   is not refused (a clock stepped back must not stop the engine). A `now` with a time zone is
   taken in UTC.
-- `Engine.golden(view)` gives the current rows; `as_of=` the rows valid at a time;
-  `history=True` every row. The current row of an old id finds the entity that absorbed it.
+- `Engine.golden(view)` gives the current rows; `business_at=` the rows true at a business
+  instant, as held now; `as_of=` as held at a processing instant (the current rows then, or with
+  `business_at=` the rows held true at that instant); `history=True` every row, of both times.
+  The current row of an old id finds the entity that absorbed it.
+- A store made before business time keeps its rows, their business times empty, until each
+  entity is next recomputed: its business history is then held from that operation, and the row
+  before ends. It needs no rebuild (no `DefinitionChanged`).
 - A store made before the satellites gets one row per entity, valid from when it is opened. A
   definition rebuilt with other attributes, datatypes or views keeps the history in the columns
   both layouts have. An attribute keeps its text (from its `__text` column, or its value when it
   was text), and a new datatype is cast from that text with the same strict casts as the live
   rows: a text that does not cast stays in `__text` with no typed value, and no rounding makes a
   value no source gave. A view that is no longer declared keeps its table, unchanged.
-- Batch and incremental runs agree on the current rows (the canonical snapshot compares them);
-  their histories differ, as their operations do.
+- Batch and incremental runs agree on the business history held now (the canonical snapshot
+  compares it); their processing histories differ, as their operations do.
 
 **The export.** `concilium export --db DB --out warehouse.duckdb` (or a directory for Parquet;
 `concilium.export.export`) writes every type's golden satellites (all rows), its references (as
