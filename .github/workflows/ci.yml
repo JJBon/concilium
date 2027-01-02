@@ -71,8 +71,8 @@ env:
   # these skips the tests. Keep out of it every file a test reads (README.md, CLAUDE.md,
   # docs/modelling.md, the tutorial); test_line_endings still checks every file (core).
   DOCS_ONLY: >-
-    docs/architecture.md docs/backends.md docs/ingest.md docs/mcp.md docs/metrics.md docs/state.md
-    docs/design/* docs/reviews/*
+    docs/architecture.md docs/backends.md docs/gateway.md docs/ingest.md docs/mcp.md
+    docs/metrics.md docs/state.md docs/design/* docs/examples/* docs/reviews/*
     PROGRESS.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md
 
 jobs:
