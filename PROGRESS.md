@@ -12,10 +12,30 @@ A short log of what is done and what is next. Newest first.
    changes nothing and says which action was refused. Each decision records the grant it was
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
-2. **A PostgreSQL gateway for BI tools (#57).** Power BI, Excel, Superset, Metabase and other tools
-   connect with their PostgreSQL connector and read the metrics as tables; the gateway maps their
-   SQL to metric queries through MetricFlow, with the same refusals as the agents' tools (#46).
-   A spike checks which tools connect first.
+2. **Cumulative, derived and ratio metrics in the model (#64)**: rolling windows, running totals,
+   period-over-period and ratios, defined once and computed by MetricFlow, so every reader gets
+   the same number.
+3. **A split's absorbed entity id (#32)**: after a split it still resolves to the kept entity;
+   incremental marts wait for this.
+
+## 2027-01-02: the PostgreSQL gateway for BI tools (#57, #63)
+
+- **`concilium serve DBT_DIR`**: a built project's metrics over the PostgreSQL protocol, read-only,
+  as one table per metric in the schema `metrics`, for Power BI, Excel, Superset, Metabase,
+  DBeaver and psql. It reads a tool's SQL with SQLGlot into a metric query and MetricFlow writes
+  every statement that runs; what can't be one (`COUNT(*)`, a sum of an average, joins, window
+  functions, undeclared or personal columns, writes) is refused with a PostgreSQL error code
+  and a hint, and nothing runs.
+- **Protocol**: TLS (a certificate you give, or a self-signed one for tests), SCRAM-SHA-256 or
+  cleartext sign-in from a users file of salted hashes (`--add-user`), simple and extended query
+  protocol, text and binary results, cancel, a connection limit. It listens on 127.0.0.1 by
+  default; another address needs TLS and a users file. Power BI and Excel check the certificate
+  when encryption is on: use one Windows trusts. [docs/gateway.md](docs/gateway.md).
+- **Checked by hand on the library example**: Npgsql 4.0.10 on Windows (the driver of Power BI
+  and Excel), psql 16, pgjdbc 42.7.5, Npgsql 8.0.6 and Superset 6.1 (bar, big number, monthly
+  line, a time range; its own rolling mean, running total and time comparison work on the
+  returned rows) give the numbers `mf query` gives. Excel and Power BI themselves are not yet
+  checked.
 
 ## Reading metrics: the core of the gateway and the agents' metric tools (#57 layer 1, #46)
 
@@ -70,8 +90,8 @@ An alpha: the API and file formats may still change. Python 3.11-3.13, Linux, ma
   - The semantic views (`<hub>_current`, `<link>_facts`, `<hub>_rows`, `<link>_rows`) and the
     `reconciled_at` / `loaded_at` dimensions are gone: query the marts' semantic models.
   - `business_from` and `business_to` are reserved attribute names.
-- **Not yet:** incremental marts wait for the engine's change set (#32); a PostgreSQL gateway for
-  BI tools is #57; tools for agents to query the graph are #46.
+- **Not yet:** incremental marts wait for the engine's change set (#32); tools for agents to
+  query the graph are #46 (the metric tools are in since #63).
 
 ## 2027-01-01: the raw vault on load time, a point-in-time table on business time (#34, track A)
 
