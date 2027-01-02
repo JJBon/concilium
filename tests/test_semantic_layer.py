@@ -278,6 +278,59 @@ def test_a_type2_dimension_groups_each_event_under_its_version_at_that_date(buil
         assert got != old
 
 
+def test_mq17_says_which_time_each_history_answers(built, built_type2):
+    """MQ17 (issue #34): the golden satellites keep both times; a type 2 dimension's validity
+    window is business time, and its known_from processing time."""
+    for (_, out, model, _), dim in ((built, None), (built_type2, "dim_member_v2")):
+        g = joined_graph(load_model(model), out)
+        got = {tuple(str(x) if x is not None else None for x in r)
+               for r in g.query(query_text("MQ17"))}  # fmt: skip
+        golden = {("sat_member_golden", "sat_member_golden", c, k, None, None) for c, k in (
+            ("valid_from", "processing time"), ("valid_to", "processing time"),
+            ("business_from", "business time"), ("business_to", "business time"))}  # fmt: skip
+        assert golden <= got
+        marts = {r for r in got if r[0].startswith("dim_member")}
+        if dim is None:  # type 1: no history of its own
+            assert marts == set()
+            continue
+        assert marts == {
+            ("dim_member", dim, "business_from", "business time", "member", "start"),
+            ("dim_member", dim, "business_to", "business time", "member", "end"),
+            ("dim_member", dim, "known_from", "processing time", None, None),
+        }
+
+
+def test_a_type2_validity_window_in_processing_time_is_refused(built_type2, tmp_path):
+    """model check --dbt: a type 2 dimension a metric is grouped through joins on business
+    time; a window moved by hand to known_from (processing time) is refused by name, besides
+    the drift."""
+    tmp, out, model, _ = built_type2
+    edited = _edited(out, tmp_path)
+    yml = edited / "models" / "semantic" / "_semantic_models.yml"
+    text = yml.read_text(encoding="utf-8")
+    start = "          validity_params:\n            is_start: true\n            is_end: false\n"
+    assert text.count(start) == 1
+    text = text.replace(start, "", 1)
+    known = '      - name: "known_from"\n        type: "time"\n        type_params:\n' \
+            '          time_granularity: "day"\n'  # fmt: skip
+    assert text.count(known) == 1
+    text = text.replace(known, known + start, 1)
+    yml.write_text(text, encoding="utf-8")
+    done = _parse(edited, tmp / "dbt" / EXPORT_NAME)
+    assert done.returncode == 0, done.stdout[-2000:]
+    v = check_dbt(load_model(model), edited).violations
+    want = [x for x in v if x.startswith("dimension 'member': is type 2")]
+    assert want == [
+        f"dimension 'member': is type 2 and the metric {mt} is grouped through it, but the "
+        "start of its semantic model member's validity window, known_from, is not business "
+        "time (processing time): an event would join the version Concilium held at its date, "
+        "not the one true then; the window is business_from and business_to (generate again)"
+        for mt in sorted(METRICS)
+    ]
+    assert "models/semantic/_semantic_models.yml: not what was generated (edited by hand): " \
+           "edit the model and generate again" in v  # fmt: skip
+
+
 def test_mq04_names_the_metricflow_metric_of_each_metric(built):
     tmp, out, model, _ = built
     g = joined_graph(load_model(model), out)
@@ -552,9 +605,10 @@ def test_mq07_and_mq08_say_where_the_answers_are(built):
                                          initBindings={"attribute": Literal("name")})]  # fmt: skip
     want = ANSWERS["MQ07"]["member"]
     assert {(str(r.get("golden")), str(r.get("key")), str(r.get("records")), str(r.get("from")),
-             str(r.get("to")), str(r.get("semanticModel")), str(r.get("pit"))) for r in rows} == {
+             str(r.get("to")), str(r.get("trueFrom")), str(r.get("trueTo")),
+             str(r.get("semanticModel")), str(r.get("pit"))) for r in rows} == {
         (want["golden"], want["key"], "name__records", want["from"], want["to"],
-         want["semantic_model"], want["pit"])
+         want["true_from"], want["true_to"], want["semantic_model"], want["pit"])
     }  # fmt: skip
     rows = [r.asdict() for r in g.query(query_text("MQ08"))]
     member = {(str(r.get("ids")), str(r.get("current")), str(r.get("linkRows")),

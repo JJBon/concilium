@@ -320,6 +320,22 @@ dbtsh:GoldenShape
                 ?m a dbt:Model ; dbt:implements $this ; dbt:role "golden_satellite" ; dbt:name ?mname .
                 ?sat mdl:parent $this ; mdl:hasAttribute ?a . ?a rdfs:label ?aname .
                 FILTER NOT EXISTS { ?m dbt:hasColumn ?c . ?c dbt:name ?aname ; dbt:role "golden_value" }
+            }""" ] ;
+    # its history in two times (issue #34): when each row was true at the sources (business
+    # time) and when Concilium held it (processing time), each a start and an end
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "its golden satellite {?mname} has no column {?role} of {?kind}: the golden history keeps when each row was true at the sources (business time) and when Concilium held it (processing time)" ;
+        sh:select """
+            SELECT DISTINCT $this ?mname ?role ?kind WHERE {
+                FILTER EXISTS { ?on a dbt:ExportLayers }
+                ?m a dbt:Model ; dbt:implements $this ; dbt:role "golden_satellite" ; dbt:name ?mname .
+                { BIND ("valid_from" AS ?role) BIND (mdl:ProcessingTime AS ?k) }
+                UNION { BIND ("valid_to" AS ?role) BIND (mdl:ProcessingTime AS ?k) }
+                UNION { BIND ("business_from" AS ?role) BIND (mdl:BusinessTime AS ?k) }
+                UNION { BIND ("business_to" AS ?role) BIND (mdl:BusinessTime AS ?k) }
+                BIND (IF(?k = mdl:BusinessTime, "business time", "processing time") AS ?kind)
+                FILTER NOT EXISTS { ?m dbt:hasColumn ?c . ?c dbt:role ?role ; dbt:timeKind ?k }
             }""" ] .
 
 # The semantic layer is on the information marts (#41, piece 4): a semantic model per dimension
@@ -365,6 +381,38 @@ dbtsh:SemanticDimensionShape
                 ?sm a dbt:SemanticModel ; dbt:implements $this ; dbt:role "dimension" ; dbt:name ?smname .
                 FILTER NOT EXISTS { ?sm dbt:overModel ?v . ?v dbt:implements $this ;
                                     dbt:role "dimension" ; dbt:version ?n ; dbt:latestVersion ?n }
+            }""" ] ;
+    # a type 2 dimension a metric can be grouped by joins each event to the version true at
+    # the event's date: its validity window is business time (issue #34), never when Concilium
+    # held the version (processing time), which would put earlier events under no version
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "is type 2 and the metric {?mtname} is grouped through it, but the {?which} of its semantic model {?smname}'s validity window, {?dname}, is not business time ({?kind}): an event would join the version Concilium held at its date, not the one true then; the window is business_from and business_to (generate again)" ;
+        sh:select """
+            SELECT DISTINCT $this ?mtname ?which ?smname ?dname ?kind WHERE {
+                $this mdl:history "type2" .
+                ?mt a mdl:Metric ; rdfs:label ?mtname ; mdl:measure ?a .
+                ?f mdl:projects ?a ; mdl:usesDimension ?u . ?u mdl:dimension $this .
+                ?sm a dbt:SemanticModel ; dbt:implements $this ; dbt:role "dimension" ;
+                    dbt:name ?smname ; dbt:hasDimension ?d .
+                ?d dbt:validity ?which ; dbt:name ?dname .
+                FILTER NOT EXISTS { ?d dbt:readsColumn ?c . ?c dbt:timeKind mdl:BusinessTime }
+                OPTIONAL { ?d dbt:readsColumn ?c2 . ?c2 dbt:timeKind mdl:ProcessingTime .
+                           BIND ("processing time" AS ?pk) }
+                BIND (COALESCE(?pk, "no time the ontology names") AS ?kind)
+            }""" ] ;
+    sh:sparql [
+        sh:prefixes dbtsh:prefixes ;
+        sh:message "is type 2 and the metric {?mtname} is grouped through it, but its semantic model {?smname} has no validity window (the {?which} is missing): MetricFlow would join an event to every version; the window is business_from and business_to (generate again)" ;
+        sh:select """
+            SELECT DISTINCT $this ?mtname ?smname ?which WHERE {
+                $this mdl:history "type2" .
+                ?mt a mdl:Metric ; rdfs:label ?mtname ; mdl:measure ?a .
+                ?f mdl:projects ?a ; mdl:usesDimension ?u . ?u mdl:dimension $this .
+                ?sm a dbt:SemanticModel ; dbt:implements $this ; dbt:role "dimension" ;
+                    dbt:name ?smname .
+                { BIND ("start" AS ?which) } UNION { BIND ("end" AS ?which) }
+                FILTER NOT EXISTS { ?sm dbt:hasDimension ?d . ?d dbt:validity ?which }
             }""" ] .
 
 dbtsh:SemanticFactShape

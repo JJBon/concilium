@@ -59,8 +59,14 @@ mdl:GoldenSatellite
     a owl:Class ;
     rdfs:subClassOf mdl:Satellite ;
     rdfs:label "golden satellite"@en ;
-    rdfs:comment "A hub's reconciled values from one Concilium view, keyed by the stable entity id."@en ;
-    mdm:answers "MQ07" .
+    rdfs:comment "A hub's reconciled values from one Concilium view, keyed by the stable entity id, with their history in two times (mdl:TimeKind): when each row was true at the sources (business time) and when Concilium held it (processing time)."@en ;
+    mdm:answers "MQ07", "MQ17" .
+
+mdl:TimeKind
+    a owl:Class ;
+    rdfs:label "time kind"@en ;
+    rdfs:comment "Which time a history answers (issue #34): business time, what was true on a day (for metrics and point-in-time questions), or processing time, what was known on a day (for audit)."@en ;
+    mdm:answers "MQ17" .
 
 mdl:PointInTime
     a owl:Class ;
@@ -536,7 +542,7 @@ mdl:history
     rdfs:domain mdl:Dimension ;
     rdfs:range xsd:string ;
     rdfs:label "history"@en ;
-    rdfs:comment "How a dimension keeps its hub's changes: type1 (default), each entity's current golden row; type2, every golden row, keyed by entity and valid_from. Golden valid_from and valid_to say when Concilium's view changed, not business time."@en ;
+    rdfs:comment "How a dimension keeps its hub's changes: type1 (default), each entity's current golden row; type2, each period of its business history as Concilium holds it now, keyed by entity and business_from: true at the sources from business_from to business_to (business time, the validity window metrics join on), held since known_from (processing time)."@en ;
     mdm:answers "MQ14" .
 
 mdl:materialized
@@ -591,3 +597,19 @@ mdl:reference
     rdfs:label "reference"@en ;
     rdfs:comment "The reference of the fact's link (the hub and the link's column) that a dimension role is for."@en ;
     mdm:answers "MQ13" .
+
+#################################################################
+# Time kinds (issue #34)
+#################################################################
+
+mdl:BusinessTime
+    a mdl:TimeKind ;
+    rdfs:label "business time"@en ;
+    rdfs:comment "When a value was true at the sources: a golden row's business_from and business_to, from the records' observed at under the same survivorship rules and people's decisions (the row true at an instant is what survivorship gives over what the sources had said by then); a type 2 dimension's validity window."@en ;
+    mdm:answers "MQ17" .
+
+mdl:ProcessingTime
+    a mdl:TimeKind ;
+    rdfs:label "processing time"@en ;
+    rdfs:comment "When Concilium held a value (what it knew, its own history): a golden row's valid_from and valid_to, a type 2 dimension's known_from. A record that arrives late changes business time and leaves what was held before as it was. The raw vault's load time is a time of this kind."@en ;
+    mdm:answers "MQ17" .
