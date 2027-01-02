@@ -4,13 +4,20 @@ on:
   push:
     branches: [main]
   pull_request:
-  workflow_dispatch:  # run by hand from the Actions tab
+  schedule:
+    - cron: "17 6 * * 1"  # Mondays 06:17 UTC: the Windows jobs, which pull requests skip
+  workflow_dispatch:  # run by hand from the Actions tab (the Windows jobs run too)
 
 permissions:
   contents: read
 
-# Six jobs, all required (mark them as required status checks in the branch protection rule,
-# or only `ci-passed`, which needs all six):
+# Required: `ci-passed` needs every job below but mcp-latest; the ruleset also names core,
+# splink, mcp, mcp-latest, minimum and wheel (a new required name goes in the ruleset too).
+# - changes: on a pull request, whether it changes anything besides the docs that no test
+#   reads (DOCS_ONLY below). When it does not, the jobs below still run and report success,
+#   but skip their install and test steps (a required check that does not run would block
+#   the merge; a skipped matrix job would report under the wrong name). Pushes to main, the
+#   schedule and manual runs always test everything.
 # - core: the engine alone, `.[dev]`. Tests that need an optional extra skip cleanly.
 # - splink: `.[dev,splink]`. CONCILIUM_REQUIRE=splink turns a skip for Splink into a failure,
 #   so the Splink adapter's tests (and lesson 5) must run here.
@@ -19,109 +26,234 @@ permissions:
 # - wheel: builds the wheel, installs it in a clean virtual environment (no source tree on the
 #   path) and runs .github/scripts/smoke_installed.py: the README quick start, the shipped
 #   ontology and shapes, and the concilium command.
-# - dbt: `.[dev,dbt]` and CONCILIUM_REQUIRE=dbt: the generated dbt project is built with dbt
-#   (`dbt deps` fetches datavault4dbt from dbt Hub), checked against its model, and lesson 14
-#   runs end to end. Made-up data only.
+# - dbt, dbt-2, dbt-3: `.[dev,dbt]` and CONCILIUM_REQUIRE=dbt, in three shards (the matrix of
+#   the `dbt` job; a new dbt test file goes in the shard that finishes first): the generated
+#   dbt project is built with dbt (`dbt deps` fetches datavault4dbt from dbt Hub, kept in
+#   pytest's cache between runs), checked against its model, and lesson 14 runs end to end.
+#   Made-up data only.
+# - dbt-floor: the dbt extra at the DuckDB floor (dbt-duckdb with duckdb 1.1).
 # - minimum: the lowest versions pyproject allows (duckdb 1.1, sqlglot 25, rdflib 7.0,
 #   pyshacl 0.26), the whole suite. When it fails, raise the floor in pyproject.
-# Not yet required, and not in `ci-passed` until they are green (issues #19 and #20):
-# - windows: the whole suite on Windows, `.[dev]` (paths, line endings, file locks).
-# - windows-dbt: `.[dev,dbt]` on Windows and CONCILIUM_REQUIRE=dbt, the dbt tests and lesson 14.
-# One more job is NOT required, and not in `ci-passed`:
 # - mcp-latest: the newest mcp below 3 (pyproject allows >=2.4,<3), the same tests. It warns
 #   (continue-on-error) when a new SDK release breaks the server, without blocking; see
 #   docs/mcp.md, "Maintenance". When it passes on a newer version, raise the pin in `mcp`.
+#   Not in `ci-passed`.
+# Not required, not in `ci-passed`, and not run on pull requests (issues #19, #20 and #50):
+# pushes to main, the weekly schedule and manual runs only.
+# - windows: the whole suite on Windows, `.[dev]` (paths, line endings, file locks).
+# - windows-dbt, windows-dbt-2, windows-dbt-3: the dbt shards on Windows.
+# Tests run in parallel with pytest-xdist (XDIST), one worker per CPU (4 on GitHub's runners),
+# test by test: a worker that runs out of tests takes some of another's (worksteal), so one
+# long file (test_tutorial.py, test_semantic_layer.py) does not hold up the job; a module
+# fixture is built once in each worker that needs it. Measured faster than --dist loadfile and
+# --dist load (issue #50). Every test writes under its own tmp_path; the one shared folder,
+# pytest's cached datavault4dbt, is written in one rename (tests/dbt_run.py, keep_packages).
+# The mcp jobs run two short files and stay serial.
+env:
+  XDIST: -n auto --dist worksteal
+  # Changed files that no test, lesson or smoke test reads: a pull request that changes only
+  # these skips the tests. Keep out of it every file a test reads (README.md, CLAUDE.md,
+  # docs/modelling.md, the tutorial); test_line_endings still checks every file (core).
+  DOCS_ONLY: >-
+    docs/architecture.md docs/backends.md docs/ingest.md docs/mcp.md docs/state.md
+    docs/design/* docs/reviews/*
+    PROGRESS.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md
+
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      test: ${{ steps.diff.outputs.test }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2  # the merge commit and the base branch it merges into
+      - name: Anything besides docs no test reads?
+        id: diff
+        run: |
+          test=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            test=false
+            files=$(git diff --name-only HEAD^1 HEAD)
+            [ -n "$files" ] || test=true
+            # a deleted or renamed file can break a link that a test checks
+            if git diff --no-renames --name-only --diff-filter=D HEAD^1 HEAD | grep -q .; then
+              echo "tests run: a file is deleted or renamed"; test=true
+            fi
+            set -f  # the patterns in DOCS_ONLY are matched below, not expanded here
+            for f in $files; do
+              hit=false
+              for p in $DOCS_ONLY; do
+                case "$f" in $p) hit=true ;; esac
+              done
+              $hit || { echo "tests run: $f"; test=true; }
+            done
+          fi
+          echo "test=$test" | tee -a "$GITHUB_OUTPUT"
+
   core:
+    needs: changes
     runs-on: ubuntu-latest
     strategy:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
+    env:
+      TEST: ${{ needs.changes.outputs.test }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install (no optional extras)
         run: pip install -e '.[dev]'
       - name: Lint
         run: |
           ruff check .
           ruff format --check .
+      - name: Line endings of every file (only docs changed; otherwise the tests below check them)
+        if: env.TEST != 'true'
+        run: pytest -q -rs tests/test_line_endings.py
       - name: Tests (synthetic data only; the Splink tests skip)
-        run: pytest -q -rs
+        if: env.TEST == 'true'
+        run: pytest -q -rs $XDIST
       - name: Benchmark as regression test (synthetic data only)
+        if: env.TEST == 'true'
         run: python bench/run.py --check
 
   splink:
+    needs: changes
     runs-on: ubuntu-latest
     strategy:
       matrix:
         python-version: ["3.11", "3.13"]
     env:
       CONCILIUM_REQUIRE: splink
+      TEST: ${{ needs.changes.outputs.test }}
     steps:
       - uses: actions/checkout@v4
+        if: env.TEST == 'true'
       - uses: actions/setup-python@v5
+        if: env.TEST == 'true'
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install with the Splink adapter
+        if: env.TEST == 'true'
         run: pip install -e '.[dev,splink]'
       - name: Tests (synthetic data only; every Splink test runs)
-        run: pytest -q -rs
+        if: env.TEST == 'true'
+        run: pytest -q -rs $XDIST
 
   mcp:
+    needs: changes
     runs-on: ubuntu-latest
     strategy:
       matrix:
         python-version: ["3.11", "3.13"]
     env:
       CONCILIUM_REQUIRE: mcp
+      TEST: ${{ needs.changes.outputs.test }}
     steps:
       - uses: actions/checkout@v4
+        if: env.TEST == 'true'
       - uses: actions/setup-python@v5
+        if: env.TEST == 'true'
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install with the MCP server (the SDK version last tested)
+        if: env.TEST == 'true'
         run: pip install -e '.[dev,mcp]' 'mcp==2.4.1'
       - name: Tests of the MCP server and of concilium decide (every MCP test runs)
+        if: env.TEST == 'true'
         run: pytest -q -rs tests/test_mcp_server.py tests/test_decide_cli.py
 
-  dbt:
+  dbt:  # three shards, named dbt, dbt-2 and dbt-3; windows-dbt runs the same ones
+    needs: changes
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: &dbt-shards
+          # Balanced by measured time (pytest --durations=0, issue #50): 3 to 3.5 minutes
+          # each on 4 CPUs with XDIST, locally; the one long test sets the floor of each.
+          - name: dbt
+            tests: >-
+              tests/test_semantic_layer.py
+          - name: dbt-2
+            tests: >-
+              tests/test_marts_generate.py tests/test_marts_semantic.py
+              tests/test_model_generate.py tests/test_dbt_check.py
+          - name: dbt-3  # lesson 14 is in the tutorial's one long test, the lessons in order
+            tests: >-
+              tests/test_tutorial.py tests/test_model_dbt.py
     env:
       CONCILIUM_REQUIRE: dbt
+      TEST: ${{ needs.changes.outputs.test }}
     steps:
       - uses: actions/checkout@v4
+        if: env.TEST == 'true'
       - uses: actions/setup-python@v5
+        if: env.TEST == 'true'
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: datavault4dbt from earlier runs (pytest's cache; dbt deps fetches it when missing)
+        if: env.TEST == 'true'
+        uses: actions/cache@v4
+        with:
+          path: .pytest_cache/d/concilium-datavault4dbt-*
+          key: datavault4dbt-${{ hashFiles('src/concilium/model_dbt.py') }}
+          restore-keys: datavault4dbt-
       - name: Install with dbt (dbt-core, dbt-duckdb, dbt-metricflow)
+        if: env.TEST == 'true'
         run: pip install -e '.[dev,dbt]'
       - name: Generate, build and check the dbt project; tutorial lesson 14 (synthetic data only)
-        run: >-
-          pytest -q -rs tests/test_model_generate.py tests/test_model_dbt.py
-          tests/test_dbt_check.py tests/test_semantic_layer.py tests/test_marts_generate.py
-          tests/test_marts_semantic.py
-          tests/test_tutorial.py
+        if: env.TEST == 'true'
+        run: pytest -q -rs $XDIST ${{ matrix.tests }}
 
   dbt-floor:  # the dbt extra at the DuckDB floor: dbt-duckdb installs with duckdb 1.1
+    needs: changes
     runs-on: ubuntu-latest
     env:
       CONCILIUM_REQUIRE: dbt
+      TEST: ${{ needs.changes.outputs.test }}
     steps:
       - uses: actions/checkout@v4
+        if: env.TEST == 'true'
       - uses: actions/setup-python@v5
+        if: env.TEST == 'true'
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: datavault4dbt from earlier runs (pytest's cache; dbt deps fetches it when missing)
+        if: env.TEST == 'true'
+        uses: actions/cache@v4
+        with:
+          path: .pytest_cache/d/concilium-datavault4dbt-*
+          key: datavault4dbt-${{ hashFiles('src/concilium/model_dbt.py') }}
+          restore-keys: datavault4dbt-
       - name: Install with dbt and the lowest duckdb pyproject allows
+        if: env.TEST == 'true'
         run: |
           pip install -e '.[dev,dbt]' 'duckdb==1.1.*'
           pip show duckdb | grep -E '^(Name|Version)'
       - name: Build the library with dbt and MetricFlow at duckdb 1.1 (synthetic data only)
-        run: pytest -q -rs tests/test_model_dbt.py tests/test_semantic_layer.py tests/test_marts_generate.py
+        if: env.TEST == 'true'
+        run: >-
+          pytest -q -rs $XDIST
+          tests/test_model_dbt.py tests/test_semantic_layer.py tests/test_marts_generate.py
 
   windows:
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     defaults:
       run:
@@ -131,13 +263,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install (no optional extras)
         run: pip install -e '.[dev]'
       - name: Tests on Windows (synthetic data only)
-        run: pytest -q -rs
+        run: pytest -q -rs $XDIST
 
   windows-dbt:
+    if: github.event_name != 'pull_request'
+    name: windows-${{ matrix.name }}
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: *dbt-shards
     defaults:
       run:
         shell: bash
@@ -148,32 +288,40 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install with dbt on Windows
         run: pip install -e '.[dev,dbt]'
       - name: Generate, build and check the dbt project; tutorial lesson 14 (synthetic data only)
-        run: >-
-          pytest -q -rs tests/test_model_generate.py tests/test_model_dbt.py
-          tests/test_dbt_check.py tests/test_semantic_layer.py tests/test_marts_generate.py
-          tests/test_marts_semantic.py
-          tests/test_tutorial.py
+        run: pytest -q -rs $XDIST ${{ matrix.tests }}
 
   wheel:
+    needs: changes
     runs-on: ubuntu-latest
+    env:
+      TEST: ${{ needs.changes.outputs.test }}
     steps:
       - uses: actions/checkout@v4
+        if: env.TEST == 'true'
       - uses: actions/setup-python@v5
+        if: env.TEST == 'true'
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Build the wheel and the sdist
+        if: env.TEST == 'true'
         run: |
           pip install build twine
           python -m build
           twine check dist/*
       - name: Install the wheel in a clean virtual environment
+        if: env.TEST == 'true'
         run: |
           python -m venv "$RUNNER_TEMP/clean"
           "$RUNNER_TEMP/clean/bin/pip" install dist/*.whl
       - name: Smoke test, from outside the repository
+        if: env.TEST == 'true'
         working-directory: ${{ runner.temp }}
         run: |
           PATH="$RUNNER_TEMP/clean/bin:$PATH" \
@@ -181,44 +329,62 @@ jobs:
             "$GITHUB_WORKSPACE"
 
   minimum:
+    needs: changes
     runs-on: ubuntu-latest
+    env:
+      TEST: ${{ needs.changes.outputs.test }}
     steps:
       - uses: actions/checkout@v4
+        if: env.TEST == 'true'
       - uses: actions/setup-python@v5
+        if: env.TEST == 'true'
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install with the lowest dependency versions pyproject allows
+        if: env.TEST == 'true'
         run: |
           pip install -e '.[dev]' 'duckdb==1.1.*' 'sqlglot==25.*' 'rdflib==7.0.*' 'pyshacl==0.26.*'
           pip show duckdb sqlglot rdflib pyshacl | grep -E '^(Name|Version)'
       - name: Tests (synthetic data only)
-        run: pytest -q -rs
+        if: env.TEST == 'true'
+        run: pytest -q -rs $XDIST
 
   mcp-latest:
+    needs: changes
     runs-on: ubuntu-latest
     continue-on-error: true  # not required: a new SDK release warns, it does not block
     env:
       CONCILIUM_REQUIRE: mcp
+      TEST: ${{ needs.changes.outputs.test }}
     steps:
       - uses: actions/checkout@v4
+        if: env.TEST == 'true'
       - uses: actions/setup-python@v5
+        if: env.TEST == 'true'
         with:
           python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install with the newest mcp SDK below 3
+        if: env.TEST == 'true'
         run: |
           pip install -e '.[dev]'
           pip install --upgrade 'mcp>=2.4,<3'
           pip show mcp | head -2
       - name: Tests of the MCP server and of concilium decide, on the newest SDK
+        if: env.TEST == 'true'
         run: pytest -q -rs tests/test_mcp_server.py tests/test_decide_cli.py
 
-  ci-passed:  # the required jobs only; mcp-latest is not one
+  ci-passed:  # the required jobs only; mcp-latest and the Windows jobs are not
     if: always()
-    needs: [core, splink, mcp, dbt, dbt-floor, wheel, minimum]
+    needs: [changes, core, splink, mcp, dbt, dbt-floor, wheel, minimum]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed
         run: |
+          test "${{ needs.changes.result }}" = success
           test "${{ needs.core.result }}" = success
           test "${{ needs.splink.result }}" = success
           test "${{ needs.mcp.result }}" = success
