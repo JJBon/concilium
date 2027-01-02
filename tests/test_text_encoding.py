@@ -11,9 +11,9 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-# x.open() calls that open no text file: os.open (a descriptor, read as bytes), and the MCP
-# server's state.open() and self.open() (an engine)
-NOT_FILES = {"os", "self", "state"}
+# x.open() calls that open no text file: os.open (a descriptor, read as bytes), the MCP
+# server's state.open() and self.open() (an engine), and MetricService.open() (a build)
+NOT_FILES = {"os", "self", "state", "MetricService"}
 
 
 def _text_calls_without_encoding(path: Path):
