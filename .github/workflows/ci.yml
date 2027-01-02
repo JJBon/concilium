@@ -18,7 +18,13 @@ permissions:
 #   but skip their install and test steps (a required check that does not run would block
 #   the merge; a skipped matrix job would report under the wrong name). Pushes to main, the
 #   schedule and manual runs always test everything.
-# - core: the engine alone, `.[dev]`. Tests that need an optional extra skip cleanly.
+# - core: the engine alone, `.[dev,gateway-test]`. Tests that need another optional extra skip
+#   cleanly. The PostgreSQL gateway (concilium serve, docs/gateway.md) needs no extra and its
+#   tests no dbt (a fake MetricService): tests/test_pg_translate.py, test_pg_catalog.py
+#   (replays tests/fixtures/pg_sessions), test_pg_protocol.py, test_pg_cli.py, and
+#   test_pg_psycopg.py, end to end with psycopg, the test extra gateway-test; with
+#   CONCILIUM_REQUIRE=gateway-test they must run here. scripts/gateway-drivers/run.sh
+#   (pgjdbc, Npgsql in Docker) is manual, not in CI.
 # - splink: `.[dev,splink]`. CONCILIUM_REQUIRE=splink turns a skip for Splink into a failure,
 #   so the Splink adapter's tests (and lesson 5) must run here.
 # - mcp: `.[dev,mcp]` with the mcp SDK version last tested (pinned below), and
@@ -34,7 +40,8 @@ permissions:
 #   Made-up data only.
 # - dbt-floor: the dbt extra at the DuckDB floor (dbt-duckdb with duckdb 1.1).
 # - minimum: the lowest versions pyproject allows (duckdb 1.1, sqlglot 25, rdflib 7.0,
-#   pyshacl 0.26), the whole suite. When it fails, raise the floor in pyproject.
+#   pyshacl 0.26), the whole suite, with the gateway's test driver. When it fails, raise the
+#   floor in pyproject.
 # - mcp-latest: the newest mcp below 3 (pyproject allows >=2.4,<3), the same tests. It warns
 #   (continue-on-error) when a new SDK release breaks the server, without blocking; see
 #   docs/mcp.md, "Maintenance". When it passes on a newer version, raise the pin in `mcp`.
@@ -101,6 +108,7 @@ jobs:
         python-version: ["3.11", "3.12", "3.13"]
     env:
       TEST: ${{ needs.changes.outputs.test }}
+      CONCILIUM_REQUIRE: gateway-test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -108,8 +116,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: pyproject.toml
-      - name: Install (no optional extras)
-        run: pip install -e '.[dev]'
+      - name: Install (no optional extras but the gateway's test driver)
+        run: pip install -e '.[dev,gateway-test]'
       - name: Lint
         run: |
           ruff check .
@@ -353,7 +361,7 @@ jobs:
       - name: Install with the lowest dependency versions pyproject allows
         if: env.TEST == 'true'
         run: |
-          pip install -e '.[dev]' 'duckdb==1.1.*' 'sqlglot==25.*' 'rdflib==7.0.*' 'pyshacl==0.26.*'
+          pip install -e '.[dev,gateway-test]' 'duckdb==1.1.*' 'sqlglot==25.*' 'rdflib==7.0.*' 'pyshacl==0.26.*'
           pip show duckdb sqlglot rdflib pyshacl | grep -E '^(Name|Version)'
       - name: Tests (synthetic data only)
         if: env.TEST == 'true'

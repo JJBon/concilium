@@ -492,6 +492,9 @@ def _main(argv: list[str] | None = None) -> int:
         help="with --dbt: the model file to check the project against (model check --dbt; "
         "default: the one beside the project)",
     )
+    from .pg.cli import add_parser as _add_serve_parser
+
+    _add_serve_parser(sub)
     args = p.parse_args(argv)
 
     if args.cmd == "decide":
@@ -500,6 +503,10 @@ def _main(argv: list[str] | None = None) -> int:
         return _build(args)
     if args.cmd == "metrics":
         return _metrics(args)
+    if args.cmd == "serve":
+        from .pg.cli import run as _serve
+
+        return _serve(args)
     if args.cmd == "mcp":
         try:
             from .mcp_server import serve
