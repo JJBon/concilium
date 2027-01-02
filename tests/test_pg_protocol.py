@@ -446,6 +446,12 @@ def test_text_values():
     assert T.text_value(True, T.BOOL) == "t"
     assert T.text_value(dt.datetime(2026, 1, 2, 3, 4, 5), T.TIMESTAMP) == "2026-01-02 03:04:05"
     assert T.text_value(dt.date(2026, 1, 2), T.TIMESTAMP) == "2026-01-02 00:00:00"
+    # what MetricFlow gives back may be a date for a timestamp column (DuckDB 1.1), or the reverse
+    assert T.text_value(dt.datetime(2026, 1, 2), T.DATE) == "2026-01-02"
+    assert T.binary_value(dt.date(2026, 1, 2), T.TIMESTAMP) == T.binary_value(
+        dt.datetime(2026, 1, 2), T.TIMESTAMP
+    )
+    assert T.text_value(3, T.NUMERIC) == "3" and T.text_value(Decimal("3"), T.INT8) == "3"
     assert T.text_value(Decimal("1E+3"), T.NUMERIC) == "1000"
     assert T.text_value(float("inf"), T.FLOAT8) == "Infinity"
     assert T.text_value(["a b", None, 'x"'], T.TEXT_ARRAY) == '{"a b",NULL,"x\\""}'

@@ -119,8 +119,12 @@ def time_base(c: Column) -> str:
 
 
 def group_by_item(c: Column) -> GroupBy:
-    if c.kind == "time":
-        return GroupBy(time_base(c), c.grain or "day")
+    """What to group by for a column, named so that the result column and an ORDER BY of it
+    carry the column's name: a bare time column (``metric_time``) at its own grain, with no
+    grain given (MetricFlow's default for the metric); ``metric_time__month`` or
+    ``date_trunc('month', metric_time)`` as ``GroupBy('metric_time', 'month')``."""
+    if c.kind == "time" and c.grain and c.name != time_base(c):
+        return GroupBy(time_base(c), c.grain)
     return GroupBy(c.name)
 
 
@@ -567,9 +571,21 @@ class _Reader:
                     "OFFSET is not part of a metric query (MetricFlow has LIMIT only)",
                     "ask for the rows with LIMIT and page in the tool",
                 )
+        # one group-by per time dimension and grain: metric_time (at its grain, day) and
+        # metric_time__day are one MetricFlow column, and both outputs read it
+        items: list[GroupBy] = []
+        seen: set[tuple[str, str | None]] = set()
+        for c in group:
+            g = group_by_item(c)
+            key = (time_base(c), c.grain) if c.kind == "time" else (c.name, None)
+            if key not in seen:
+                seen.add(key)
+                items.append(g)
+        # a dimension alone (a tool's filter list, SELECT DISTINCT) is asked with the metric
+        # and the metric's column left out: the values the metric table has, from MetricFlow
         q = MetricQuery(
-            metrics=(self.t.name,) if has_metric else (),
-            group_by=tuple(group_by_item(c) for c in group),
+            metrics=(self.t.name,),
+            group_by=tuple(items),
             where=tuple(where),
             order_by=tuple(order),
             limit=limit,

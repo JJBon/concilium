@@ -77,8 +77,12 @@ def test_replay_session(gateway, name):
         if r["route"] == "metric":
             plan, q = r["plan"], service.queries[-1]
             assert len(service.queries) == before + 1, where
-            assert list(q.metrics) == ([plan["metric"]] if plan["metric"] else []), where
-            assert [(g.name, g.grain if g.grain != "day" else "day") for g in q.group_by] == [
+            # a dimension alone is asked with the table's metric, whose column is left out
+            assert list(q.metrics) == [plan["metric"] or name_of(r["sql"])], where
+            # a bare time column goes without a grain (the metric's own); the spike said day
+            assert [
+                (g.name, g.grain or ("day" if g.name in _TIME_BASES else None)) for g in q.group_by
+            ] == [  # fmt: skip
                 (b, g or ("day" if b in _TIME_BASES else None))
                 for b, g in map(_spike_group_by, plan["group_by"])
             ], where
@@ -90,6 +94,10 @@ def test_replay_session(gateway, name):
                 assert [_norm_where(w) for w in q.where] == [
                     _norm_where(w) for w in plan["where"]
                 ], where
+
+
+def name_of(sql: str) -> str:
+    return re.search(r"metrics\.(\w+)", sql).group(1)
 
 
 _TIME_BASES = {"metric_time", "loan__loaned_on", "member__joined_on", "member__signed_up_on"}

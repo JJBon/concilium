@@ -41,7 +41,7 @@ MAPPED = [
      "metrics.late_fees GROUP BY DATE_TRUNC('month', metric_time) LIMIT 10000",
      MetricQuery((LF,), (MONTH,), (), (), 10000)),
     ("SELECT member__name AS member__name FROM metrics.late_fees GROUP BY member__name LIMIT 1000",
-     MetricQuery((), (GroupBy("member__name"),), (), (), 1000)),
+     MetricQuery((LF,), (GroupBy("member__name"),), (), (), 1000)),
     # Metabase: fully qualified names, ORDER BY an expression, CAST(date_trunc(...))
     ('SELECT "metrics"."late_fees"."member" AS "member", SUM("metrics"."late_fees"."late_fees") '
      'AS "sum" FROM "metrics"."late_fees" GROUP BY "metrics"."late_fees"."member" '
@@ -72,7 +72,7 @@ MAPPED = [
                  ("NOT ({{ Metric('late_fees', group_by=['member']) }} IS NULL)",), (), 1000001)),
     ('select "$Table"."member", "$Table"."metric_time", "$Table"."late_fees" from '
      '"metrics"."late_fees" "$Table" limit 1000',
-     MetricQuery((LF,), (GroupBy("member"), GroupBy("metric_time", "day")), (), (), 1000)),
+     MetricQuery((LF,), (GroupBy("member"), GroupBy("metric_time")), (), (), 1000)),
     ('select sum(cast("rows"."late_fees" as numeric)) as "a0" from (select "_"."late_fees" '
      'from "metrics"."late_fees" "_") "rows"',
      MetricQuery((LF,), (), (), (), None)),
@@ -86,7 +86,7 @@ MAPPED = [
     ("SELECT average_loan_days FROM metrics.average_loan_days",
      MetricQuery(("average_loan_days",))),
     ("SELECT DISTINCT member__name FROM metrics.late_fees ORDER BY 1 LIMIT 3",
-     MetricQuery((), (GroupBy("member__name"),), (), (Order("member__name"),), 3)),
+     MetricQuery((LF,), (GroupBy("member__name"),), (), (Order("member__name"),), 3)),
     ("SELECT member, SUM(late_fees) FROM late_fees GROUP BY member",
      MetricQuery((LF,), (GroupBy("member"),))),
     # HAVING by an entity: a metric filter
@@ -130,10 +130,10 @@ MAPPED = [
     # SELECT *: every column, grouped by every dimension
     ("SELECT * FROM metrics.loans_per_month LIMIT 2",
      MetricQuery(("loans_per_month",), tuple(
-         GroupBy(c.name) if c.kind != "time" else GroupBy(
-             c.name.removesuffix(f"__{c.grain}") if c.name.endswith(f"__{c.grain}") else c.name,
-             c.grain)
-         for c in TABLES[2].columns if c.kind != "metric"), (), (), 2)),
+         GroupBy(c.name.removesuffix(f"__{c.grain}"), c.grain) if c.name.endswith(f"__{c.grain}")
+         else GroupBy(c.name)
+         for c in TABLES[2].columns
+         if c.kind != "metric" and c.name != "metric_time__day"), (), (), 2)),
 ]  # fmt: skip
 
 
@@ -208,6 +208,30 @@ def test_refusals_carry_a_hint():
     assert "SUM(late_fees)" in e.hint
     e = refused("SELECT member, SUM(fines) FROM metrics.fines GROUP BY member")
     assert "late_fees" in e.hint
+
+
+def test_a_dimension_alone_reads_the_metric_table_and_drops_the_metric():
+    p = q("SELECT DISTINCT member__name FROM metrics.late_fees")
+    assert p.query.metrics == (LF,) and [o.label for o in p.outs] == ["member__name"]
+
+
+def test_a_time_column_and_its_day_column_are_one_group_by():
+    """The real build lists metric_time__day beside metric_time (at its grain, day): SELECT *
+    asks MetricFlow for the column once."""
+    from dataclasses import replace
+
+    from concilium.metrics import Column
+
+    t = TABLES_BY_NAME[LF]
+    t = replace(
+        t, columns=(*t.columns, Column("metric_time__day", "timestamp", "time", grain="day"))
+    )
+    for sql in ("SELECT metric_time, metric_time__day, SUM(late_fees) FROM metrics.late_fees GROUP BY 1, 2",
+                "SELECT * FROM metrics.late_fees"):  # fmt: skip
+        p = translate(bind(parse(sql), None), {**TABLES_BY_NAME, LF: t})
+        times = [g for g in p.query.group_by if g.name.startswith("metric_time")]
+        assert GroupBy("metric_time") in times and GroupBy("metric_time", "day") not in times, sql
+        assert any(o.column.name == "metric_time__day" for o in p.outs)
 
 
 def test_labels_and_casts_follow_postgresql():

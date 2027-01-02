@@ -105,6 +105,8 @@ def text_value(v: Any, oid: int) -> str:
     if isinstance(v, dt.datetime):
         if v.tzinfo is not None:
             v = v.astimezone(dt.UTC).replace(tzinfo=None)
+        if oid == DATE:
+            return v.date().isoformat()
         s = v.isoformat(sep=" ")
         return s + "+00" if oid == TIMESTAMPTZ else s
     if isinstance(v, dt.date):

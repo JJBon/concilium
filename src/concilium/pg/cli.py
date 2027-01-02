@@ -48,6 +48,10 @@ def add_parser(sub) -> argparse.ArgumentParser:
     sv.add_argument("--log", type=Path, help="append every statement as a JSON line to FILE "
                     "(never a password)")  # fmt: skip
     sv.add_argument("--max-connections", type=int, default=32, help="default 32")
+    sv.add_argument("--keep-open", action="store_true",
+                    help="hold the warehouse open between queries: faster, but while the gateway "
+                    "runs no other program can write to it (mf query, dbt; on Windows concilium "
+                    "build)")  # fmt: skip
     sv.add_argument("--add-user", metavar="NAME", help="add or replace NAME in --users and exit; "
                     "the password is asked for, or read from standard input")  # fmt: skip
     return sv
@@ -99,10 +103,14 @@ def _serve(args) -> int:
     except ConfigError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    try:
-        service = MetricService.open(args.dbt_dir, args.model)
+    try:  # keep_open only when asked: the default is the interface's own
+        extra = {"keep_open": True} if args.keep_open else {}
+        service = MetricService.open(args.dbt_dir, args.model, **extra)
     except MetricRefused as e:
         print(f"error: {e.reason}" + (f"\nhint: {e.hint}" if e.hint else ""), file=sys.stderr)
+        return 2
+    except (ValueError, ImportError) as e:  # not a generated project; no dbt extra
+        print(f"error: {e}", file=sys.stderr)
         return 2
     try:
         server, gw = make_server(service, cfg)
@@ -118,6 +126,10 @@ def _serve(args) -> int:
         sign_in = f"{cfg.auth} ({cfg.users})" if cfg.users else "trust (loopback only)"
         print(f"concilium serve: listening on {host}:{port}; TLS {tls}; sign-in {sign_in}; "
               f"metrics: {', '.join(sorted(gw.tables())) or '(none)'}", file=sys.stderr)  # fmt: skip
+        refusal = getattr(service, "refusal", None)
+        if refusal:
+            print(f"warning: every metric query is refused until this is fixed: {refusal}",
+                  file=sys.stderr)  # fmt: skip
         if cfg.tls_self_signed:
             print(TRUSTED_CERT_NOTE, file=sys.stderr)
         try:

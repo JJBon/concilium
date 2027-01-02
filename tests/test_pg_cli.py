@@ -58,3 +58,27 @@ def test_a_build_that_cannot_be_read_is_reported(tmp_path, monkeypatch, capsys):
     assert cli.main(["serve", str(tmp_path), "--port", "0"]) == 2
     err = capsys.readouterr().err
     assert "no build in this folder" in err and "hint: run concilium build first" in err
+
+
+@pytest.mark.parametrize("error", [ValueError("DIR is not a generated dbt project"),
+                                   ImportError("reading metrics needs MetricFlow")])  # fmt: skip
+def test_open_errors_are_reported(error, tmp_path, monkeypatch, capsys):
+    def fail(cls, *a, **kw):
+        raise error
+
+    monkeypatch.setattr(MetricService, "open", classmethod(fail))
+    assert cli.main(["serve", str(tmp_path), "--port", "0"]) == 2
+    assert str(error) in capsys.readouterr().err
+
+
+def test_keep_open_is_passed_only_when_asked(tmp_path, monkeypatch):
+    seen = []
+
+    def record(cls, dbt_dir, model=None, **kw):
+        seen.append(kw)
+        raise MetricRefused("stop here")
+
+    monkeypatch.setattr(MetricService, "open", classmethod(record))
+    cli.main(["serve", str(tmp_path)])
+    cli.main(["serve", str(tmp_path), "--keep-open"])
+    assert seen == [{}, {"keep_open": True}]

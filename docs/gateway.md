@@ -20,13 +20,13 @@ It is read-only: every write and every DDL statement is refused (`25006`).
 ```sh
 concilium serve DBT_DIR [--model MODEL] [--host 127.0.0.1] [--port 5433] \
     [--tls-cert FILE --tls-key FILE | --tls-self-signed] [--users FILE] [--auth scram|password] \
-    [--log FILE] [--max-connections 32]
+    [--log FILE] [--max-connections 32] [--keep-open]
 concilium serve --users FILE --add-user NAME    # asks for the password
 ```
 
 | Option | What it does |
 |---|---|
-| `DBT_DIR`, `--model` | The built dbt project, and the model file it is checked against. |
+| `DBT_DIR`, `--model` | The built dbt project, and the model file it is checked against (by default the model it was generated from, found beside it). While the check fails, every metric query is refused with the reason, and the gateway says so when it starts. |
 | `--host`, `--port` | Where to listen: `127.0.0.1:5433` by default. Any other address needs TLS and a users file, or the gateway does not start. |
 | `--tls-cert`, `--tls-key` | The server certificate and its key (PEM). The way to serve Power BI and Excel (below). |
 | `--tls-self-signed` | A certificate made at start (30 days, for `localhost` and `127.0.0.1`), kept in memory only: for tests and for tools that can skip the certificate check. |
@@ -34,6 +34,7 @@ concilium serve --users FILE --add-user NAME    # asks for the password
 | `--auth` | `scram` (SCRAM-SHA-256, the default) or `password` (cleartext, for a driver without SCRAM; only over TLS when the client is not on the same machine). |
 | `--log` | Append every statement as a JSON line (below). |
 | `--max-connections` | More connections at once are refused (`53300`). |
+| `--keep-open` | Hold the warehouse open between queries: faster, but while the gateway runs no other program can open it for writing (`mf query`, `dbt`; on Windows `concilium build` cannot replace it). Off by default. |
 
 The gateway picks up a new `concilium build` between queries: the next query sees the new
 metrics, and the catalog is rebuilt.
@@ -82,7 +83,8 @@ and with SSL off; with the certificate check on it connects only with a trusted 
 | `HAVING SUM(m) > 10` when grouping by entities only | a metric filter by those entities |
 | `ORDER BY` a column, an alias, a position or the metric; `LIMIT`; `OFFSET 0` | the order and the limit |
 | Power BI's nested `select ... from (select ...) "rows"` and Tableau's casts | flattened, then as above |
-| `SELECT DISTINCT member__name FROM metrics.late_fees` | the dimension's values |
+| `SELECT DISTINCT member__name FROM metrics.late_fees` (a tool's filter list) | `late_fees` by `member__name`, the metric's column left out: the values the metric has |
+| `SELECT * FROM metrics.late_fees` | the metric by every column; `metric_time` and `metric_time__day` are one MetricFlow column |
 
 Parameters of prepared statements (`$1`, `?`, `@p`) are bound as typed values, never pasted
 into the text.
