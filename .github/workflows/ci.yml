@@ -38,7 +38,15 @@ permissions:
 #   dbt project is built with dbt (`dbt deps` fetches datavault4dbt from dbt Hub, kept in
 #   pytest's cache between runs), checked against its model, and lesson 14 runs end to end.
 #   Made-up data only.
-# - dbt-floor: the dbt extra at the DuckDB floor (dbt-duckdb with duckdb 1.1).
+# - dbt-floor, dbt-floor-2: the dbt extra at the DuckDB floor (dbt-duckdb with duckdb 1.1),
+#   in two shards (the matrix of the `dbt-floor` job, the same fields as the dbt shards).
+# A new test file in a shard (dbt, dbt-floor): add its path, on a line of its own, to the
+#   `tests` of the shard that finished first in the last run on main (job times: gh run view
+#   <id> --json jobs); a file that needs another extra adds `extras` (all of the shard's
+#   extras), `pins` (pip requirements) and `require` (CONCILIUM_REQUIRE) to that shard, as
+#   dbt-3 does. A new shard is one more `include` entry with a new `name`; `ci-passed` needs
+#   nothing more, because a matrix job is one entry in its `needs` (dbt, dbt-floor) and fails
+#   when any of its shards fails. The Windows dbt shards are the dbt ones (*dbt-shards).
 # - minimum: the lowest versions pyproject allows (duckdb 1.1, sqlglot 25, rdflib 7.0,
 #   pyshacl 0.26), the whole suite, with the gateway's test driver. When it fails, raise the
 #   floor in pyproject.
@@ -236,9 +244,28 @@ jobs:
 
   dbt-floor:  # the dbt extra at the DuckDB floor: dbt-duckdb installs with duckdb 1.1
     needs: changes
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Balanced by measured time at duckdb 1.1 (pytest --durations=0, summed per file,
+          # issue #50): test_semantic_layer.py alone is about half of it, so a third shard
+          # would not finish sooner. To add a file, see "A new test file in a shard" above.
+          - name: dbt-floor
+            tests: >-
+              tests/test_semantic_layer.py
+            # the defaults, spelled out once: actionlint checks matrix.<field> against the
+            # fields the entries have, and a shard without them gets these
+            extras: dev,dbt
+            pins: ""
+            require: dbt
+          - name: dbt-floor-2
+            tests: >-
+              tests/test_marts_generate.py tests/test_metrics.py tests/test_model_dbt.py
     env:
-      CONCILIUM_REQUIRE: dbt
+      CONCILIUM_REQUIRE: ${{ matrix.require || 'dbt' }}
       TEST: ${{ needs.changes.outputs.test }}
     steps:
       - uses: actions/checkout@v4
@@ -259,14 +286,11 @@ jobs:
       - name: Install with dbt and the lowest duckdb pyproject allows
         if: env.TEST == 'true'
         run: |
-          pip install -e '.[dev,dbt]' 'duckdb==1.1.*'
+          pip install -e '.[${{ matrix.extras || 'dev,dbt' }}]' 'duckdb==1.1.*' ${{ matrix.pins }}
           pip show duckdb | grep -E '^(Name|Version)'
       - name: Build the library with dbt and MetricFlow at duckdb 1.1 (synthetic data only)
         if: env.TEST == 'true'
-        run: >-
-          pytest -q -rs $XDIST
-          tests/test_model_dbt.py tests/test_semantic_layer.py tests/test_marts_generate.py
-          tests/test_metrics.py
+        run: pytest -q -rs $XDIST ${{ matrix.tests }}
 
   windows:
     if: github.event_name != 'pull_request'
