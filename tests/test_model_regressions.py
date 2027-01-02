@@ -56,10 +56,11 @@ def test_s4_wide_files_are_compared_in_bounded_time(tmp_path):
     p = profile_files(files)
     took = time.perf_counter() - t
     # p07 took 80 s. A shared CI runner on the oldest supported DuckDB (1.1) needs 5 to 6
-    # times this machine's time and varies widely (21 s and 28 s seen), so it gets more room;
-    # the exact guard against planning the full identifier form per column is the counting
-    # test below, which does not depend on the machine.
-    bound = 20 if tuple(int(x) for x in duckdb.__version__.split(".")[:2]) >= (1, 3) else 45
+    # times this machine's time and varies widely (21 s, 28 s and 57.6 s seen, against 16 s
+    # locally beside 3 other workers), so it gets more room; p07's way would take some
+    # 400 s there. The exact guard against planning the full identifier form per column is
+    # the counting test below, which does not depend on the machine.
+    bound = 20 if tuple(int(x) for x in duckdb.__version__.split(".")[:2]) >= (1, 3) else 90
     assert took < bound, took
     c = p["comparisons"]
     assert c["column_pairs"] <= c["max_column_pairs"]
