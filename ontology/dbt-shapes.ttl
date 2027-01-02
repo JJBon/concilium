@@ -636,7 +636,10 @@ dbtsh:MartRoleShape
             SELECT $this ?rel ?dn WHERE {
                 ?f mdl:usesDimension $this . $this mdl:dimension ?d . ?d rdfs:label ?dn .
                 ?m a dbt:Model ; dbt:implements ?f ; dbt:role "fact" ; dbt:relation ?rel .
-                ?dm a dbt:Model ; dbt:implements ?d ; dbt:role "dimension" .
+                # the dimension's latest version (ref('dim_<name>') is it): an older one, kept
+                # until its deprecation date, is no test's target
+                ?dm a dbt:Model ; dbt:implements ?d ; dbt:role "dimension" ;
+                    dbt:version ?n ; dbt:latestVersion ?n .
                 FILTER NOT EXISTS {
                     ?m dbt:hasColumn ?c . ?c dbt:implements $this .
                     ?t dbt:onColumn ?c ; dbt:testKind "relationships" ; dbt:refTo ?dm
