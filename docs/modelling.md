@@ -297,7 +297,7 @@ What the project holds (`concilium.model_dbt` has the details):
   | Time | Columns | Answers | From |
   |---|---|---|---|
   | **business time** | `business_from`, `business_to` | what was true at the sources on a day (metrics, point-in-time questions) | the sources' `observed_at` |
-  | **processing time** | `valid_from`, `valid_to` | what Concilium held on a day (audit) | the engine's clock, at each load or decision |
+  | **processing time** | `valid_from`, `valid_to` | what Concilium held on a day (audit) | the time of each load (under `concilium build`, the build's load time, the raw vault's `ldts`) or of a person's decision |
 
   The row true at a business instant is what survivorship gives over what the sources had said
   by then: each record as its latest version observed at or before it (a record with no

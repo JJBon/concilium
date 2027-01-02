@@ -324,7 +324,8 @@ new row (its records changed) and each new id its first; an entity a batch load 
 ends.
 
 - `valid_from` and `valid_to` are **processing time** (transaction time: when the engine's view
-  changed); `business_from` and `business_to` are **business time** (from the sources'
+  changed: a load's time, under `concilium build` the build's load time, or a person's
+  decision's); `business_from` and `business_to` are **business time** (from the sources'
   `observed_at`). A record that arrives late (observed before the ones loaded, or an earlier
   version of a record, which now recomputes its entity) changes the business history: the rows
   it changes end, their successors start, and every other row stays as it was held, so the

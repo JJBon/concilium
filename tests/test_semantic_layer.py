@@ -605,10 +605,9 @@ def test_mq07_and_mq08_say_where_the_answers_are(built):
                                          initBindings={"attribute": Literal("name")})]  # fmt: skip
     want = ANSWERS["MQ07"]["member"]
     assert {(str(r.get("golden")), str(r.get("key")), str(r.get("records")), str(r.get("from")),
-             str(r.get("to")), str(r.get("trueFrom")), str(r.get("trueTo")),
-             str(r.get("semanticModel")), str(r.get("pit"))) for r in rows} == {
+             str(r.get("to")), str(r.get("semanticModel")), str(r.get("pit"))) for r in rows} == {
         (want["golden"], want["key"], "name__records", want["from"], want["to"],
-         want["true_from"], want["true_to"], want["semantic_model"], want["pit"])
+         want["semantic_model"], want["pit"])
     }  # fmt: skip
     rows = [r.asdict() for r in g.query(query_text("MQ08"))]
     member = {(str(r.get("ids")), str(r.get("current")), str(r.get("linkRows")),

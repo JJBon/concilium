@@ -1,6 +1,6 @@
 @prefix dbt:  <https://w3id.org/concilium/dbt#> .
-@prefix mdm:  <https://w3id.org/concilium/core#> .
 @prefix mdl:  <https://w3id.org/concilium/model#> .
+@prefix mdm:  <https://w3id.org/concilium/core#> .
 @prefix owl:  <http://www.w3.org/2002/07/owl#> .
 @prefix rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -49,6 +49,10 @@ dbt:name a owl:DatatypeProperty ; rdfs:label "name"@en ;
     rdfs:comment "The node's dbt name."@en ; mdm:answers "MQ06", "MQ11" .
 dbt:file a owl:DatatypeProperty ; rdfs:label "file"@en ;
     rdfs:comment "The file of the project that defines the node."@en ; mdm:answers "MQ11" .
+dbt:timeKind a owl:ObjectProperty ; rdfs:label "time kind"@en ;
+    rdfs:range mdl:TimeKind ;
+    rdfs:comment "The time a dbt node's history answers for (its meta.concilium_time): mdl:LoadTime or mdl:BusinessTime. A hub's point-in-time table has one model of each."@en ;
+    mdm:answers "MQ07" .
 dbt:materialized a owl:DatatypeProperty ; rdfs:label "materialized"@en ;
     rdfs:comment "How dbt builds the model: view, table, incremental."@en ; mdm:answers "MQ11" .
 dbt:relation a owl:DatatypeProperty ; rdfs:label "relation"@en ;
@@ -211,9 +215,8 @@ dbt:TimeRole a owl:Class ; rdfs:label "time role"@en ;
     mdm:answers "MQ17" .
 dbt:roleName a owl:DatatypeProperty ; rdfs:label "role name"@en ;
     rdfs:comment "The meta.concilium_role a time role is."@en ; mdm:answers "MQ17" .
-dbt:timeKind a owl:ObjectProperty ; rdfs:label "time kind"@en ;
-    rdfs:comment "The time a time role's instants are in (mdl:BusinessTime or mdl:ProcessingTime); on a column, added when the check joins the graphs, from its role."@en ;
-    mdm:answers "MQ17" .
+# dbt:timeKind (above) also gives each time role its kind (mdl:BusinessTime or
+# mdl:ProcessingTime), and each column of that role, when the check joins the graphs.
 dbt:validity a owl:DatatypeProperty ; rdfs:label "validity"@en ;
     rdfs:comment "start or end: the dimension of a semantic model that starts or ends its validity window (MetricFlow's validity_params, a type 2 dimension); MetricFlow joins an event to the row whose window holds the event's time."@en ;
     mdm:answers "MQ17" .

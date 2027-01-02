@@ -2,36 +2,32 @@
 # On the model's graph joined with its dbt project (concilium.dbt_check.joined_graph), parsed
 # with an export: for each attribute of a hub, where the answer is. The golden satellite
 # (?golden) holds the reconciled value (?column) by stable entity id (?key), the records behind
-# it (?records), when it was true at the sources (?trueFrom, ?trueTo: business time) and when
-# Concilium held it (?from, ?to: processing time, issue #34); the dimension of the semantic model
+# it (?records) and when Concilium held it (?from, ?to); the dimension of the semantic model
 # of the hub's information mart (?semanticModel, over dim_<name>) gives its value to metrics; the point-in-time table (?pit), each source
-# satellite's version as of a business date. The rows stay in the warehouse: the value true on
-# business date D, as Concilium holds it now,
+# satellite's version as of a business date. ?from and ?to are processing times (when Concilium
+# reconciled the value, not when it was true in the sources: issue #34), so D is a time
+# Concilium held a value; for a business date, read the point-in-time table. The rows stay in
+# the warehouse: for E at time D,
 #   SELECT <column>, <records> FROM <golden>
-#   WHERE <key> = E AND <to> IS NULL AND <trueFrom> <= D AND (<trueTo> IS NULL OR <trueTo> > D)
-# and the value Concilium held on day D (for audit)
-#   SELECT <column>, <records> FROM <golden>
-#   WHERE <key> = E AND <trueTo> IS NULL AND <from> <= D AND (<to> IS NULL OR <to> > D)
+#   WHERE <key> = E AND <from> <= D AND (<to> IS NULL OR <to> > D)
 # Parameters: ?attribute, ?hub (both optional)
 PREFIX mdl: <https://w3id.org/concilium/model#>
 PREFIX dbt: <https://w3id.org/concilium/dbt#>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 
-SELECT DISTINCT ?hub ?attribute ?golden ?key ?column ?records ?from ?to ?trueFrom ?trueTo
-       ?semanticModel ?dimension ?pit
+SELECT DISTINCT ?hub ?attribute ?golden ?key ?column ?records ?from ?to ?semanticModel
+       ?dimension ?pit
 WHERE {
   ?h a mdl:Hub ; rdfs:label ?hub .
   ?sat a mdl:Satellite ; mdl:parent ?h ; mdl:hasAttribute ?a . ?a rdfs:label ?attribute .
   ?g a dbt:Model ; dbt:implements ?h ; dbt:role "golden_satellite" ; dbt:name ?golden ;
-     dbt:hasColumn ?vc, ?rc, ?kc, ?fc, ?tc, ?bfc, ?btc .
+     dbt:hasColumn ?vc, ?rc, ?kc, ?fc, ?tc .
   ?vc dbt:role "golden_value" ; dbt:name ?column . FILTER (STR(?column) = STR(?attribute))
   ?rc dbt:role "golden_records" ; dbt:name ?records .
   FILTER (STR(?records) = CONCAT(STR(?attribute), "__records"))
   ?kc dbt:role "entity_id" ; dbt:name ?key .
   ?fc dbt:role "valid_from" ; dbt:name ?from .
   ?tc dbt:role "valid_to" ; dbt:name ?to .
-  ?bfc dbt:role "business_from" ; dbt:name ?trueFrom .
-  ?btc dbt:role "business_to" ; dbt:name ?trueTo .
   OPTIONAL {
     ?mart a mdl:Dimension ; mdl:dimensionOf ?h .
     ?sm a dbt:SemanticModel ; dbt:implements ?mart ; dbt:role "dimension" ;
