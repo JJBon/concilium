@@ -111,7 +111,7 @@ AS_OF = (
     "SELECT s.phone FROM pit_member_business p JOIN sat_member_members_v0 s ON "
     "s.hk_member_h = p.hk_sat_member_members AND s.ldts = p.ldts_sat_member_members "
     "WHERE p.hk_member_h = (SELECT DISTINCT hk_member_h FROM stg_members WHERE member_no = "
-    "'{member}') AND p.valid_from <= TIMESTAMP '{day}' AND TIMESTAMP '{day}' < p.valid_to"
+    "'{member}') AND p.business_from <= TIMESTAMP '{day}' AND TIMESTAMP '{day}' < p.business_to"
 )
 
 
@@ -121,9 +121,9 @@ def test_the_pit_shows_the_old_phone_before_the_change(built):
     assert count(out, AS_OF.format(member="M0007", day="2026-06-01")) == old["phone"]
     assert count(out, AS_OF.format(member="M0007", day="2026-06-15")) == new["phone"]
     # one range per change of any of the member's satellites, back to back
-    gaps = ("SELECT COUNT(*) FROM (SELECT valid_to, LEAD(valid_from) OVER (PARTITION BY "
-            "hk_member_h ORDER BY valid_from) AS next FROM pit_member_business) WHERE next IS "
-            "NOT NULL AND next <> valid_to")  # fmt: skip
+    gaps = ("SELECT COUNT(*) FROM (SELECT business_to, LEAD(business_from) OVER (PARTITION BY "
+            "hk_member_h ORDER BY business_from) AS next FROM pit_member_business) WHERE next IS "
+            "NOT NULL AND next <> business_to")  # fmt: skip
     assert count(out, gaps) == 0
     # the load-time table was built at the run's time: its one snapshot, at the start of the
     # day, is before the load, so it points to the ghost records only
@@ -386,8 +386,8 @@ def test_the_point_in_time_tables_are_checked_node_by_node(built, tmp_path):
     head, tail = text[:at], text[at:]
     assert tail.count('concilium_time: "business_time"') == 1
     tail = tail.replace('concilium_time: "business_time"', 'concilium_time: "load_time"')
-    # drop the not_null test on valid_to (its column keeps its other properties)
-    col = tail.index('      - name: "valid_to"')
+    # drop the not_null test on business_to (its column keeps its other properties)
+    col = tail.index('      - name: "business_to"')
     test = tail.index("        data_tests:\n", col)
     end = tail.index('  - name: "', test) if '  - name: "' in tail[test:] else len(tail)
     yml.write_text(head + tail[:test] + tail[end:], encoding="utf-8")
@@ -401,7 +401,7 @@ def test_the_point_in_time_tables_are_checked_node_by_node(built, tmp_path):
         "the dbt project",
         "point-in-time 'pit_member': has not exactly one point-in-time model on load time in the "
         "dbt project",
-        "the not_null test on pit_member_business.valid_to: the model generates it, and it is not "
+        "the not_null test on pit_member_business.business_to: the model generates it, and it is not "
         "in the project's manifest (removed, renamed or disabled): edit the model and generate "
         "again",
         "the point-in-time table pit_member_business: its time is load_time in the project; the "

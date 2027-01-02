@@ -171,7 +171,7 @@ time (`pit_member_business`) gives each member's version for each range of busin
 M0007 as of a day before the change and a day after.
 
 ```bash
-python tutorial/tour.py sql .mdm-tutor/library/dbt/warehouse.duckdb "select d.as_of, s.phone from (values (date '2026-06-01'), (date '2026-06-15')) as d(as_of) join pit_member_business p on p.valid_from <= d.as_of and d.as_of < p.valid_to join sat_member_members_v0 s on s.hk_member_h = p.hk_sat_member_members and s.ldts = p.ldts_sat_member_members where p.hk_member_h = (select distinct hk_member_h from stg_members where member_no = 'M0007') order by 1"
+python tutorial/tour.py sql .mdm-tutor/library/dbt/warehouse.duckdb "select d.as_of, s.phone from (values (date '2026-06-01'), (date '2026-06-15')) as d(as_of) join pit_member_business p on p.business_from <= d.as_of and d.as_of < p.business_to join sat_member_members_v0 s on s.hk_member_h = p.hk_sat_member_members and s.ldts = p.ldts_sat_member_members where p.hk_member_h = (select distinct hk_member_h from stg_members where member_no = 'M0007') order by 1"
 ```
 <!-- expect: 2026-06-01  020 7946 0710 -->
 <!-- expect: 2026-06-15  020 7946 0525 -->

@@ -1109,7 +1109,7 @@ WHERE NOT EXISTS (SELECT 1 FROM {{ this }} AS concilium_old
 {%- endmacro -%}
 
 {#- The point-in-time table of a hub on business time: for each hash key, one row per range of
-    business time (valid_from, up to valid_to) in which none of its satellites changed, with the
+    business time (business_from, up to business_to) in which none of its satellites changed, with the
     hash key and load date of each satellite's row true in it (the unknown key and the
     beginning of all times before a satellite's first version). A satellite row is true from its
     `time` (the source's observed_at; its load date when the source has none) until the next
@@ -1138,14 +1138,14 @@ changes AS (
 {%- endfor %}
 ),
 ranges AS (
-    SELECT hk, t AS valid_from, LEAD(t) OVER (PARTITION BY hk ORDER BY t) AS valid_to
+    SELECT hk, t AS business_from, LEAD(t) OVER (PARTITION BY hk ORDER BY t) AS business_to
     FROM changes
 )
 SELECT
-    MD5(r.hk || '||' || CAST(r.valid_from AS VARCHAR)) AS {{ dimension_key }},
+    MD5(r.hk || '||' || CAST(r.business_from AS VARCHAR)) AS {{ dimension_key }},
     r.hk AS {{ hashkey }},
-    r.valid_from,
-    COALESCE(r.valid_to, CAST({{ ending }} AS TIMESTAMP)) AS valid_to
+    r.business_from,
+    COALESCE(r.business_to, CAST({{ ending }} AS TIMESTAMP)) AS business_to
 {%- for s in satellites %},
     COALESCE(sat_{{ loop.index }}.hk, '@UNKNOWN_KEY@') AS hk_{{ s.pointer }},
     COALESCE(sat_{{ loop.index }}.ldts, {{ beginning }}) AS ldts_{{ s.pointer }}
@@ -1153,8 +1153,8 @@ SELECT
 FROM ranges AS r
 {%- for s in satellites %}
 LEFT JOIN sat_{{ loop.index }} ON sat_{{ loop.index }}.hk = r.hk
-    AND sat_{{ loop.index }}.t <= r.valid_from
-    AND (sat_{{ loop.index }}.t_next IS NULL OR sat_{{ loop.index }}.t_next > r.valid_from)
+    AND sat_{{ loop.index }}.t <= r.business_from
+    AND (sat_{{ loop.index }}.t_next IS NULL OR sat_{{ loop.index }}.t_next > r.business_from)
 {%- endfor %}
 {%- endmacro -%}
 """.replace("@GHOST_KEYS@", f"('{UNKNOWN_KEY}', '{ERROR_KEY}')").replace(
@@ -2077,7 +2077,7 @@ def _pit_business(w: _Writer, m: Model, p, p_iri, sources: dict) -> dict:
     w.add(
         f"models/business_vault/{name}.sql",
         f"-- point-in-time table of hub {p.hub} on business time: each range of business time "
-        "(valid_from, valid_to)\n-- in which none of its satellites changed, with the row of "
+        "(business_from, business_to)\n-- in which none of its satellites changed, with the row of "
         "each true in it (from the sources'\n-- observed_at; a source without one: its load "
         "time)\n"
         + "".join(f"-- depends_on: {{{{ ref('{s['name']}') }}}}\n" for s in sats)
@@ -2091,8 +2091,8 @@ def _pit_business(w: _Writer, m: Model, p, p_iri, sources: dict) -> dict:
     cols = [
         _col(dk, p_iri, "dimension_key", tests=[_test("unique", p_iri), _test("not_null", p_iri)]),
         _col(hk, p_iri, "hash_key", tests=[_test("not_null", p_iri)]),
-        _col("valid_from", p_iri, "valid_from", tests=[_test("not_null", p_iri)]),
-        _col("valid_to", p_iri, "valid_to", tests=[_test("not_null", p_iri)]),
+        _col("business_from", p_iri, "business_from", tests=[_test("not_null", p_iri)]),
+        _col("business_to", p_iri, "business_to", tests=[_test("not_null", p_iri)]),
     ]
     cfg = {"materialized": "table", **_meta(p_iri, "pit", concilium_time=BUSINESS_TIME)}
     return {"name": name, "config": cfg, "columns": cols}

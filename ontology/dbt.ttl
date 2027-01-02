@@ -51,7 +51,7 @@ dbt:file a owl:DatatypeProperty ; rdfs:label "file"@en ;
     rdfs:comment "The file of the project that defines the node."@en ; mdm:answers "MQ11" .
 dbt:timeKind a owl:ObjectProperty ; rdfs:label "time kind"@en ;
     rdfs:range mdl:TimeKind ;
-    rdfs:comment "The time a dbt node's history answers for (its meta.concilium_time): mdl:LoadTime or mdl:BusinessTime. A hub's point-in-time table has one model of each."@en ;
+    rdfs:comment "The time a dbt node's history answers for (its meta.concilium_time), or a column's, by its role: mdl:LoadTime, mdl:BusinessTime or mdl:ProcessingTime. A hub's point-in-time table has one model on load time and one on business time."@en ;
     mdm:answers "MQ07" .
 dbt:materialized a owl:DatatypeProperty ; rdfs:label "materialized"@en ;
     rdfs:comment "How dbt builds the model: view, table, incremental."@en ; mdm:answers "MQ11" .

@@ -29,7 +29,7 @@ holds (`concilium_new_versions`), since each load stages the whole file again.
 - **Two point-in-time tables per hub.** `pit_<hub>` stays datavault4dbt's, now on load time
   (what the warehouse had loaded at each daily snapshot, for audit). `pit_<hub>_business` is
   Concilium's own (`concilium_pit_business_time`; datavault4dbt's PIT has no business date): per
-  hash key, ranges of business time (`valid_from`, `valid_to`) in which no satellite changed,
+  hash key, ranges of business time (`business_from`, `business_to`) in which no satellite changed,
   with the same pointers (`hk_sat_<sat>`, `ldts_sat_<sat>`); a table rebuilt at each build.
   Lesson 14 asks M0007's phone as of 1 and 15 June 2026 from it and gets the same two phones.
 - **Checks.** `concilium build` refuses a load time not after the warehouse's latest load (the

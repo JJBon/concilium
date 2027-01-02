@@ -34,7 +34,11 @@ from .model import MDL, Link, Model, _describe, model_graph
 DBT = Namespace("https://w3id.org/concilium/dbt#")
 SH = Namespace("http://www.w3.org/ns/shacl#")
 # meta.concilium_time: the time kinds of ontology/model.ttl (their skos:notation)
-TIME_KINDS = {"load_time": MDL.LoadTime, "business_time": MDL.BusinessTime}
+TIME_KINDS = {
+    "load_time": MDL.LoadTime,
+    "business_time": MDL.BusinessTime,
+    "processing_time": MDL.ProcessingTime,
+}
 _NODE = "urn:concilium:dbt:"
 
 

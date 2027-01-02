@@ -309,7 +309,7 @@ What the project holds (`concilium.model_dbt` has the details):
   its satellites (`meta.concilium_time` says which time each answers for):
   - `pit_<hub>_business`, on **business time** (Concilium's own macro,
     `concilium_pit_business_time`; datavault4dbt's PIT has no business date): for each hash
-    key, one row per range of business time (`valid_from`, up to `valid_to`, the end of all
+    key, one row per range of business time (`business_from`, up to `business_to`, the end of all
     times for the last) in which none of its satellites changed, with the hash key and load date
     of each satellite's row true in it (`hk_sat_<sat>`, `ldts_sat_<sat>`, the same pointers as
     datavault4dbt's; the unknown key before a satellite's first version). A satellite row is
@@ -322,7 +322,7 @@ What the project holds (`concilium.model_dbt` has the details):
     SELECT s.phone FROM pit_member_business p
     JOIN sat_member_members_v0 s
       ON s.hk_member_h = p.hk_sat_member_members AND s.ldts = p.ldts_sat_member_members
-    WHERE p.hk_member_h = ... AND p.valid_from <= D AND D < p.valid_to
+    WHERE p.hk_member_h = ... AND p.business_from <= D AND D < p.business_to
     ```
   - `pit_<hub>`, on **load time** (datavault4dbt's, with the control snapshot: one snapshot a
     day at 00:00 UTC, from the first load to the load date, var `load_date` or the load time's
