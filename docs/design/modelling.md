@@ -365,15 +365,17 @@ small vault macros, with the same shapes.
 
 Recorded after the fourth review of phase 4:
 
-- **`ldts` is the business date, and the high-water mark is off.** The generated staging sets
-  datavault4dbt's load date to the source's `observed_at`, so a point-in-time table answers "what
-  did each source hold on this business date". Data Vault's convention is the load time. With a
-  business date as `ldts`, datavault4dbt's high-water mark (load only rows newer than the latest
-  one loaded) drops a back-dated row, so `disable_hwm` is set on every hub, link,
-  non-historized link and `_v0` satellite, and rows are added by hash key or hash diff alone;
-  `concilium build` compares the engine's record counts per source and per link with the
-  warehouse's. Deferred, issue #34: `ldts` the load time (the convention, with the high-water
-  mark back on), and a business-time layer for the point-in-time tables.
+- **`ldts` was the business date, with the high-water mark off, until issue #34.** After the
+  fourth review of phase 4 the generated staging set datavault4dbt's load date to the source's
+  `observed_at` and turned the high-water mark off (it dropped a back-dated row). Since #34 the
+  load date is the load time (the convention, one instant per load, one microsecond apart per
+  row in the source's `observed_at` order), `observed_at` is a column of every satellite (in its
+  hash diff), the high-water mark is on, and a satellite leaves out the versions it already
+  holds. A point-in-time table per hub answers each time: datavault4dbt's on load time
+  (`pit_<hub>`: what the warehouse had loaded), Concilium's on business time
+  (`pit_<hub>_business`: ranges of `observed_at`). `concilium build` refuses a load time not
+  after the warehouse's latest and a warehouse of the old convention (`--full-refresh`), and
+  counts every staged hash key or version missing from the vault.
 - **A transaction link's reconciled rows are its current rows.** `<link>_entities` holds one row
   per record id, its latest version in staging, so a corrected transaction counts once; the
   `unique` check on the record id tests it there, not on the non-historized link, which keeps
@@ -381,9 +383,8 @@ Recorded after the fourth review of phase 4:
 - **Hub dimensions are Type 1 by default.** A dimension's semantic model shows the current
   reconciled value (`dim_<name>`); a metric grouped by a hub's attribute groups by today's value,
   not the value when the transaction happened. A type 2 dimension is MetricFlow's slowly
-  changing one, but its `valid_from` and `valid_to` are processing times (when Concilium held
-  each value), so a fact dated before the first build joins no version. Business-time history
-  is in the point-in-time table. Deferred with #34.
+  changing one, in business time (`business_from`, `business_to`, #34): a fact joins the
+  version true at its date.
 - **No metric on a hub's satellite.** It would measure the golden satellite's current value per
   entity, in time by reconciliation, not the satellite's rows: refused by the model shapes.
 - **Bridges** are not generated yet: a fact's semantic model is MetricFlow's junction model;
@@ -461,8 +462,8 @@ under rules that keep them reversible:
   which gets a deprecation date.
 - **Conformed dimensions, with roles:** facts that reference the same hub use the same dimension, under
   a named role where one fact references it twice.
-- **Type 1 by default, Type 2 opt-in.** Golden `valid_from` / `valid_to` record when Concilium's view
-  changed, not business time. After a split, history is restated: a split corrects an error.
+- **Type 1 by default, Type 2 opt-in.** A type 2 dimension is the golden history in business time
+  (see below). After a split, history is restated: a split corrects an error.
 - **What one row is, declared and tested** (`one_row_per`, #40), so a key smaller than the real grain
   fails the build.
 - **Drafted, then accepted:** `model suggest` drafts a dimension per hub and a fact per link
@@ -489,3 +490,28 @@ and with the engine's) and are computed from the fact of their link that project
 and their time; a model whose metric no fact projects is refused. The RDF records which
 semantic model implements which mart and which columns each entity, dimension and measure
 reads (`dbt:readsColumn`, MQ16).
+
+**Two times in the golden history** (#34, scope rev 2, 2027-01-01). Piece 4 found that a metric
+grouped by a type 2 dimension's attributes joined on processing time, so every event dated
+before the first build fell into one empty group. The golden history now keeps two times:
+**business time** (`business_from`, `business_to`: what was true at the sources on a day, for
+metrics and point-in-time questions) and **processing time** (`valid_from`, `valid_to`: what
+Concilium held on a day, for audit). The rule, chosen as the simplest that stays consistent:
+the row true at a business instant is what survivorship (the same rules, the same decisions)
+gives over what the sources had said by then, each record as its latest version observed at or
+before it. It needs no rule per survivorship kind (`most_recent`, `source_precedence`,
+`most_sources` all follow), batch and incremental runs agree, and a person's decision, which
+says what was true, holds wherever the claims are the ones the person saw. The engine runs its
+survivorship once over every (entity, instant) pair, with ids keyed by the instant, so the
+rules and decisions SQL is the one it runs for now. The golden satellite is bitemporal: the
+rows held now are the business history as known now, and a late record ends the rows it
+changes and starts their successors, never rewriting a row held before. Column names keep
+their meaning everywhere (`valid_*` is processing time in the store, the export, the business
+vault and the type 2 marts made before; `business_*` is business time); a type 2 dimension's
+new version has `business_from`, `business_to` (MetricFlow's validity window) and `known_from`
+(no `known_to`: every row of it is held now). The ontology names both kinds (`mdl:TimeKind`,
+`mdl:BusinessTime`, `mdl:ProcessingTime`; each time column's kind by its role, `dbt:TimeRole`),
+`model check --dbt` refuses a validity window not in business time, and MQ17 says which time
+each history answers. Costs: the engine's survivorship runs once more per instant of each
+entity in scope (the benchmark's batch load about 25% longer, an incremental record about 45%);
+entity membership is as known now, not as of each instant (identity is not bitemporal).

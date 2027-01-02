@@ -18,7 +18,11 @@ it holds, per element of the model (docs/modelling.md, "Generating the dbt proje
   column through ``refers_to`` (``ref_<link>__<column>``), or, naming a hub by key from a source
   that does not feed the hub, through the hub's keys (``keys_<hub>``), all **before** staging, since rows
   without a key would all hash to datavault4dbt's unknown key; then datavault4dbt's stage
-  (``stg_<source>``: hash keys, hash diffs, load time, record source). A row of a hub's own
+  (``stg_<source>``: hash keys, hash diffs, load time, record source). The load date
+  (``ldts``) is the load time (``concilium_load_time``: ``var('load_time')``, else the run's
+  start), one microsecond apart per row in the order of the source's ``observed_at``, which
+  stays a column of its own (``observed_at``, in every satellite's payload and hash diff). A
+  row of a hub's own
   source whose key stays missing is held back (``held_<source>``) and counted, never staged;
   a link row whose reference finds no key keeps the unknown key and is counted;
 - ``models/raw_vault``: ``hub_<hub>``, ``link_<link>`` (or ``nhl_<link>`` for a transaction
@@ -26,10 +30,15 @@ it holds, per element of the model (docs/modelling.md, "Generating the dbt proje
   with enforced **contracts** in the model's datatypes (``datatypes.sql_type``) and data tests
   (hash keys unique and not null, ``relationships`` from each link and satellite to its hubs,
   ``[[checks]]`` as ``not_null``, ``unique``, ``accepted_values`` and a cast count);
-- ``models/business_vault``: the control snapshot (ending at the load date) and
-  ``pit_<hub>`` for each point-in-time table; with an export, ``sat_<hub>_golden``, the golden
-  satellite: Concilium's reconciled values by **stable entity id**, ``valid_from`` and
-  ``valid_to`` (when Concilium held them) and the records behind each value;
+- ``models/business_vault``: for each point-in-time table, ``pit_<hub>`` (datavault4dbt's,
+  on load time: what the warehouse had loaded at each daily snapshot, from the control
+  snapshot ending at the load date) and ``pit_<hub>_business`` (Concilium's, on business
+  time: each satellite's version true from one ``observed_at`` to the next, as ranges
+  ``valid_from``, ``valid_to``); with an export, ``sat_<hub>_golden``, the golden
+  satellite: Concilium's reconciled values by **stable entity id**, in two times (``valid_from``
+  and ``valid_to``: processing time, when Concilium held them; ``business_from`` and
+  ``business_to``: business time, when they were true at the sources) and the records behind
+  each value;
 - ``models/reconciled``: with ``--vars '{concilium_export: FILE}'`` (a ``concilium export``
   file, attached read-only), each link's rows with the stable entity id of every hub it points
   to, from the export's ``<link>__references`` (``<link>_entities``, with a transaction link's
@@ -46,13 +55,13 @@ it holds, per element of the model (docs/modelling.md, "Generating the dbt proje
   Everything built from the export is off without one (``var('concilium_export')``), so the
   vault builds without Concilium;
 - ``models/marts``: with an export, the information marts: a dbt model per ``[[dimensions]]``
-  (``dim_<name>``: one row per stable entity id, type 1, or per golden row, type 2, with the
-  hub's business key and the projected columns) and per ``[[facts]]`` (``fct_<name>``: one row
-  per row of its link, the stable entity id of each hub it joins named by role,
-  ``<role>_entity_id``, and the projected columns), views by default (``materialized =
-  "table"`` rebuilds a table at each build), each a versioned model with an enforced contract
-  and its tests (the key unique and not null, ``relationships`` from each role to its
-  dimension, the link's ``one_row_per`` as uniqueness); a change to a mart's columns or types
+  (``dim_<name>``: one row per stable entity id, type 1, or per period of its business history
+  as Concilium holds it, type 2, with the hub's business key and the projected columns) and
+  per ``[[facts]]`` (``fct_<name>``: one row per row of its link, the stable entity id of each
+  hub it joins named by role, ``<role>_entity_id``, and the projected columns), views by
+  default (``materialized = "table"`` rebuilds a table at each build), each a versioned model
+  with an enforced contract and its tests (the key unique and not null, ``relationships``
+  from each role to its dimension, the link's ``one_row_per`` as uniqueness); a change to a mart's columns or types
   adds a version beside the old one, which stays until its deprecation date
   (``mart_versions``);
 - ``profiles.yml`` (``TimeZone: UTC``), ``packages.yml``, and ``concilium-generated.json``,
@@ -99,7 +108,7 @@ from .model import (
     fact_roles,
     row_grain,
 )
-from .sql import ident_sql, text_normal_form
+from .sql import BUSINESS_TIMES, CURRENT_ROW, ident_sql, text_normal_form
 
 DATAVAULT4DBT = "2.4.0"  # the version the shim was ported to and tested on (phase 0 rerun)
 SHIM = "datavault4dbt_duckdb_shim"
@@ -411,8 +420,7 @@ def generated_names(model: Model) -> list[tuple[str, str, str, str, Any]]:
         h = hubs[d.hub]
         roles = {d.hub, *dimension_roles(model, d)}
         keys = [k for k in h.business_key if k not in h.personal and k not in roles]
-        for c in [*(("valid_from", "valid_to") if d.history == "type2" else ()), *keys,
-                  *d.columns]:  # fmt: skip
+        for c in [*(TYPE2_TIMES if d.history == "type2" else ()), *keys, *d.columns]:
             element(c, "dimension", f"column {c!r} of dimension {d.name!r}")
     for f in model.facts:
         who = f"fact {f.name!r}"
@@ -915,7 +923,10 @@ def _project(w: _Writer, m: Model, data_dir: str | Path | None, seed: bool = Fal
             "concilium_data": data,
             # a `concilium export` file; when given, models/reconciled is built from it
             "concilium_export": "",
-            # the day of this load: the control snapshot ends there (default: the run's day)
+            # when this load happened, in UTC ('YYYY-MM-DD HH:MM:SS' or a day): the raw
+            # vault's load date, ldts (default: the time the run started)
+            "load_time": "",
+            # the day of this load: the control snapshot ends there (default: the load time's)
             "load_date": "",
             "datavault4dbt.first_day_of_week": 1,
         },
@@ -992,6 +1003,7 @@ def _project(w: _Writer, m: Model, data_dir: str | Path | None, seed: bool = Fal
         ),
     )
     w.add("macros/concilium_rules.sql", _macros(m), "{#")
+    w.add("macros/concilium_vault.sql", _vault_macros(), "{#")
     w.add(
         "macros/concilium.sql",
         """{#- Attach a `concilium export` file read-only as the database `concilium`, when
@@ -1012,10 +1024,10 @@ def _project(w: _Writer, m: Model, data_dir: str | Path | None, seed: bool = Fal
     where {{ text_column }} is not null and {{ column_name }} is null
 {%- endtest -%}
 
-{#- The entities with more than one current row (valid_to empty) in a golden satellite: a
-    count of entities, never a value. -#}
+{#- The entities with more than one current row (held now, with no business end) in a golden
+    satellite: a count of entities, never a value. -#}
 {%- test concilium_one_current(model, column_name) -%}
-    select 1 as broken from {{ model }} where valid_to is null
+    select 1 as broken from {{ model }} where valid_to is null and business_to is null
     group by {{ column_name }} having count(*) > 1
 {%- endtest -%}
 
@@ -1058,6 +1070,95 @@ def _project(w: _Writer, m: Model, data_dir: str | Path | None, seed: bool = Fal
 {%- endtest -%}
 """.replace("@GHOST_KEYS@", f"('{UNKNOWN_KEY}', '{ERROR_KEY}')"),
         "{#",
+    )
+
+
+def _vault_macros() -> str:
+    """``macros/concilium_vault.sql``: the raw vault's load time, a satellite's new versions and
+    the point-in-time table on business time (issue #34)."""
+    return """{#- The load time of this run, the raw vault's load date (issue #34): var('load_time')
+    ('YYYY-MM-DD HH:MM:SS[.ffffff]' or a day, in UTC), else the time the run started (dbt's
+    run_started_at, in UTC). concilium build passes one (its --load-time, else its own start). -#}
+{%- macro concilium_load_time() -%}
+    {%- set t = var('load_time', '') or run_started_at.strftime('%Y-%m-%d %H:%M:%S.%f') -%}
+    CAST('{{ t | replace("'", "''") }}' AS TIMESTAMP)
+{%- endmacro -%}
+
+{#- The day of this load: var('load_date'), else the load time's day. -#}
+{%- macro concilium_load_day() -%}
+    {%- do return(var('load_date', '') or (var('load_time', '') | string)[:10]
+                  or run_started_at.strftime('%Y-%m-%d')) -%}
+{%- endmacro -%}
+
+{#- A satellite's new versions, from datavault4dbt's sat_v0 (its `sql`). A source gives every
+    version of its records again at each load; datavault4dbt compares only the earliest
+    incoming row of a hash key with the satellite's latest, so its older versions would be
+    inserted again. With the source's observed_at in the hash diff, a hash key and hash diff are
+    one version: those the satellite already has are left out. -#}
+{%- macro concilium_new_versions(sql, hashkey, hashdiff) -%}
+    {%- if is_incremental() -%}
+SELECT * FROM (
+{{ sql }}
+) AS concilium_new
+WHERE NOT EXISTS (SELECT 1 FROM {{ this }} AS concilium_old
+                  WHERE concilium_old.{{ hashkey }} = concilium_new.{{ hashkey }}
+                    AND concilium_old.{{ hashdiff }} = concilium_new.{{ hashdiff }})
+    {%- else -%}
+{{ sql }}
+    {%- endif -%}
+{%- endmacro -%}
+
+{#- The point-in-time table of a hub on business time: for each hash key, one row per range of
+    business time (business_from, up to business_to) in which none of its satellites changed, with the
+    hash key and load date of each satellite's row true in it (the unknown key and the
+    beginning of all times before a satellite's first version). A satellite row is true from its
+    `time` (the source's observed_at; its load date when the source has none) until the next
+    row's; of two rows with one time, the one loaded later. `satellites`: the satellites'
+    insert-only models (name), the name of their pointer columns (pointer: datavault4dbt's PIT
+    names them after the satellite's view) and their time column (time). -#}
+{%- macro concilium_pit_business_time(hashkey, dimension_key, satellites) -%}
+    {%- set ghosts = "@GHOST_KEYS@" -%}
+    {%- set beginning = datavault4dbt.string_to_timestamp(datavault4dbt.timestamp_format(),
+                                                          datavault4dbt.beginning_of_all_times()) -%}
+    {%- set ending = datavault4dbt.string_to_timestamp(datavault4dbt.timestamp_format(),
+                                                       datavault4dbt.end_of_all_times()) -%}
+WITH
+{%- for s in satellites %}
+sat_{{ loop.index }} AS (
+    SELECT {{ hashkey }} AS hk, ldts, CAST({{ s.time }} AS TIMESTAMP) AS t,
+        LEAD(CAST({{ s.time }} AS TIMESTAMP)) OVER (PARTITION BY {{ hashkey }}
+                                                    ORDER BY {{ s.time }}, ldts) AS t_next
+    FROM {{ ref(s.name) }}
+    WHERE {{ hashkey }} NOT IN {{ ghosts }} AND {{ s.time }} IS NOT NULL
+),
+{%- endfor %}
+changes AS (
+{%- for s in satellites %}
+    SELECT hk, t FROM sat_{{ loop.index }}{{ ' UNION' if not loop.last }}
+{%- endfor %}
+),
+ranges AS (
+    SELECT hk, t AS business_from, LEAD(t) OVER (PARTITION BY hk ORDER BY t) AS business_to
+    FROM changes
+)
+SELECT
+    MD5(r.hk || '||' || CAST(r.business_from AS VARCHAR)) AS {{ dimension_key }},
+    r.hk AS {{ hashkey }},
+    r.business_from,
+    COALESCE(r.business_to, CAST({{ ending }} AS TIMESTAMP)) AS business_to
+{%- for s in satellites %},
+    COALESCE(sat_{{ loop.index }}.hk, '@UNKNOWN_KEY@') AS hk_{{ s.pointer }},
+    COALESCE(sat_{{ loop.index }}.ldts, {{ beginning }}) AS ldts_{{ s.pointer }}
+{%- endfor %}
+FROM ranges AS r
+{%- for s in satellites %}
+LEFT JOIN sat_{{ loop.index }} ON sat_{{ loop.index }}.hk = r.hk
+    AND sat_{{ loop.index }}.t <= r.business_from
+    AND (sat_{{ loop.index }}.t_next IS NULL OR sat_{{ loop.index }}.t_next > r.business_from)
+{%- endfor %}
+{%- endmacro -%}
+""".replace("@GHOST_KEYS@", f"('{UNKNOWN_KEY}', '{ERROR_KEY}')").replace(
+        "@UNKNOWN_KEY@", UNKNOWN_KEY
     )
 
 
@@ -1302,18 +1403,20 @@ def _prep(w: _Writer, m: Model, s, iri: _Iris) -> list[dict]:
 
     for c in s.record_id:
         add(c, _clean(_real(s, c)), "its record id", _col(c, iri.column(s.name, c), "record_id"))
+    add("ldts", _load_time(s), "the load time", _col("ldts", iri.source(s.name), "load_time"))
+    doc_cols[-1]["description"] = (
+        "the load time: when this load ran (var load_time, else the run's start), one "
+        "microsecond apart per row in the order of "
+        + (f"its observed_at ({s.observed_at})" if s.observed_at else "its record id")
+    )
     if s.observed_at:
-        ldts = _cast(_real(s, s.observed_at), "timestamp")
-        what = f"its observed_at ({s.observed_at}), in UTC"
-    else:
-        ldts = "CAST('{{ run_started_at.strftime(\"%Y-%m-%d %H:%M:%S\") }}' AS TIMESTAMP)"
-        what = "the time of the run (the source has no observed_at)"
-    ldts_iri = iri.column(s.name, s.observed_at) if s.observed_at else iri.source(s.name)
-    # a row whose load time is missing or does not cast stops the build here, before staging
-    add("ldts", ldts, "the load time", _col("ldts", ldts_iri, "load_time", tests=[
-        _test("not_null", ldts_iri)
-    ]))  # fmt: skip
-    doc_cols[-1]["description"] = f"the load time: {what}"
+        o_iri = iri.column(s.name, s.observed_at)
+        # a row whose business time is missing or does not cast stops the build here
+        add(OBSERVED_AT, _cast(_real(s, s.observed_at), "timestamp"), "its observed_at",
+            _col(OBSERVED_AT, o_iri, "observed_at", tests=[_test("not_null", o_iri)]))  # fmt: skip
+        doc_cols[-1]["description"] = (
+            f"the business time: its observed_at ({s.observed_at}), in UTC"
+        )
     held: list[str] = []
     for h in _hub_sources(m, s.name):
         k_cols = h.columns_in(s.name)
@@ -1455,6 +1558,23 @@ def _prep(w: _Writer, m: Model, s, iri: _Iris) -> list[dict]:
     return docs
 
 
+OBSERVED_AT = "observed_at"  # the source's business time, a column of staging and satellites
+
+
+def _load_time(s) -> str:
+    """The load date of a source's rows (issue #34): the load time (``concilium_load_time``),
+    plus one microsecond per row before it in the order of the source's observed_at (then its
+    record id and the rest of the row), so that each version of a record has its own load date
+    and datavault4dbt orders a load's versions as the source dated them."""
+    order = [_cast(_real(s, s.observed_at), "timestamp") + " NULLS FIRST"] if s.observed_at else []
+    order += [_real(s, c) for c in s.record_id] + ["CAST(s AS VARCHAR)"]
+    return (
+        "{{ concilium_load_time() }} + (ROW_NUMBER() OVER (ORDER BY "
+        + ", ".join(order)
+        + ") - 1) * INTERVAL 1 MICROSECOND"
+    )
+
+
 def _stage(w: _Writer, m: Model, s, iri: _Iris) -> list[dict]:
     """stg_<source>: datavault4dbt's stage over prep_<source> (or over its keyed rows)."""
     hubs = {h.name: h for h in m.hubs}
@@ -1477,12 +1597,15 @@ def _stage(w: _Writer, m: Model, s, iri: _Iris) -> list[dict]:
             parts = list(s.record_id) + parts
         hashed[link_hk(lk.name)] = parts
         doc_cols.append(_col(link_hk(lk.name), iri.link(lk.name), "hash_key"))
+    # a version is its values and, when the source dates them, its observed_at
+    dated = [OBSERVED_AT] if s.observed_at else []
     for sat in _sats_from(m, s.name):
-        hashed[hashdiff(sat.name)] = {"is_hashdiff": True, "columns": list(sat.attributes)}
+        hashed[hashdiff(sat.name)] = {"is_hashdiff": True,
+                                      "columns": [*sat.attributes, *dated]}  # fmt: skip
         doc_cols.append(_col(hashdiff(sat.name), iri.satellite(sat.name), "hashdiff"))
     for lk in _links_from(m, s.name):
         if lk.kind != "transaction" and lk.payload:
-            hashed[hashdiff(lk.name)] = {"is_hashdiff": True, "columns": list(lk.payload)}
+            hashed[hashdiff(lk.name)] = {"is_hashdiff": True, "columns": [*lk.payload, *dated]}
             doc_cols.append(_col(hashdiff(lk.name), iri.link(lk.name), "hashdiff"))
     if not hashed:
         return []
@@ -1611,8 +1734,8 @@ def _raw_vault(w: _Writer, m: Model, iri: _Iris) -> None:
         meta = {
             "hashkey": hk,
             "business_keys": list(h.business_key),
-            "source_models": [{"name": f"stg_{s}"} for s in h.sources],
-            "disable_hwm": True,
+            # rsrc_static: datavault4dbt's high-water mark per source (its record source)
+            "source_models": [{"name": f"stg_{s}", "rsrc_static": s} for s in h.sources],
         }
         w.add(
             f"models/raw_vault/{hub_model(h.name)}.sql",
@@ -1673,7 +1796,6 @@ def _raw_vault(w: _Writer, m: Model, iri: _Iris) -> None:
             "link_hashkey": link_hk(lk.name),
             "foreign_hashkeys": fks,
             "source_models": f"stg_{lk.source}",
-            "disable_hwm": True,
         }
         if lk.kind == "transaction":
             meta["payload"] = list(lk.payload)
@@ -1735,20 +1857,25 @@ def _satellite(
 ) -> list[dict]:  # fmt: skip
     v0 = sat_model(name)
     hd = hashdiff(name)
+    src = next(x for x in m.sources if x.name == source)
+    dated = [OBSERVED_AT] if src.observed_at else []  # the business time, in the payload
     meta = {
         "parent_hashkey": parent_hk,
         "src_hashdiff": hd,
-        "src_payload": list(attributes),
+        "src_payload": [*attributes, *dated],
         "source_model": f"stg_{source}",
-        "disable_hwm": True,
     }
+    sat_v0 = "datavault4dbt.sat_v0(yaml_metadata=yaml_metadata)"
+    if dated:  # each version the source dates, once (concilium_new_versions)
+        sat_v0 = f"concilium_new_versions({sat_v0}, {_q(parent_hk)}, {_q(hd)})"
     w.add(
         f"models/raw_vault/{v0}.sql",
         f"-- satellite {name} of {parent_model}, from {source}: insert-only, a new row when its "
-        f"values change\n-- depends_on: {{{{ ref('{parent_model}') }}}}\n"
+        + ("values or observed_at change" if dated else "values change")
+        + f"\n-- depends_on: {{{{ ref('{parent_model}') }}}}\n"
         "{{ config(materialized='incremental') }}\n"
         "{%- set yaml_metadata -%}\n" + _yaml(meta) + "\n{%- endset -%}\n"
-        "{{ datavault4dbt.sat_v0(yaml_metadata=yaml_metadata) }}",
+        "{{ " + sat_v0 + " }}",
         "--",
     )
     cols = [
@@ -1774,6 +1901,12 @@ def _satellite(
         _col(a, iri.attribute(owner, name, a), "attribute", sql_type(dt))
         for a, dt in attributes.items()
     ]
+    if dated:  # an old vault's rows (before issue #34) have none: counted
+        o_iri = iri.column(source, src.observed_at)
+        # datavault4dbt's stage gives a timestamp a time zone (UTC), as the load date
+        cols.append(_col(OBSERVED_AT, o_iri, "observed_at", LDTS_TYPE, [
+            _test("not_null", o_iri, where=NOT_GHOST.format(col=parent_hk))
+        ]))  # fmt: skip
     cols += _vault_cols(s_iri, iri.source(source))
     v1 = f"sat_{name}"
     meta1 = {"sat_v0": v0, "hashkey": parent_hk, "hashdiff": hd, "add_is_current_flag": True}
@@ -1850,8 +1983,8 @@ def _business_vault(w: _Writer, m: Model, iri: _Iris) -> None:
     w.add(
         "models/business_vault/control_snap_v0.sql",
         "-- daily snapshots, from the first load time to the day of this load (var load_date, or "
-        "the run's day):\n-- an incremental point-in-time table never recomputes a snapshot it "
-        "already has, so none is made\n-- past the load\n" + deps + "\n"
+        "the load time's day):\n-- an incremental point-in-time table never recomputes a "
+        "snapshot it already has, so none is made\n-- past the load\n" + deps + "\n"
         "{{ config(materialized='incremental') }}\n"
         "{%- set start = '2000-01-01' -%}\n"
         "{%- if execute and not is_incremental() -%}\n"
@@ -1861,7 +1994,7 @@ def _business_vault(w: _Writer, m: Model, iri: _Iris) -> None:
         "    {%- set found = run_query(first).columns[0].values()[0] -%}\n"
         "    {%- if found -%}{%- set start = found -%}{%- endif -%}\n"
         "{%- endif -%}\n"
-        "{%- set end = var('load_date', '') or run_started_at.strftime('%Y-%m-%d') -%}\n"
+        "{%- set end = concilium_load_day() -%}\n"
         "{%- set yaml_metadata -%}\n"
         "start_date: '{{ start }}'\ndaily_snapshot_time: '00:00:00'\nend_date: '{{ end }}'\n"
         "{%- endset -%}\n"
@@ -1881,6 +2014,7 @@ def _business_vault(w: _Writer, m: Model, iri: _Iris) -> None:
         {"name": "control_snap_v0", "config": _meta(first, "control_snapshot")},
         {"name": "control_snap_v1", "config": _meta(first, "control_snapshot")},
     ]
+    sources = {s.name: s for s in m.sources}
     for p in m.pits:
         p_iri = iri("pit", p.hub)
         meta = {
@@ -1895,7 +2029,8 @@ def _business_vault(w: _Writer, m: Model, iri: _Iris) -> None:
         }
         w.add(
             f"models/business_vault/pit_{p.hub}.sql",
-            f"-- point-in-time table of hub {p.hub}: each day's row of each of its satellites\n"
+            f"-- point-in-time table of hub {p.hub} on load time: at each daily snapshot, the row "
+            "of each of its\n-- satellites the warehouse had loaded (what it knew then)\n"
             "{{ config(materialized='incremental',\n"
             "          post_hook=\"{{ datavault4dbt.clean_up_pit('control_snap_v1') }}\") }}\n"
             "{%- set yaml_metadata -%}\n" + _yaml(meta) + "\n{%- endset -%}\n"
@@ -1907,11 +2042,60 @@ def _business_vault(w: _Writer, m: Model, iri: _Iris) -> None:
         docs.append(
             {
                 "name": f"pit_{p.hub}",
-                "config": _meta(p_iri, "pit"),
+                "config": {
+                    "materialized": "incremental",
+                    **_meta(p_iri, "pit", concilium_time=LOAD_TIME),
+                },
                 "columns": [_col(dk, p_iri, "dimension_key", tests=tests)],
             }
         )
+        docs.append(_pit_business(w, m, p, p_iri, sources))
     w.yml("models/business_vault/_business_vault.yml", ({"version": 2, "models": docs + golden}))
+
+
+LOAD_TIME = "load_time"  # what the warehouse had loaded (processing time): ldts
+BUSINESS_TIME = "business_time"  # what was true, as the sources date it: observed_at
+
+
+def pit_business_model(hub: str) -> str:
+    """The point-in-time table of a hub on business time."""
+    return f"pit_{hub}_business"
+
+
+def _pit_business(w: _Writer, m: Model, p, p_iri, sources: dict) -> dict:
+    """``pit_<hub>_business``: the hub's point-in-time table on business time, Concilium's
+    own (``concilium_pit_business_time``; datavault4dbt's PIT has no business date), rebuilt at
+    each build: a late or back-dated row changes the past."""
+    hk = hub_hk(p.hub)
+    sats = [
+        {"name": sat_model(s.name), "pointer": f"sat_{s.name}",
+         "time": OBSERVED_AT if sources[s.source].observed_at else "ldts"}
+        for s in m.satellites if s.parent == p.hub
+    ]  # fmt: skip
+    dk = f"hk_{p.hub}_d"
+    name = pit_business_model(p.hub)
+    w.add(
+        f"models/business_vault/{name}.sql",
+        f"-- point-in-time table of hub {p.hub} on business time: each range of business time "
+        "(business_from, business_to)\n-- in which none of its satellites changed, with the row of "
+        "each true in it (from the sources'\n-- observed_at; a source without one: its load "
+        "time)\n"
+        + "".join(f"-- depends_on: {{{{ ref('{s['name']}') }}}}\n" for s in sats)
+        + "{% set satellites -%}\n"
+        + _yaml({"satellites": sats})
+        + "\n{%- endset -%}\n"
+        f"{{{{ concilium_pit_business_time({_q(hk)}, {_q(dk)}, "
+        "fromyaml(satellites)['satellites']) }}",
+        "--",
+    )
+    cols = [
+        _col(dk, p_iri, "dimension_key", tests=[_test("unique", p_iri), _test("not_null", p_iri)]),
+        _col(hk, p_iri, "hash_key", tests=[_test("not_null", p_iri)]),
+        _col("business_from", p_iri, "business_from", tests=[_test("not_null", p_iri)]),
+        _col("business_to", p_iri, "business_to", tests=[_test("not_null", p_iri)]),
+    ]
+    cfg = {"materialized": "table", **_meta(p_iri, "pit", concilium_time=BUSINESS_TIME)}
+    return {"name": name, "config": cfg, "columns": cols}
 
 
 # ---------------------------------------------------------------------------- semantic, reconciled
@@ -1988,9 +2172,10 @@ def _export_tables(m: Model, iri: _Iris) -> list[dict]:
 
 def _golden(w: _Writer, m: Model, iri: _Iris) -> list[dict]:
     """``sat_<hub>_golden``: each hub's golden satellite from the export, keyed by stable entity
-    id, with its history (``valid_from``, ``valid_to``: when Concilium held each value) and the
-    records behind each value; a table, so that the semantic layer reads it without the
-    export attached."""
+    id, with its history in two times (``valid_from``, ``valid_to``: processing time, when
+    Concilium held each row; ``business_from``, ``business_to``: business time, when it was true
+    at the sources, ``sql.golden_layout``) and the records behind each value; a table, so that
+    the semantic layer reads it without the export attached."""
     docs = []
     for h in m.hubs:
         h_iri = iri.hub(h.name)
@@ -2000,8 +2185,9 @@ def _golden(w: _Writer, m: Model, iri: _Iris) -> list[dict]:
         w.add(
             f"models/business_vault/{golden_model(h.name)}.sql",
             f"-- the golden satellite of hub {h.name}: Concilium's reconciled values, by stable "
-            "entity id, with\n-- when Concilium held each (valid_from, valid_to) and the records "
-            "behind it (from a `concilium export`)\n"
+            "entity id, with\n-- when Concilium held each (valid_from, valid_to: processing time), "
+            "when it was true at the\n-- sources (business_from, business_to: business time) and "
+            "the records behind it (from a `concilium export`)\n"
             f"{{{{ config(materialized='table', enabled={EXPORT_ON}) }}}}\n"
             f"SELECT {cols_sql}\nFROM {{{{ source('concilium', '{h.name}__golden_current') }}}}",
             "--",
@@ -2013,8 +2199,8 @@ def _golden(w: _Writer, m: Model, iri: _Iris) -> list[dict]:
                 cols.append(_col(c, h_iri, "entity_id", t, [_test("not_null", h_iri), one]))
             elif c == "valid_from":
                 cols.append(_col(c, h_iri, "valid_from", t, [_test("not_null", h_iri)]))
-            elif c == "valid_to":
-                cols.append(_col(c, h_iri, "valid_to", t))
+            elif c in ("valid_to", *BUSINESS_TIMES):
+                cols.append(_col(c, h_iri, c, t))
             elif c in attrs:
                 cols.append(_col(c, h_iri, "golden_value", t))
             elif c.endswith("__records"):
@@ -2217,7 +2403,7 @@ def semantic_dimensions(m: Model, e: Dimension | Fact, iri: _Iris | None = None
                         ) -> list[tuple[MartColumn, str]]:  # fmt: skip
     """The mart's columns that are MetricFlow dimensions of its semantic model, each with its
     type (time or categorical). A dimension's: every column but the entity id (type 2: its
-    valid_from and valid_to are the validity window); a fact's: its text, date and timestamp
+    business_from and business_to are the validity window); a fact's: its text, date and timestamp
     columns (numbers are what measures aggregate), not its role columns (entities). A mart
     has no personal column, so no personal dimension. A business key part named like an entity
     of the semantic model (the hub ``invoice`` keyed by ``invoice``) is no dimension: MetricFlow
@@ -2243,7 +2429,8 @@ def _semantic_models(w: _Writer, m: Model, iri: _Iris, versions: dict[str, dict]
     """MetricFlow's semantic models and metrics (``_semantic_models.yml``), on the information
     marts (the latest version of each, pinned: ``ref('dim_member', v=1)``), never on a vault
     table. A semantic model per dimension: its entity the hub (primary; natural for type 2,
-    whose ``valid_from`` and ``valid_to`` are MetricFlow's validity window), keyed by the
+    whose ``business_from`` and ``business_to``, business time, are MetricFlow's validity
+    window, so that an event joins the version true at its date), keyed by the
     stable entity id, and each role facts use it under as another entity; its columns as
     dimensions. A semantic model per fact: a foreign entity per role (``<role>_entity_id``),
     its text and dates as dimensions, and a measure per (attribute, aggregation, time) the
@@ -2302,14 +2489,14 @@ def _semantic_models(w: _Writer, m: Model, iri: _Iris, versions: dict[str, dict]
                          for r in dimension_roles(m, d)]  # fmt: skip
         dims = []
         for c, kind in semantic_dimensions(m, d, iri):
-            x = _dim(c.name, kind, c.iri, "dimension" if c.role not in ("valid_from", "valid_to")
-                     else c.role)  # fmt: skip
-            if type2 and c.role in ("valid_from", "valid_to"):
-                x["type_params"]["validity_params"] = {"is_start": c.role == "valid_from",
-                                                       "is_end": c.role == "valid_to"}  # fmt: skip
+            x = _dim(c.name, kind, c.iri, "dimension" if c.role not in TYPE2_TIMES else c.role)
+            if type2 and c.role in BUSINESS_TIMES:
+                x["type_params"]["validity_params"] = {"is_start": c.role == "business_from",
+                                                       "is_end": c.role == "business_to"}  # fmt: skip
             dims.append(x)
-        rows = ("every golden row of each stable entity id, valid from valid_from to valid_to "
-                "(when Concilium held it: processing time)" if type2 else
+        rows = ("each period of each stable entity id's business history, valid from "
+                "business_from to business_to (when it was true at the sources: business time; "
+                "known_from: since when Concilium holds it)" if type2 else
                 "one row per stable entity id (a merge or a split moves what points to it)")  # fmt: skip
         sm: dict[str, Any] = {
             "name": d.name,
@@ -2409,6 +2596,15 @@ def _key_model_needed(m: Model, h: Hub) -> bool:
     )
 
 
+# A type 2 dimension's times (issue #34), each with the golden satellite's column it reads: its
+# rows are the business history Concilium holds now, true at the sources from business_from to
+# business_to (business time: MetricFlow's validity window), held since known_from (processing
+# time: when Concilium came to hold the row; every row is held now, so it has no known_to). A
+# version before business time keeps valid_from and valid_to (processing time).
+TYPE2_TIMES = {"business_from": "business_from", "business_to": "business_to",
+               "known_from": "valid_from"}  # fmt: skip
+
+
 @dataclasses.dataclass(frozen=True)
 class MartColumn:
     name: str
@@ -2436,7 +2632,9 @@ def _available(m: Model, e: Dimension | Fact, iri: _Iris) -> dict[str, MartColum
         d_iri = str(iri("dimension", e.name))
         layout = dict(golden_layout(m, h))
         add(MartColumn("entity_id", layout["entity_id"], d_iri, "entity_id", "g.entity_id"))
-        for c in ("valid_from", "valid_to"):
+        for c, expr in TYPE2_TIMES.items():
+            add(MartColumn(c, layout[expr], d_iri, c, f"g.{expr}"))
+        for c in ("valid_from", "valid_to"):  # a type 2 version before business time (#34)
             add(MartColumn(c, layout[c], d_iri, c, f"g.{c}"))
         in_golden = _key_in_golden(m, h)
         for k in h.business_key:
@@ -2484,14 +2682,15 @@ def _available(m: Model, e: Dimension | Fact, iri: _Iris) -> dict[str, MartColum
 
 def mart_columns(m: Model, e: Dimension | Fact, iri: _Iris | None = None) -> list[MartColumn]:
     """The columns of the mart as the model gives them now, in order. A dimension: the stable
-    entity id (with type 2, ``valid_from`` and ``valid_to``), the hub's business key (but its
+    entity id (with type 2, ``business_from``, ``business_to`` and ``known_from``:
+    ``TYPE2_TIMES``), the hub's business key (but its
     personal parts, which stay in the key crosswalk ``<hub>_keys``), then its columns; a fact: the stable entity id of each hub its link joins, named by role
     (``<role>_entity_id``), then its columns."""
     iri = iri or _Iris(m)
     have = _available(m, e, iri)
     if isinstance(e, Dimension):
         h = next(x for x in m.hubs if x.name == e.hub)
-        names = ["entity_id", *(("valid_from", "valid_to") if e.history == "type2" else ()),
+        names = ["entity_id", *(TYPE2_TIMES if e.history == "type2" else ()),
                  *(k for k in h.business_key if k not in h.personal)]  # fmt: skip
         names += [c for c in e.columns if c not in names]
         cols = [have[n] for n in names]
@@ -2521,21 +2720,34 @@ def _sat_alias(name: str) -> str:
 
 
 def _dimension_sql(m: Model, e: Dimension, cols: list[MartColumn], version: int) -> str:
+    """A version of a dimension's mart. Which golden rows it has depends on its columns: with
+    ``business_from`` (type 2), the business history Concilium holds now; with ``valid_from``
+    only (a type 2 version before business time, issue #34), each current row Concilium held,
+    over processing time, as that version had; otherwise (type 1) each current row."""
     h = next(x for x in m.hubs if x.name == e.hub)
-    type2 = any(c.name == "valid_from" for c in cols)
+    names = {c.name for c in cols}
     select = ",\n    ".join(f"{c.expr} AS {_qi(c.name)}" for c in cols)
     frm = f"FROM {{{{ ref('{golden_model(h.name)}') }}}} AS g"
     if any(c.expr.startswith("k.") for c in cols):
         frm += (f"\nLEFT JOIN {{{{ ref('{business_key_model(h.name)}') }}}} AS k "
                 "ON k.entity_id = g.entity_id")  # fmt: skip
-    rows = ("every golden row of each stable entity id (type 2: valid_from and valid_to say when "
-            "Concilium's view changed, not business time)" if type2 else
-            "one row per stable entity id, its current golden row (type 1)")  # fmt: skip
+    if "business_from" in names:
+        rows = ("each period of each stable entity id's business history as Concilium holds it "
+                "now (type 2: true at the sources from business_from to business_to, held since "
+                "known_from)")  # fmt: skip
+        where = "g.valid_to IS NULL"
+    elif "valid_from" in names:
+        rows = ("each current golden row Concilium held of each stable entity id (type 2 before "
+                "business time: valid_from and valid_to are processing time)")  # fmt: skip
+        where = "g.business_to IS NULL"
+    else:
+        rows = "one row per stable entity id, its current golden row (type 1)"
+        where = " AND ".join(f"g.{x}" for x in CURRENT_ROW.split(" AND "))
     return (
         f"-- dimension {e.name} ({mart_model(e)}, version {version}) of hub {h.name}, golden view "
         f"{e.view}: {rows},\n-- with the hub's business key as survivorship chose it and the "
         "columns the model projects; nothing is computed here\n"
-        f"SELECT\n    {select}\n{frm}" + ("" if type2 else "\nWHERE g.valid_to IS NULL")
+        f"SELECT\n    {select}\n{frm}\nWHERE {where}"
     )
 
 
@@ -2582,7 +2794,8 @@ def _fact_grain(m: Model, e: Fact) -> list[str]:
 def _mart_tests(m: Model, e: Dimension | Fact, cols: list[MartColumn], iri: _Iris,
                 dims: dict[str, str]) -> tuple[dict[str, list], list]:  # fmt: skip
     """The data tests of one version of a mart: per column, and on the model. A dimension: its
-    key unique and not null (type 2: the entity id and valid_from together); a fact: a
+    key unique and not null (type 2: the entity id and business_from together, or valid_from
+    in a version before business time); a fact: a
     relationships test from each role column to its dimension, and its link's one_row_per as
     uniqueness of those columns (rows with a part missing aside). Failures are counts."""
     names = [c.name for c in cols]
@@ -2590,10 +2803,14 @@ def _mart_tests(m: Model, e: Dimension | Fact, cols: list[MartColumn], iri: _Iri
     model_tests: list = []
     e_iri = str(iri("dimension" if isinstance(e, Dimension) else "fact", e.name))
     if isinstance(e, Dimension):
-        if "valid_from" in names:
+        start = next((x for x in ("business_from", "valid_from") if x in names), None)
+        if start:
+            # business_from is empty for an entity no source gave a time (true from no known
+            # instant), so only valid_from, always set, is tested not null
             by["entity_id"] = [_test("not_null", e_iri)]
-            by["valid_from"] = [_test("not_null", e_iri)]
-            t = _test(UNIQUE_ROWS, e_iri, {"columns": ["entity_id", "valid_from"]})
+            if start == "valid_from":
+                by["valid_from"] = [_test("not_null", e_iri)]
+            t = _test(UNIQUE_ROWS, e_iri, {"columns": ["entity_id", start]})
             t[UNIQUE_ROWS]["config"]["meta"]["concilium_role"] = "dimension_key"
             model_tests.append(t)
         else:

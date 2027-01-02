@@ -80,7 +80,9 @@ def test_the_command_exports_a_closed_store(store, tmp_path, capsys):
     out = tmp_path / "w.duckdb"
     assert cli.main(["export", "--db", str(path), "--out", str(out)]) == 0
     counts = json.loads(capsys.readouterr().out)
-    assert counts["member__golden_current"] == 3  # 1 and 2 are one member, 3 and 4 another
+    # 1 and 2 are one member, 3 and 4 another, 5 a third: a current row each, and the first's
+    # earlier business period (record 1 alone, before record 2 was observed)
+    assert counts["member__golden_current"] == 4
 
 
 def test_the_export_holds_only_the_allowed_tables_and_columns(tmp_path):
@@ -110,7 +112,7 @@ def test_the_export_holds_only_the_allowed_tables_and_columns(tmp_path):
     con.close()
 
     def golden(attributes):
-        cols = ["entity_id", "valid_from", "valid_to"]
+        cols = ["entity_id", "valid_from", "valid_to", "business_from", "business_to"]
         for a, typed in attributes:
             cols += [a] + ([f"{a}__text"] if typed else [])
             cols += [f"{a}__{x}" for x in ("status", "rule", "decision_id", "records")]
@@ -198,13 +200,13 @@ def test_export_waits_for_the_store_to_be_free(tmp_path):
         counts = export_file(path, tmp_path / "w.duckdb", busy_timeout=60)
     finally:
         p.wait()
-    assert counts["member__golden_current"] == 3
+    assert counts["member__golden_current"] == 4
 
 
 def test_an_engine_exports_through_its_own_connection(store, tmp_path):
     path, db, m, ln = store
     counts = m.export(tmp_path / "w.duckdb")
-    assert counts["member__golden_current"] == 3 and "loan__references" in counts
+    assert counts["member__golden_current"] == 4 and "loan__references" in counts
 
 
 def test_a_parquet_export_replaces_the_whole_directory(store, tmp_path):

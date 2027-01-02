@@ -115,10 +115,16 @@ def test_a_type2_dimension_is_a_slowly_changing_one(tmp_path):
     assert [(e["name"], e["type"]) for e in member["entities"]] == [("member", "natural")]
     assert member["primary_entity"] == "member_version"
     dims = by_name(member["dimensions"])
-    assert dims["valid_from"]["type_params"]["validity_params"] == {"is_start": True,
-                                                                    "is_end": False}  # fmt: skip
-    assert dims["valid_to"]["type_params"]["validity_params"] == {"is_start": False,
-                                                                  "is_end": True}  # fmt: skip
+    # the validity window is business time (issue #34): an event joins the version true at its
+    # date; known_from (processing time: since when Concilium holds the row) is a time too
+    assert dims["business_from"]["type_params"]["validity_params"] == {"is_start": True,
+                                                                       "is_end": False}  # fmt: skip
+    assert dims["business_to"]["type_params"]["validity_params"] == {"is_start": False,
+                                                                     "is_end": True}  # fmt: skip
+    assert dims["known_from"] == {"name": "known_from", "type": "time",
+                                  "type_params": {"time_granularity": "day"},
+                                  "config": dims["known_from"]["config"]}  # fmt: skip
+    assert "valid_from" not in dims and "valid_to" not in dims
 
 
 def test_a_key_named_like_its_hub_is_the_entity_not_a_dimension(tmp_path):

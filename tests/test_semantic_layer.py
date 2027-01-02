@@ -16,6 +16,7 @@ as the engine's own tests do. Made-up data; nothing prints a value.
 
 import json
 import shutil
+import tomllib
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -28,7 +29,8 @@ from library_accepted import LIBRARY, PERSON
 from concilium import cli
 from concilium.build import EXPORT_NAME, build, export_vars
 from concilium.dbt_check import check_dbt, joined_graph
-from concilium.model import load_model
+from concilium.model import dump_model, load_model
+from concilium.model_dbt import generate
 from concilium.ontology import query_text
 
 pytestmark = pytest.mark.dbt
@@ -118,9 +120,11 @@ def test_build_stops_at_the_first_failure_with_a_plain_message(packages, tmp_pat
 def test_the_golden_satellite_holds_one_current_row_per_stable_id(built):
     _, out, _, done = built
     members = done["load"]["member"]["entities"]
-    assert warehouse(out, "SELECT COUNT(*) FROM sat_member_golden WHERE valid_to IS NULL") == [
-        (members,)
-    ]
+    current = "valid_to IS NULL AND business_to IS NULL"  # held now, true now (issue #34)
+    assert warehouse(out, f"SELECT COUNT(*) FROM sat_member_golden WHERE {current}") == [(members,)]
+    # the business history held now: a row per period, one current per stable id
+    assert warehouse(out, "SELECT COUNT(DISTINCT entity_id) FROM sat_member_golden WHERE "
+                          "valid_to IS NULL") == [(members,)]  # fmt: skip
     assert warehouse(out, "SELECT COUNT(*) FROM dim_member_v1") == [(members,)]
     # every reconciled value names the records it came from
     assert warehouse(
@@ -169,10 +173,14 @@ def _answers(rows: list[dict], group: str | None) -> dict:
             for r in rows}  # fmt: skip
 
 
-def _engine_answers(out: Path, library: Path, group: str | None) -> dict:
+def _engine_answers(out: Path, library: Path, group: str | None, *, at_date: bool = False) -> dict:
     """Each metric as the engine gives it, without dbt or MetricFlow: the loans of loans.csv,
     each with the stable entity ids the engine resolved its member and item to (the export's
-    loan__references), and a member's name as the engine reconciled it (its golden view)."""
+    loan__references), and a member's name as the engine reconciled it (its golden view): the
+    current one, or with ``at_date`` the one true at the loan's date (business time, #34)."""
+    when = "CAST(l.loaned_on AS TIMESTAMP)"
+    true = (f"g.business_from <= {when} AND (g.business_to IS NULL OR g.business_to > {when})"
+            if at_date else "g.business_to IS NULL")  # fmt: skip
     by = {None: "'total'", "metric_time__month": "strftime(date_trunc('month', CAST(l.loaned_on "
           "AS DATE)), '%Y-%m-%d %H:%M:%S')", "member": "m.entity_id", "item": "i.entity_id",
           "member__name": "g.name"}[group]  # fmt: skip
@@ -183,6 +191,7 @@ def _engine_answers(out: Path, library: Path, group: str | None) -> dict:
         LEFT JOIN x.loan__references AS m ON m.record_id = l.loan_id AND m.field = 'member_ref'
         LEFT JOIN x.loan__references AS i ON i.record_id = l.loan_id AND i.field = 'item_code'
         LEFT JOIN x.member__golden_current AS g ON g.entity_id = m.entity_id AND g.valid_to IS NULL
+            AND {true}
         GROUP BY 1"""
     con = duckdb.connect()
     try:
@@ -190,7 +199,9 @@ def _engine_answers(out: Path, library: Path, group: str | None) -> dict:
         got = con.execute(sql, [str(library / "loans.csv")]).fetchall()
     finally:
         con.close()
-    return {k: (_number(str(n)), _number(str(avg)), _number(str(fee))) for k, n, avg, fee in got}
+    # no version true at a loan's date: MetricFlow shows the empty group as an empty text
+    return {"" if k is None else k: (_number(str(n)), _number(str(avg)), _number(str(fee)))
+            for k, n, avg, fee in got}  # fmt: skip
 
 
 @pytest.mark.parametrize("group", [None, "metric_time__month", "member", "item", "member__name"])
@@ -204,6 +215,120 @@ def test_every_metric_gives_the_numbers_it_gave_before_the_marts(built, tmp_path
     now = _answers(mf_rows(out, tmp_path / "now.csv", *args), group)
     assert now == _answers(BEFORE[group or "total"], group)
     assert now == _engine_answers(out, tmp / "library", group)
+
+
+RENAMED_ON = "2026-03-15 12:00:00"
+
+
+@pytest.fixture(scope="module")
+def built_type2(packages, tmp_path_factory):
+    """The library with its dimension member as type 2, and made-up renames: three members with
+    loans before and after RENAMED_ON get a version of their members record, observed then,
+    with another name, so the name a loan is grouped by depends on the loan's date."""
+    import csv
+
+    tmp = tmp_path_factory.mktemp("type2")
+    out = library_project(tmp, packages)
+    lib = tmp / "library"
+    path = lib / "model.toml"
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    next(d for d in data["dimensions"] if d["name"] == "member")["history"] = "type2"
+    path.write_text(dump_model(data), encoding="utf-8")
+    generate(load_model(path), out, data_dir=lib)
+    with open(lib / "loans.csv", newline="", encoding="utf-8") as f:
+        loans = list(csv.DictReader(f))
+    day = RENAMED_ON[:10]
+    sides: dict[str, set[bool]] = {}
+    for r in loans:
+        sides.setdefault(r["member_ref"], set()).add(r["loaned_on"] < day)
+    with open(lib / "members.csv", newline="", encoding="utf-8") as f:
+        members = list(csv.DictReader(f))
+    known = {r["member_no"] for r in members}
+    renamed = sorted(k for k, s in sides.items() if s == {True, False} and k in known)[:3]
+    assert len(renamed) == 3
+    for k in renamed:
+        last = max((r for r in members if r["member_no"] == k), key=lambda r: r["updated_at"])
+        members.append({**last, "name": last["name"].split()[0] + " Marlow",
+                        "updated_at": RENAMED_ON})  # fmt: skip
+    with open(lib / "members.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=list(members[0]), lineterminator="\n")
+        w.writeheader()
+        w.writerows(members)
+    done = build(path, db=tmp / "store.duckdb", dbt_dir=out, echo=quiet)
+    return tmp, out, path, done
+
+
+@pytest.mark.parametrize("group", [None, "member", "member__name"])
+def test_a_type2_dimension_groups_each_event_under_its_version_at_that_date(built_type2,
+                                                                           tmp_path, group):  # fmt: skip
+    """Issue #34: MetricFlow joins a type 2 dimension on business time, so each loan is under
+    the member's version true at the loan's date (the renamed members' loans before
+    RENAMED_ON under the old name, after it under the new), and every metric gives the numbers
+    the engine gives with no dbt (the export's golden business history and the source file).
+    Before #34 the versions were processing time and every loan was under an empty name."""
+    tmp, out, _, done = built_type2
+    assert done["check"].violations == []
+    args = ["--metrics", ",".join(METRICS), *(["--group-by", group] if group else [])]
+    got = _answers(mf_rows(out, tmp_path / "type2.csv", *args), group)
+    assert got == _engine_answers(out, tmp / "library", group, at_date=True)
+    if group == "member__name":
+        assert sum(1 for k in got if k.endswith(" Marlow")) == 3  # renamed: loans after
+        assert Decimal(got.get("", ("0",))[0] or 0) < 10  # none, or a few dated before any version
+        old = _engine_answers(out, tmp / "library", group)  # by the current name only
+        assert got != old
+
+
+def test_mq17_says_which_time_each_history_answers(built, built_type2):
+    """MQ17 (issue #34): the golden satellites keep both times; a type 2 dimension's validity
+    window is business time, and its known_from processing time."""
+    for (_, out, model, _), dim in ((built, None), (built_type2, "dim_member_v2")):
+        g = joined_graph(load_model(model), out)
+        got = {tuple(str(x) if x is not None else None for x in r)
+               for r in g.query(query_text("MQ17"))}  # fmt: skip
+        golden = {("sat_member_golden", "sat_member_golden", c, k, None, None) for c, k in (
+            ("valid_from", "processing time"), ("valid_to", "processing time"),
+            ("business_from", "business time"), ("business_to", "business time"))}  # fmt: skip
+        assert golden <= got
+        marts = {r for r in got if r[0].startswith("dim_member")}
+        if dim is None:  # type 1: no history of its own
+            assert marts == set()
+            continue
+        assert marts == {
+            ("dim_member", dim, "business_from", "business time", "member", "start"),
+            ("dim_member", dim, "business_to", "business time", "member", "end"),
+            ("dim_member", dim, "known_from", "processing time", None, None),
+        }
+
+
+def test_a_type2_validity_window_in_processing_time_is_refused(built_type2, tmp_path):
+    """model check --dbt: a type 2 dimension a metric is grouped through joins on business
+    time; a window moved by hand to known_from (processing time) is refused by name, besides
+    the drift."""
+    tmp, out, model, _ = built_type2
+    edited = _edited(out, tmp_path)
+    yml = edited / "models" / "semantic" / "_semantic_models.yml"
+    text = yml.read_text(encoding="utf-8")
+    start = "          validity_params:\n            is_start: true\n            is_end: false\n"
+    assert text.count(start) == 1
+    text = text.replace(start, "", 1)
+    known = '      - name: "known_from"\n        type: "time"\n        type_params:\n' \
+            '          time_granularity: "day"\n'  # fmt: skip
+    assert text.count(known) == 1
+    text = text.replace(known, known + start, 1)
+    yml.write_text(text, encoding="utf-8")
+    done = _parse(edited, tmp / "dbt" / EXPORT_NAME)
+    assert done.returncode == 0, done.stdout[-2000:]
+    v = check_dbt(load_model(model), edited).violations
+    want = [x for x in v if x.startswith("dimension 'member': is type 2")]
+    assert want == [
+        f"dimension 'member': is type 2 and the metric {mt} is grouped through it, but the "
+        "start of its semantic model member's validity window, known_from, is not business "
+        "time (processing time): an event would join the version Concilium held at its date, "
+        "not the one true then; the window is business_from and business_to (generate again)"
+        for mt in sorted(METRICS)
+    ]
+    assert "models/semantic/_semantic_models.yml: not what was generated (edited by hand): " \
+           "edit the model and generate again" in v  # fmt: skip
 
 
 def test_mq04_names_the_metricflow_metric_of_each_metric(built):
@@ -444,10 +569,11 @@ def test_a_merge_and_a_split_move_the_loans_through_the_stable_id(packages, tmp_
     assert warehouse(out, "SELECT current_id FROM member_ids WHERE entity_id = ?",
                      [before["M0057"]]) == [(merged["M0057"],)]  # fmt: skip
     # MQ07: M0057's name came from M0057 alone under its own id until the merge, and now
-    # from both records under the kept id
+    # from both records under the kept id (the current row Concilium held: no business end)
     as_of = (
         "SELECT entity_id, name__records FROM sat_member_golden WHERE list_contains("
-        "name__records, 'M0057') AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?)"
+        "name__records, 'M0057') AND business_to IS NULL AND valid_from <= ? AND (valid_to IS "
+        "NULL OR valid_to > ?)"
     )
     assert warehouse(out, as_of, [first, first]) == [(before["M0057"], ["M0057"])]
     now = datetime.now(UTC).replace(tzinfo=None)
@@ -534,9 +660,10 @@ def _metric_loans(out: Path, tmp: Path) -> int:
 
 
 def test_m5_a_back_dated_loan_is_counted(built, tmp_path):
-    """M5 (p02): a loan dated before every loaded one reaches the metrics: the vault's
-    high-water mark is off, so a late row is added by its hash key, and the build compares the
-    engine's records with the warehouse's."""
+    """M5 (p02) and issue #34: a loan dated before every loaded one reaches the metrics: the
+    load date is the load time, so the vault's high-water mark (on) passes a late row, and the
+    build compares the engine's records with the warehouse's and checks that the load skipped
+    no staged row."""
     model, store, out = _copy_built(built, tmp_path)
     f, rows = _loans(model)
     head = rows[0].split(",")
@@ -546,10 +673,54 @@ def test_m5_a_back_dated_loan_is_counted(built, tmp_path):
     first = min(date.fromisoformat(r.split(",")[head.index("loaned_on")]) for r in rows[1:])
     late.update({"loan_id": "L09001", "loaned_on": (first - timedelta(days=1)).isoformat()})
     f.write_text("\n".join([*rows, ",".join(late[h] for h in head)]) + "\n", encoding="utf-8")
-    done = build(model, db=store, dbt_dir=out, echo=quiet)
+    done = build(model, db=store, dbt_dir=out, echo=quiet, load_time="2099-01-01 09:00:00")
     assert done["records"][("loan", "loans")] == len(rows)  # one more than before
     assert warehouse(out, "SELECT COUNT(*) FROM loan_entities") == [(len(rows),)]
     assert _metric_loans(out, tmp_path) == len(rows)
+    # in the vault at the build's load time, its business date kept
+    assert warehouse(out, "SELECT timezone('UTC', ldts), loaned_on FROM nhl_loan WHERE "
+                     "loan_id = 'L09001'") == [(datetime(2099, 1, 1, 9), date.fromisoformat(
+                         late["loaned_on"]))]  # fmt: skip
+
+
+def test_the_build_refuses_a_load_time_not_after_the_last_load(built, tmp_path, capsys):
+    """Issue #34: with a load time at or before the warehouse's latest load, the high-water
+    mark would skip every row; the build stops before loading, with both times."""
+    model, store, out = _copy_built(built, tmp_path)
+    before = store.read_bytes()
+    args = ["build", str(model), "--db", str(store), "--dbt", str(out), "--load-time",
+            "2026-01-01"]  # fmt: skip
+    assert cli.main(args) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: load: the load time 2026-01-01 00:00:00 is not after the "
+                          "warehouse's latest load (")  # fmt: skip
+    assert err.endswith("give a later --load-time (or none: now); nothing was loaded\n")
+    assert store.read_bytes() == before
+
+
+def test_a_warehouse_from_before_load_times_needs_a_full_refresh(built, tmp_path, capsys):
+    """Issue #34: a warehouse whose load dates were business dates (its satellites have no
+    observed_at) is named, and nothing is loaded; --full-refresh builds a new one from the
+    files, which then takes loads again."""
+    model, store, out = _copy_built(built, tmp_path)
+    con = duckdb.connect(str(out / "warehouse.duckdb"))
+    try:  # the satellites as the old convention built them
+        for s in ("sat_member_members_v0", "sat_member_events_v0"):
+            con.execute(f"ALTER TABLE {s} DROP COLUMN observed_at")
+    finally:
+        con.close()
+    args = ["build", str(model), "--db", str(store), "--dbt", str(out)]
+    assert cli.main(args) == 2
+    assert capsys.readouterr().err == (
+        "error: load: the warehouse warehouse.duckdb was built before load times (issue #34): "
+        "its load dates are business dates, and sat_member_events_v0, sat_member_members_v0 "
+        "have no observed_at; rebuild it from the source files with --full-refresh (the rows "
+        "no longer in the files are not kept); nothing was loaded\n"
+    )
+    done = build(model, db=store, dbt_dir=out, echo=quiet, full_refresh=True)
+    assert done["check"].violations == []
+    assert warehouse(out, "SELECT COUNT(*) FROM sat_member_members_v0 WHERE observed_at IS "
+                     "NULL") == [(0,)]  # fmt: skip
 
 
 def test_m5_a_corrected_loan_is_counted_once_and_builds_again(built, tmp_path):

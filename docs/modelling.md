@@ -274,24 +274,96 @@ What the project holds (`concilium.model_dbt` has the details):
   `refers_to` record ids (`ref_<link>__<column>`), **before** datavault4dbt hashes anything;
   rows of a hub's own source that still have no key are held back (`held_<source>`, a count
   in the tests), never staged. Then datavault4dbt's stage (`stg_<source>`): hash keys, hash
-  diffs, load date (the source's `observed_at`, or the run's time), record source.
-- The load date (`ldts`) is the source's business date (`observed_at`), not the time the row
-  was loaded, so a point-in-time table says what each source held on a business date. That is
-  not the Data Vault convention (load time), so datavault4dbt's high-water mark is off
-  (`disable_hwm` on every hub, link and `_v0` satellite): with it on, a row dated before the
-  latest one loaded (a late or back-dated loan) would never be loaded. Rows are added by hash
-  key or hash diff alone. Taking the convention (`ldts` the load time, with a business-time
-  layer for the point-in-time tables) is issue #34.
+  diffs, load date (the load time), record source, and the source's `observed_at` as a
+  column of its own.
+- **Two times** (issue #34). The load date (`ldts`) is the **load time**, when the warehouse
+  received the row, as in Data Vault 2.0 and datavault4dbt: one instant per load, the dbt var
+  `load_time` (`YYYY-MM-DD HH:MM:SS` or a day, in UTC; `concilium build` passes its own,
+  `--load-time` or the time it starts), else dbt's `run_started_at` (macro
+  `concilium_load_time`). A source file holds every version of its records, so the rows of one
+  load are one microsecond apart, in the order of the source's `observed_at` (then record id
+  and the rest of the row): each version of a record has its own load date, in the order the
+  source dated them. The **business time**, when a value was true, is the source's
+  `observed_at`, kept as the column `observed_at` in staging and in every satellite of a source
+  that has one (in its payload and in its hash diff, so a version dated otherwise is another
+  version); a row whose `observed_at` is missing or does not cast stops the build at
+  `prep_<source>` (a `not_null` test).
+- datavault4dbt's **high-water mark** is on: each hub (per source, `rsrc_static`), link and
+  satellite loads the staged rows newer than the latest it holds. Every row of a new load is
+  newer, a late or back-dated loan or version too, so none is skipped; a satellite then leaves
+  out the versions (hash key and hash diff) it already holds
+  (`concilium_new_versions`), since each load stages the whole file again. A load time not
+  after the warehouse's latest load would have its rows skipped: `concilium build` refuses it,
+  and its check counts every staged hash key or version missing from the vault.
+- A warehouse built before this (its load dates were business dates, and its satellites have
+  no `observed_at`) cannot take a new load: `concilium build` names its satellites and asks for
+  `--full-refresh`, which builds a new warehouse from the source files (the rows no longer in
+  the files are not kept: the vault is rebuilt, not migrated). With dbt alone, `dbt build
+  --full-refresh`; a satellite loaded over an old one fails its `not_null` test on
+  `observed_at`.
 - `models/raw_vault/`: a hub per hub (`hub_<hub>`), a link per link (`link_<link>`, or
   `nhl_<link>` for a transaction link, with its payload), and a satellite per satellite
   (`sat_<sat>_v0`, insert-only: a changed source row is a new satellite row on the next load;
   `sat_<sat>` adds the current flag).
-- `models/business_vault/`: the point-in-time table per hub of `[[business_vault]] pit`, over
-  its satellites, with the control snapshot (one row per day): which version each source held
-  on a business date. With an export, the **golden satellite** of each hub (`sat_<hub>_golden`):
-  Concilium's reconciled values by stable entity id, with when Concilium held each (`valid_from`,
-  `valid_to`) and the records behind each value (`<attribute>__records`), one current row per
+- `models/business_vault/`: two point-in-time tables per hub of `[[business_vault]] pit`, over
+  its satellites (`meta.concilium_time` says which time each answers for):
+  - `pit_<hub>_business`, on **business time** (Concilium's own macro,
+    `concilium_pit_business_time`; datavault4dbt's PIT has no business date): for each hash
+    key, one row per range of business time (`business_from`, up to `business_to`, the end of all
+    times for the last) in which none of its satellites changed, with the hash key and load date
+    of each satellite's row true in it (`hk_sat_<sat>`, `ldts_sat_<sat>`, the same pointers as
+    datavault4dbt's; the unknown key before a satellite's first version). A satellite row is
+    true from its `observed_at` (a source without one: its load time) until the next row's; of
+    two rows with one `observed_at`, the one loaded later. A table rebuilt at each build, since
+    a late or back-dated row changes the past. Which version each source held on a business
+    date D (lesson 14):
+
+    ```sql
+    SELECT s.phone FROM pit_member_business p
+    JOIN sat_member_members_v0 s
+      ON s.hk_member_h = p.hk_sat_member_members AND s.ldts = p.ldts_sat_member_members
+    WHERE p.hk_member_h = ... AND p.business_from <= D AND D < p.business_to
+    ```
+  - `pit_<hub>`, on **load time** (datavault4dbt's, with the control snapshot: one snapshot a
+    day at 00:00 UTC, from the first load to the load date, var `load_date` or the load time's
+    day): what the warehouse had loaded at each snapshot, for audit; incremental, so a
+    snapshot is never rewritten. A load is in the snapshots after it (the next day's on).
+
+  With an export, the **golden satellite** of each hub (`sat_<hub>_golden`):
+  Concilium's reconciled values by stable entity id, with their **golden history** in two times
+  (below) and the records behind each value (`<attribute>__records`), one current row per
   entity (a test counts the others).
+  **Golden history: two times** (issue #34). Each golden row has two pairs of times:
+
+  | Time | Columns | Answers | From |
+  |---|---|---|---|
+  | **business time** | `business_from`, `business_to` | what was true at the sources on a day (metrics, point-in-time questions) | the sources' `observed_at` |
+  | **processing time** | `valid_from`, `valid_to` | what Concilium held on a day (audit) | the time of each load (under `concilium build`, the build's load time, the raw vault's `ldts`) or of a person's decision |
+
+  The row true at a business instant is what survivorship gives over what the sources had said
+  by then: each record as its latest version observed at or before it (a record with no
+  `observed_at` counts at every instant), the same rules in the same order, and the people's
+  decisions in force. So the rows change only at the sources' `observed_at`. Under
+  `most_recent` the later record's value is true from its `observed_at`; under
+  `source_precedence` a preferred source's value is true from when it spoke, and a lesser
+  source's value before that (a lesser source that speaks later changes no value, but the row
+  still changes there: its rule is then `source_precedence`, not agreement). A **person's
+  decision** says what was true: it holds at every instant where the claims are ones the person
+  saw (the same test as now), so a conflict decided today is decided from when it began, and
+  `valid_from` says when the decision was known. A period ends when anything in the row changes
+  (a value, its status, rule, decision or records). An entity's first row starts at its
+  earliest `observed_at` (empty when no record of it has one); before it, no source had said
+  anything of it, and no row is true.
+
+  The rows Concilium holds now (`valid_to` empty) are the business history as known now, one
+  row per period, with no gap or overlap; the **current row** of an entity is the one of them
+  with no `business_to`. A record that **arrives late** (observed before the ones loaded, or an
+  earlier version of a record) changes the business history: the rows it changes end in
+  processing time (`valid_to` set) and their successors start, and the rows it does not change
+  stay as they were held, so what Concilium held on an earlier day reads as it did
+  (`Engine.golden(view, as_of=day, business_at=date)`). A store made before keeps its rows,
+  with no business times until each entity is next recomputed (a load that touches it, or a
+  `concilium build`, which loads in full); it needs no rebuild.
 - `models/reconciled/`: with `--vars '{concilium_export: export.duckdb}'` (a Concilium export:
   `concilium model load`, then `concilium export`; `concilium build` does both), each link's
   rows with the stable entity id of each hub they point to, and a transaction link's payload
@@ -331,7 +403,7 @@ What the project holds (`concilium.model_dbt` has the details):
   LF line ends), so the check names a generated file edited by hand; and each mart's versions,
   with the columns and types of each (section 7).
 
-The library gives 25 models without an export and 35 with one (two golden satellites, two id
+The library gives 26 models without an export and 36 with one (two golden satellites, two id
 models, two key crosswalks, `loan_entities`, and the marts `dim_member`, `dim_item` and
 `fct_loan`), 3 semantic models (one per mart) and 3 metrics; on a second
 load with one changed member row, that member's satellite gains one row and nothing else
@@ -360,13 +432,15 @@ deprecation date.
   decided by a person moves what points to it at the next build, with nothing recomputed in
   dbt (MQ08).
 - **A type 2 dimension** (`history = "type2"`) is MetricFlow's slowly changing dimension: its
-  entity is natural, `valid_from` and `valid_to` its validity window (MetricFlow 0.214, with
-  dbt-metricflow 0.16, takes it; the same at the DuckDB floor), so MetricFlow joins each fact row
-  to the version valid at the metric's time. Those dates are **processing time**, when
-  Concilium held the value, not business time: a loan dated before the first build finds no
-  version, and a metric grouped by that dimension's attributes puts it under no value (grouped
-  by the entity itself, `member`, it is counted as usual). Keep a dimension type 1 for metrics
-  by its attributes. MetricFlow allows no other entity beside a validity window, so a type 2
+  entity is natural, `business_from` and `business_to` its validity window (MetricFlow 0.214,
+  with dbt-metricflow 0.16, takes it; the same at the DuckDB floor), so MetricFlow joins each
+  fact row to the version **true at the metric's time** (business time): a loan is under the
+  member's name on the loan's date, whenever the store was built. A loan dated before any
+  source said anything of its member finds no version and is under no value (grouped by the
+  entity itself, `member`, it is counted as usual). `known_from` (processing time: since when
+  Concilium holds the row) is a time dimension like any other. `model check --dbt` refuses a
+  type 2 dimension a metric is grouped through whose validity window is not business time, by
+  name (MQ17 says which time each history answers). MetricFlow allows no other entity beside a validity window, so a type 2
   dimension joins under its hub's name only, not under roles (below); the semantic model has a
   `primary_entity` of its own (`<dimension>_version`) for MetricFlow's names.
 - **A semantic model per fact** (`fct_<name>`), named after the fact: a foreign entity per role
@@ -438,9 +512,16 @@ sums `fct_loan_v1.late_fee`, in time by `fct_loan_v1.loaned_on`, grouped by memb
 ### Build: `concilium build`
 
 ```
-concilium build model.toml --db store.duckdb --dbt dbt [--export FILE] [--load-date DAY]
-                [--busy-timeout SECONDS]
+concilium build model.toml --db store.duckdb --dbt dbt [--export FILE] [--load-time TIME]
+                [--load-date DAY] [--full-refresh] [--busy-timeout SECONDS]
 ```
+
+`--load-time` (a day or `YYYY-MM-DD HH:MM:SS`, in UTC; default: now) is this build's one
+instant: the engine's time for the load and the raw vault's load date. It must be after the
+warehouse's latest load (else the build stops before loading, with both times); a warehouse
+from before load times stops it too, named, until `--full-refresh` (see the raw vault above).
+`--load-date` is the last daily snapshot of the load-time point-in-time tables (default: the
+load time's day).
 
 One build, in order, stopping at the first step that fails with a plain message (exit 1 when
 dbt or the check found a problem, 2 on an error, 3 when the store stays busy past
@@ -491,7 +572,10 @@ The build never accepts an element. Then:
    staging against the engine's records, per reconciled link, the rows of `<link>_entities`
    against the engine's records of that link, per dimension, its stable entities against the
    engine's entities of its hub, and per fact, its rows against its link's (a mismatch fails
-   the build with both counts).
+   the build with both counts); and that the load skipped nothing: per source, the hash keys
+   its stage holds that its hubs and links do not, and the versions (hash key and hash diff)
+   its satellites do not (`satellite 'member_members': 1 version staged from members is not in
+   sat_member_members_v0 (the load skipped it)`).
 
 **All or nothing.** Steps 2 to 4 work on a copy, in `dbt/.concilium-build/`: the export goes
 there, dbt builds into a copy of the warehouse (the same file name) with its own `target/`, and
@@ -514,8 +598,10 @@ concilium model check model.toml --dbt dbt [--parse] [--tests]
 dbt writes `target/manifest.json` when it parses the project. `--dbt` maps it onto RDF (the
 `dbt:` vocabulary, `ontology/dbt.ttl`), joins it with the model's (the elements a generation
 takes; all of them for a project generated from drafts), and checks it with the shapes in
-`ontology/dbt-shapes.ttl`: every hub, link, satellite and point-in-time table has its one dbt
-model with its tests, every link and satellite depends on its parents, every `one_row_per` has
+`ontology/dbt-shapes.ttl`: every hub, link and satellite has its one dbt model with its tests,
+every point-in-time table its one model on load time and one on business time (`dbt:timeKind`
+`mdl:LoadTime`, `mdl:BusinessTime`, from `meta.concilium_time`; both compared node by node with
+what the generator writes: materialization, time kind, columns and tests), every link and satellite depends on its parents, every `one_row_per` has
 its `concilium_one_row_per` test, on the columns and the staging model it names and as an error
 (removed, changed or made a warning, it is named; a grain test the model does not declare is
 drift), every attribute has its
@@ -655,10 +741,9 @@ The rules of the draft:
   its columns are attributes of the hub's satellites as the golden view reconciles them, one
   value per name whatever satellite it came from (`name` above is from both `member_members`
   and `member_events`; MQ14 says which). So a dimension's columns are attribute names alone,
-  never `satellite.attribute`. `history = "type2"` keeps every golden row, keyed by entity and
-  `valid_from`; golden `valid_from` and `valid_to` say when Concilium's view changed, not
-  business time. Every golden satellite keeps that history, so any hub can have a type 2
-  dimension.
+  never `satellite.attribute`. `history = "type2"` keeps each period of the entity's business
+  history, keyed by entity and `business_from` (the golden history's business time, section 6).
+  Every golden satellite keeps that history, so any hub can have a type 2 dimension.
 - **A fact** is one link at the link's grain: one row of the fact is one row of the link (its
   `one_row_per`, MQ12), so a fact declares no `one_row_per` of its own. Its columns are the
   link's payload columns or its satellites' attributes (`satellite.attribute` where a name is in
@@ -696,9 +781,12 @@ With an export (the marts read the golden satellites and the reconciled links, s
 without one, as those are), `model generate` writes, in `models/marts/`:
 
 - **`dim_<name>`** per accepted dimension: one row per stable entity id, its current golden row
-  (type 1); with `history = "type2"`, every golden row of each entity, with `valid_from` and
-  `valid_to` (when Concilium's view changed, not business time). Its columns, in order:
-  `entity_id`, (`valid_from`, `valid_to`,) the hub's business key, one column per part, named as
+  (type 1); with `history = "type2"`, each period of each entity's business history as
+  Concilium holds it now, with `business_from` and `business_to` (business time: when it was
+  true at the sources) and `known_from` (processing time: since when Concilium holds it; every
+  row of the dimension is held now, so there is no `known_to`: what Concilium held before is in
+  `sat_<hub>_golden`, with its `valid_to`). Its columns, in order: `entity_id`,
+  (`business_from`, `business_to`, `known_from`,) the hub's business key, one column per part, named as
   in `business_key`, then the columns the model projects, from `sat_<hub>_golden`. A dimension
   with `columns = []` still has `entity_id` and the business key.
 - **`fct_<name>`** per accepted fact: one row per row of its link (a transaction link: each
@@ -754,17 +842,18 @@ one, as her golden `name` is chosen.
 **How a fact references a dimension**: by the stable entity id, `<role>_entity_id` =
 `dim_<dimension>.entity_id`, a `relationships` test each (conformed dimensions: a hub's one
 dimension, under as many roles as the link gives it). For a type 2 dimension the fact carries
-the entity id only: join it to the dimension row valid at a time of your choice (`valid_from <=
-t < valid_to`, or `valid_to IS NULL` for now). The model declares no event date per fact, and
-the dimension's dates are Concilium's processing time, not business time, so no as-of join is
-built in.
+the entity id only: join it to the dimension row true at a time of your choice
+(`business_from <= t AND (business_to IS NULL OR t < business_to)`, or `business_to IS NULL`
+for now), as MetricFlow does with the metric's time. The model declares no event date per
+fact, so the mart builds no as-of join of its own.
 
 **Contracts and tests.** Every mart enforces its contract: its columns, in order, and their
 types from the model's datatypes (the same rule as the vault's), so dbt refuses a build whose
 SQL gives another column or type. `meta.concilium` on the mart and every column names the
 element it implements (the dimension or fact, the hub's key part, the satellite or link
-attribute, the role). The tests: `entity_id` unique and not null (type 2: `entity_id` and
-`valid_from` not null, and unique together, `concilium_unique_rows`); each role column a
+attribute, the role). The tests: `entity_id` unique and not null (type 2: `entity_id` not
+null, and unique with `business_from`, `concilium_unique_rows`; `business_from` is empty only
+for an entity no source gave a time); each role column a
 `relationships` test to its dimension; and a fact inherits its link's `one_row_per` as
 uniqueness of its columns (`concilium_unique_rows`, rows with a part missing aside) when it
 projects all of them. Failures are counts.
@@ -781,6 +870,13 @@ deprecation date removes it, and `--retire dim_member_v1` removes it now; the la
 never retired. A version that needs a column the model no longer gives (or now marks personal)
 stops `model generate`, naming the version, its date and `--retire`. A change of
 materialization is no new version (the contract is the same).
+
+A type 2 dimension generated before business time (issue #34) has `valid_from` and `valid_to`
+(processing time); the next `model generate` adds a version with `business_from`,
+`business_to` and `known_from`, and MetricFlow moves to it. The older version keeps its columns
+and its meaning: each current golden row Concilium held, over processing time. No column name
+changes meaning between versions, so a consumer of `dim_member_v1.valid_from` reads what it
+read before.
 
 **After a merge or a split**, the next build rebuilds the marts from the golden satellites and
 the reconciled links, so they show the history as restated: a fact's rows move to the kept
@@ -832,7 +928,8 @@ none) run on the model's graph joined with its dbt project's (`concilium.dbt_che
 On the project parsed with an export, MQ04 also names each metric's MetricFlow metric, measure
 and semantic model; MQ07 (`mq07.rq`) says where a hub attribute's reconciled value is on a date
 and from which records (the golden satellite's value, records and validity columns, its
-dimension, and the point-in-time table for each source's version on a business date); MQ08
+dimension, and the point-in-time table on business time for each source's version on a
+business date); MQ08
 (`mq08.rq`) says, for a hub, which link rows and metrics follow a merge or a split and through
 which stable id (`<hub>_ids.current_id`, `<link>_entities.<column>__entity_id`, the fact's role
 column `fct_<fact>.<role>_entity_id` and its semantic model's entity); MQ11 covers the semantic

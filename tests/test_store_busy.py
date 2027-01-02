@@ -212,3 +212,30 @@ def test_build_checks_the_load_date_before_it_loads(tmp_path, capsys):
         assert cli.main(args) == 2
         assert "is not a day YYYY-MM-DD" in capsys.readouterr().err
     assert not store.exists()
+
+
+def test_build_checks_the_load_time_before_it_loads(tmp_path, capsys):
+    """Issue #34: a load time that is no day or time is refused first: nothing is loaded."""
+    model, out = _generated(tmp_path)
+    store = tmp_path / "store.duckdb"
+    for bad in ("2026-13-45", "yesterday", "2026-01-01 25:00", "2026-01-01 09:00 UTC"):
+        args = ["build", str(model), "--db", str(store), "--dbt", str(out), "--load-time", bad]
+        assert cli.main(args) == 2
+        assert "is not a day or a time" in capsys.readouterr().err
+    assert not store.exists()
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("2026-12-02", "2026-12-02 00:00:00"),
+        ("2026-12-02 09:30", "2026-12-02 09:30:00"),
+        ("2026-12-02T09:30:15.25", "2026-12-02 09:30:15.250000"),
+        ("2026-12-02 09:30:00+02:00", "2026-12-02 07:30:00"),
+        ("2026-12-02T09:30:00Z", "2026-12-02 09:30:00"),
+    ],
+)
+def test_a_load_time_is_read_in_utc(text, want):
+    from concilium.build import parse_load_time
+
+    assert parse_load_time(text).isoformat(sep=" ") == want

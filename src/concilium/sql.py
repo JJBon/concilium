@@ -1257,20 +1257,37 @@ def conflict_claims(surv: str, grp: str) -> str:
 
 # ------------------------------------------------------------------ golden satellites
 #
-# <type>__golden_<view>: one row per stable entity id per change of the view, the documented
-# output that a warehouse (dbt) reads. A row holds every attribute's value in its datatype, its
-# text (for a typed attribute), its status, the rule or the person's decision behind it, and
-# the records behind it (lineage). A row is valid from the operation that made it until the one
-# that changed any of these (valid_to NULL while current); a merged-away or retired entity's
-# last row ends. The times are the engine's (when the view changed), not the sources'.
+# <type>__golden_<view>: the golden history of each stable entity id, the documented output
+# that a warehouse (dbt) reads. A row holds every attribute's value in its datatype, its text
+# (for a typed attribute), its status, the rule or the person's decision behind it, and the
+# records behind it (lineage), with two times (issue #34):
+#
+# - business time (business_from, business_to): when the row was true at the sources. The row
+#   true at a business instant b is what survivorship (the same rules, the same decisions of
+#   people) gives over what the sources had said by b: each record as its latest version
+#   observed at or before b (a record with no observed_at counts at every instant). The rows
+#   change only at the sources' observed_at; the first starts at the entity's earliest
+#   observed_at (NULL: no record of it has one), the last has no end.
+# - processing time (valid_from, valid_to): when Concilium held the row. A row is valid from
+#   the operation that made it until the one that changed any of it, its business times
+#   included (valid_to NULL while held); a merged-away or retired entity's rows end.
+#
+# The rows Concilium holds now (valid_to NULL) are the business history as known now, one row
+# per business period; the current golden row is the one of them with no business_to. A record
+# that arrives late (observed before others) changes the business history: the rows it changes
+# end in processing time and their successors start, so what Concilium held before is kept.
 
 GOLDEN_TIMES = ("valid_from", "valid_to")
+BUSINESS_TIMES = ("business_from", "business_to")
+# the current golden row of each entity, as Concilium holds it now
+CURRENT_ROW = "valid_to IS NULL AND business_to IS NULL"
 
 
 def golden_layout(et: EntityType) -> list[tuple[str, str]]:
     """The columns of a golden satellite and their SQL types, in order."""
     # the names are config.GOLDEN_COLUMNS and GOLDEN_SUFFIXES, which no attribute may take
-    cols = [("entity_id", "VARCHAR"), ("valid_from", "TIMESTAMP"), ("valid_to", "TIMESTAMP")]
+    cols = [("entity_id", "VARCHAR"), ("valid_from", "TIMESTAMP"), ("valid_to", "TIMESTAMP"),
+            ("business_from", "TIMESTAMP"), ("business_to", "TIMESTAMP")]  # fmt: skip
     types = {"__text": "VARCHAR", "__status": "VARCHAR", "__rule": "VARCHAR",
              "__decision_id": "VARCHAR", "__records": "VARCHAR[]"}  # fmt: skip
     for a in et.attributes:
@@ -1280,13 +1297,111 @@ def golden_layout(et: EntityType) -> list[tuple[str, str]]:
             for x in GOLDEN_SUFFIXES
             if x != "__text" or a.datatype != "text"
         ]
-    assert [c for c, _ in cols[:3]] == list(GOLDEN_COLUMNS)
+    assert [c for c, _ in cols[:5]] == list(GOLDEN_COLUMNS)
     return cols
+
+
+# Business history: survivorship runs once over every (entity, business instant) at once. Each
+# instant of an entity is a key ``k`` (its rank, 10 digits); a record as of that instant is the
+# record id with "@k" after it, in an entity id with "@k" after it, so that the survivorship,
+# the decisions and the lineage above run unchanged, each instant apart from the others.
+_AT = 11  # the length of "@" and the key
+
+
+def _at(expr: str, key: str = "p.k") -> str:
+    return f"({expr} || '@' || {key})"
+
+
+def unkeyed(expr: str) -> str:
+    """An id with its business instant's key taken off."""
+    return f"LEFT({expr}, LENGTH({expr}) - {_AT})"
+
+
+def business_points(versions: str, ents: str) -> str:
+    """Each entity's business instants: the distinct observed_at of its records' versions
+    (NULL alone when none has one), each with its key ``k``."""
+    timed = (
+        f"SELECT DISTINCT e.entity_id, v.observed_at AS b FROM {versions} v JOIN {ents} e ON "
+        "e.record_id = v.record_id WHERE v.observed_at IS NOT NULL"
+    )
+    return (
+        "SELECT entity_id, b, LPAD(CAST(ROW_NUMBER() OVER (PARTITION BY entity_id ORDER BY b) "
+        f"AS VARCHAR), {_AT - 1}, '0') AS k FROM ({timed} UNION ALL SELECT DISTINCT entity_id, "
+        f"CAST(NULL AS TIMESTAMP) FROM {ents} WHERE entity_id NOT IN (SELECT entity_id FROM "
+        f"({timed}) t)) x"
+    )
+
+
+def business_scope(versions: str, ents: str, points: str, columns: list[str]) -> str:
+    """Every record as of each business instant of its entity (its latest version observed then
+    or before; an untimed one always), its id and the id it corrects keyed by the instant, and
+    ``_entity``, its entity's id keyed the same way."""
+    cols = ", ".join(
+        _at("v.record_id") + " AS record_id" if c == "record_id"
+        else f"CASE WHEN v.corrects IS NOT NULL THEN {_at('v.corrects')} END AS corrects"
+        if c == "corrects" else f"v.{qi(c)}"
+        for c in columns
+    )  # fmt: skip
+    return (
+        f"SELECT {cols}, {_at('p.entity_id')} AS _entity FROM {points} p JOIN {ents} e ON "
+        f"e.entity_id = p.entity_id JOIN {versions} v ON v.record_id = e.record_id WHERE "
+        "p.b IS NULL OR v.observed_at IS NULL OR v.observed_at <= p.b QUALIFY ROW_NUMBER() OVER "
+        "(PARTITION BY p.entity_id, p.k, v.record_id ORDER BY v.observed_at DESC NULLS LAST) = 1"
+    )
+
+
+def business_decisions(latest: str, points: str) -> str:
+    """The person's decisions in force (``latest_decisions``), at each business instant: a
+    decision says what is true, so it holds at every instant where the claims are ones the
+    person saw (the same test as now, ``applied_decisions``)."""
+    return (
+        f"SELECT l.view, {_at('l.entity_id')} AS entity_id, l.attribute, l.decision_id, "
+        f"l.value, l.nvalue FROM {latest} l JOIN {points} p ON p.entity_id = l.entity_id"
+    )
+
+
+def business_decision_claims(decision_claims: str, latest: str, points: str) -> str:
+    """The claims each decision in force saw, at each business instant of its entity."""
+    return (
+        f"SELECT c.decision_id, {_at('c.record_id')} AS record_id, c.nvalue FROM "
+        f"{decision_claims} c JOIN {latest} l ON l.decision_id = c.decision_id JOIN {points} p "
+        "ON p.entity_id = l.entity_id"
+    )
+
+
+def business_lineage(lineage: str) -> str:
+    """The lineage at each business instant, with the records' own ids."""
+    return (
+        f"SELECT view, entity_id, attribute, {unkeyed('record_id')} AS record_id FROM ({lineage}) x"
+    )
+
+
+def business_history(et: EntityType, rows: str, points: str) -> str:
+    """The business history from the golden rows at each instant (``rows``: ``golden_rows``
+    over the keyed entities): one row per run of equal rows, valid in business time from the
+    run's first instant to the next run's (NULL: no end)."""
+    data = [c for c, _ in golden_layout(et) if c not in (*GOLDEN_COLUMNS,)]
+    w = "PARTITION BY entity_id ORDER BY b"
+    same = " AND ".join(f"LAG({qi(c)}) OVER ({w}) IS NOT DISTINCT FROM {qi(c)}" for c in data)
+    keep = ", ".join(qi(c) for c in ["entity_id", *data])
+    starts = (
+        f"CASE WHEN ROW_NUMBER() OVER ({w}) > 1 AND {same} THEN 0 ELSE 1 END"
+        if data
+        else (f"CASE WHEN ROW_NUMBER() OVER ({w}) > 1 THEN 0 ELSE 1 END")
+    )
+    at = (
+        f"SELECT g.* EXCLUDE (entity_id), p.entity_id, p.b FROM ({rows}) g JOIN {points} p ON "
+        f"{_at('p.entity_id')} = g.entity_id"
+    )
+    return (
+        f"SELECT {keep}, b AS business_from, LEAD(b) OVER ({w}) AS business_to FROM (SELECT *, "
+        f"{starts} AS starts FROM ({at}) a) r WHERE starts = 1"
+    )
 
 
 def golden_rows(et: EntityType, view: str, values: str, lineage: str, ents: str) -> str:
     """One row per entity in ``ents``: the view's values, typed, with what is behind each (no
-    valid_from and valid_to)."""
+    valid_from, valid_to, business_from and business_to)."""
     lin = (
         "(SELECT entity_id, attribute, LIST(record_id ORDER BY record_id) AS recs FROM "
         f"{lineage} WHERE view = {q(view)} GROUP BY entity_id, attribute)"

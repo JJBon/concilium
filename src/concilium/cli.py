@@ -161,9 +161,21 @@ def _main(argv: list[str] | None = None) -> int:
         help="how long to wait for a store another process has open for writing (default 30)",
     )
     bd.add_argument(
+        "--load-time",
+        help="when this load happened, in UTC (YYYY-MM-DD, or YYYY-MM-DD HH:MM:SS): the raw "
+        "vault's load date and the engine's time (default: now); later than the last load",
+    )
+    bd.add_argument(
         "--load-date",
-        help="the day of this load, YYYY-MM-DD: the point-in-time tables' last snapshot "
-        "(default: today)",
+        help="the day of this load, YYYY-MM-DD: the load-time point-in-time tables' last "
+        "snapshot (default: the load time's day)",
+    )
+    bd.add_argument(
+        "--full-refresh",
+        action="store_true",
+        help="rebuild the warehouse from the source files instead of loading into it (a "
+        "warehouse from before load times needs it once); rows no longer in the files are "
+        "not kept",
     )
     dc = sub.add_parser(
         "decide",
@@ -730,7 +742,8 @@ def _build(args) -> int:
 
     try:
         build(args.model, db=args.db, dbt_dir=args.dbt, export=args.export,
-              load_date=args.load_date, busy_timeout=args.busy_timeout)  # fmt: skip
+              load_date=args.load_date, load_time=args.load_time,
+              full_refresh=args.full_refresh, busy_timeout=args.busy_timeout)  # fmt: skip
     except BuildFailed as e:
         print(f"error: {e.step}: {e}", file=sys.stderr)
         return e.code

@@ -59,13 +59,33 @@ mdl:GoldenSatellite
     a owl:Class ;
     rdfs:subClassOf mdl:Satellite ;
     rdfs:label "golden satellite"@en ;
-    rdfs:comment "A hub's reconciled values from one Concilium view, keyed by the stable entity id."@en ;
-    mdm:answers "MQ07" .
+    rdfs:comment "A hub's reconciled values from one Concilium view, keyed by the stable entity id, with their history in two times (mdl:TimeKind): when each row was true at the sources (business time) and when Concilium held it (processing time)."@en ;
+    mdm:answers "MQ07", "MQ17" .
 
 mdl:PointInTime
     a owl:Class ;
     rdfs:label "point-in-time table"@en ;
-    rdfs:comment "A business vault table giving, for a hub, the version of each of its satellites as of a date."@en ;
+    rdfs:comment "A business vault table giving, for a hub, the version of each of its satellites as of a date: on load time (what the warehouse had loaded then) and on business time (what the sources say was true then), one table each."@en ;
+    mdm:answers "MQ07" .
+
+mdl:TimeKind
+    a owl:Class ;
+    rdfs:label "time kind"@en ;
+    rdfs:comment "Which time a history or a point-in-time table answers for: load time (what was known on day X, for audit) or business time (what was true on day X, for metrics and point-in-time questions)."@en ;
+    mdm:answers "MQ07" .
+
+mdl:LoadTime
+    a mdl:TimeKind ;
+    rdfs:label "load time"@en ;
+    skos:notation "load_time" ;
+    rdfs:comment "When the warehouse received a row (processing time): the raw vault's load date, ldts, one instant per load. A row dated in the past arrives at its load time, so a history on load time is never rewritten."@en ;
+    mdm:answers "MQ07" .
+
+mdl:BusinessTime
+    a mdl:TimeKind ;
+    rdfs:label "business time"@en ;
+    skos:notation "business_time" ;
+    rdfs:comment "When a value was true, as its source dates it (the source's observed_at): a late or back-dated row changes a history on business time."@en ;
     mdm:answers "MQ07" .
 
 mdl:Bridge
@@ -536,7 +556,7 @@ mdl:history
     rdfs:domain mdl:Dimension ;
     rdfs:range xsd:string ;
     rdfs:label "history"@en ;
-    rdfs:comment "How a dimension keeps its hub's changes: type1 (default), each entity's current golden row; type2, every golden row, keyed by entity and valid_from. Golden valid_from and valid_to say when Concilium's view changed, not business time."@en ;
+    rdfs:comment "How a dimension keeps its hub's changes: type1 (default), each entity's current golden row; type2, each period of its business history as Concilium holds it now, keyed by entity and business_from: true at the sources from business_from to business_to (business time, the validity window metrics join on), held since known_from (processing time)."@en ;
     mdm:answers "MQ14" .
 
 mdl:materialized
@@ -591,3 +611,18 @@ mdl:reference
     rdfs:label "reference"@en ;
     rdfs:comment "The reference of the fact's link (the hub and the link's column) that a dimension role is for."@en ;
     mdm:answers "MQ13" .
+
+#################################################################
+# Time kinds (issue #34)
+#################################################################
+
+# mdl:BusinessTime (above) is also the time of a golden row's business_from and business_to:
+# survivorship over what the sources had said by then (the same rules, the people's decisions),
+# and of a type 2 dimension's validity window.
+
+mdl:ProcessingTime
+    a mdl:TimeKind ;
+    rdfs:label "processing time"@en ;
+    skos:notation "processing_time" ;
+    rdfs:comment "When Concilium held a value (what it knew, the engine's own history): a golden row's valid_from and valid_to, a type 2 dimension's known_from. A row a load made is held from that load's time (under concilium build, the build's load time, the same instant as mdl:LoadTime); a person's decision or revision from when it was recorded. A record that arrives late changes business time and leaves what was held before as it was."@en ;
+    mdm:answers "MQ17" .

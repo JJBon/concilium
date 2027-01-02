@@ -33,6 +33,12 @@ from .model import MDL, Link, Model, _describe, model_graph
 
 DBT = Namespace("https://w3id.org/concilium/dbt#")
 SH = Namespace("http://www.w3.org/ns/shacl#")
+# meta.concilium_time: the time kinds of ontology/model.ttl (their skos:notation)
+TIME_KINDS = {
+    "load_time": MDL.LoadTime,
+    "business_time": MDL.BusinessTime,
+    "processing_time": MDL.ProcessingTime,
+}
 _NODE = "urn:concilium:dbt:"
 
 
@@ -84,6 +90,9 @@ def manifest_graph(manifest: dict, run_results: dict | None = None) -> Graph:
             g.add((subject, DBT.implements, URIRef(str(meta["concilium"]))))
         if meta.get("concilium_role"):
             g.add((subject, DBT.role, Literal(str(meta["concilium_role"]))))
+        if meta.get("concilium_time"):  # which time a history answers for (issue #34)
+            kind = TIME_KINDS.get(str(meta["concilium_time"]))
+            g.add((subject, DBT.timeKind, kind or Literal(str(meta["concilium_time"]))))
 
     for uid, n in sorted(mine.items()):
         s = _iri(uid)
@@ -210,6 +219,10 @@ def semantic_graph(semantic: dict, manifest: dict | None = None) -> Graph:
             grain = (d.get("type_params") or {}).get("time_granularity")
             if grain:
                 g.add((x, DBT.granularity, Literal(str(grain))))
+            validity = (d.get("type_params") or {}).get("validity_params") or {}
+            for which in ("start", "end"):
+                if validity.get(f"is_{which}"):
+                    g.add((x, DBT.validity, Literal(which)))
             g.add((s, DBT.hasDimension, x))
             dims[d["name"]] = x
         default_time = (sm.get("defaults") or {}).get("agg_time_dimension")
@@ -490,6 +503,84 @@ def mart_nodes_expected(data: dict) -> list[tuple[str, str, dict[str, str]]]:
     return out
 
 
+def _pit_fields(cfg: dict, meta: dict, **more: str) -> dict[str, str]:
+    return {**more, "materialized": _v(cfg.get("materialized")),
+            "implements": _v(meta.get("concilium")), "role": _v(meta.get("concilium_role")),
+            "time": _v(meta.get("concilium_time"))}  # fmt: skip
+
+
+def pit_nodes_expected(data: dict) -> list[tuple[str, str, dict[str, str]]]:
+    """The point-in-time tables as the generator writes them (``models/business_vault/
+    _business_vault.yml``'s data): each one's model (on load time and on business time, issue
+    #34), its columns and its tests, as (key, description, fields)."""
+    out = []
+    for d in data.get("models") or []:
+        cfg = d.get("config") or {}
+        meta = cfg.get("meta") or {}
+        if meta.get("concilium_role") != "pit":
+            continue
+        name = d["name"]
+        out.append((f"pit/{name}", f"the point-in-time table {name}",
+                    _pit_fields(cfg, meta, file=f"models/business_vault/{name}.sql")))  # fmt: skip
+        for i, c in enumerate(d.get("columns") or []):
+            cm = (c.get("config") or {}).get("meta") or {}
+            out.append((f"pit_column/{name}/{c['name']}", f"column {c['name']!r} of {name}",
+                        _part_fields(c.get("data_type"), i, cm)))  # fmt: skip
+            for t in c.get("data_tests") or []:
+                for kind, body in t.items():
+                    tcfg = (body or {}).get("config") or {}
+                    out.append((f"pit_test/{name}/{c['name']}/{kind}",
+                                f"the {kind} test on {name}.{c['name']}",
+                                _test_fields((body or {}).get("arguments"), tcfg.get("severity"),
+                                             tcfg.get("meta") or {})))  # fmt: skip
+    return out
+
+
+def _is_pit(n: dict) -> bool:
+    path = str(n.get("original_file_path", "")).replace("\\", "/")
+    return path.startswith("models/business_vault/pit_") or _meta(n).get("concilium_role") == "pit"
+
+
+def pit_nodes_found(manifest: dict) -> list[tuple[URIRef, str, dict[str, str]]]:
+    """The point-in-time tables as dbt parsed them: every model of the project in
+    ``models/business_vault/pit_*`` (or that says it is one), its columns and its tests."""
+    project = manifest.get("metadata", {}).get("project_name")
+    nodes = manifest.get("nodes", {})
+    pits = {uid: n for uid, n in nodes.items() if n.get("package_name") == project
+            and n.get("resource_type") == "model" and _is_pit(n)}  # fmt: skip
+    out = []
+    for uid, n in pits.items():
+        name = n["name"]
+        file = str(n.get("original_file_path", "")).replace("\\", "/")
+        out.append((_iri(uid), f"pit/{name}", _pit_fields(n.get("config") or {}, _meta(n),
+                                                           file=file)))  # fmt: skip
+        for i, (cname, c) in enumerate((n.get("columns") or {}).items()):
+            out.append((_iri(uid, "column", cname), f"pit_column/{name}/{cname}",
+                        _part_fields(c.get("data_type"), i, _meta(c))))  # fmt: skip
+    for uid, t in nodes.items():
+        if t.get("resource_type") != "test" or t.get("attached_node") not in pits:
+            continue
+        on = pits[t["attached_node"]]
+        tm = t.get("test_metadata") or {}
+        col = t.get("column_name") or "*"
+        key = f"pit_test/{on['name']}/{col}/{tm.get('name') or 'singular'}"
+        out.append((_iri(uid), key, _test_fields(tm.get("kwargs"),
+                                                 (t.get("config") or {}).get("severity"),
+                                                 _meta(t))))  # fmt: skip
+    return out
+
+
+def _expected_pits(part: Model, directory: str | Path, marker: dict | None) -> dict:
+    """The point-in-time tables the generator writes for the model (``_business_vault.yml``'s
+    data)."""
+    from .model_dbt import render
+
+    marker = marker or {}
+    _, w = render(part, Path(directory), allow_drafts=bool(marker.get("drafts")),
+                  data_dir=marker.get("data_dir"), seed=bool(marker.get("seed")))  # fmt: skip
+    return w.data.get("models/business_vault/_business_vault.yml") or {}
+
+
 def _is_mart(n: dict) -> bool:
     path = str(n.get("original_file_path", "")).replace("\\", "/")
     return path.startswith("models/marts/") or _meta(n).get("concilium_role") in (
@@ -686,6 +777,26 @@ def _describe_dbt(g: Graph, node) -> str:
     return _describe(g, node)
 
 
+def _time_kinds(g: Graph) -> None:
+    """Each column of a time role its time kind (``dbt:TimeRole`` in dbt.ttl: business time or
+    processing time, issue #34), and the time kinds' names (model.ttl), for the shapes and
+    MQ17."""
+    from .ontology import _parse
+
+    roles = _parse("dbt.ttl")
+    kinds = {}
+    for r in roles.subjects(RDF.type, DBT.TimeRole):
+        kinds[str(roles.value(r, DBT.roleName))] = roles.value(r, DBT.timeKind)
+    for col in list(g.subjects(RDF.type, DBT.Column)):
+        k = kinds.get(str(g.value(col, DBT.role)))
+        if k is not None:
+            g.add((col, DBT.timeKind, k))
+    vocab = _parse("model.ttl")
+    for k in vocab.subjects(RDF.type, MDL.TimeKind):
+        for p, o in vocab.predicate_objects(k):
+            g.add((k, p, o))
+
+
 def join(model: Model, dbt_g: Graph, *, export_layers: bool = True) -> Graph:
     """The model's graph (of the elements a generation takes) joined with the project's (its
     manifest's and its semantic manifest's). With ``export_layers`` the layers built from an
@@ -699,6 +810,7 @@ def join(model: Model, dbt_g: Graph, *, export_layers: bool = True) -> Graph:
     _expected_types(g)
     _expected_semantics(g, model)
     _expected_grains(g, model)
+    _time_kinds(g)
     return g
 
 
@@ -860,6 +972,10 @@ def check_dbt(
             "'{concilium_export: FILE}', as concilium build and model check --parse do, or "
             "check the vault alone with --vault-only)"
         )
+    if part.pits:  # the point-in-time tables, node by node (issue #34)
+        for t in node_graph(pit_nodes_expected(_expected_pits(part, directory, marker)),
+                            pit_nodes_found(manifest), MANIFEST):  # fmt: skip
+            dg.add(t)
     violations += check_graphs(join(part, dg, export_layers=on))
     counts = {
         "models": len(set(dg.subjects(RDF.type, DBT.Model))),

@@ -56,10 +56,11 @@
 {%- endmacro -%}
 
 {#-
-  Concilium sets disable_hwm (its load date is the source's business date, issue #34): then
-  PostgreSQL's sat_v0 compares only the earliest incoming row of a hash key with the latest row
-  in the satellite, so on the next load every older version already there is inserted again.
-  The same SQL, without the rows whose hash key and load date the satellite has.
+  With disable_hwm, PostgreSQL's sat_v0 compares only the earliest incoming row of a hash key
+  with the latest row in the satellite, so on the next load every older version already there
+  is inserted again. The same SQL, without the rows whose hash key and load date the satellite
+  has. (Concilium's generated projects no longer set disable_hwm: their load date is the load
+  time, issue #34; a project that sets it still gets this.)
 -#}
 {%- macro duckdb__sat_v0(parent_hashkey, src_hashdiff, src_payload, src_ldts, src_rsrc, source_model, disable_hwm, source_is_single_batch, additional_columns) -%}
     {%- set sql = datavault4dbt.postgres__sat_v0(parent_hashkey=parent_hashkey, src_hashdiff=src_hashdiff, src_payload=src_payload, src_ldts=src_ldts, src_rsrc=src_rsrc, source_model=source_model, disable_hwm=disable_hwm, source_is_single_batch=source_is_single_batch, additional_columns=additional_columns) -%}

@@ -82,10 +82,10 @@ The three metrics are drafts too: accepting them confirms the drafted measure (Q
 ```bash
 concilium model generate .mdm-tutor/library/model.toml --out .mdm-tutor/library/dbt --seed
 ```
-<!-- expect: (from accepted elements): 35 models, 3 seeds -->
+<!-- expect: (from accepted elements): 36 models, 3 seeds -->
 
 `--seed` copies the three files into the project's `seeds/`, for `dbt seed`: the project holds
-its sample data, and its sources point at the seeded tables. 10 of the 35 models (the golden
+its sample data, and its sources point at the seeded tables. 10 of the 36 models (the golden
 satellites, the reconciled ones and the marts) are built from Concilium's export, and stay off
 until step 6 gives them one.
 
@@ -164,14 +164,21 @@ python tutorial/tour.py sql .mdm-tutor/library/dbt/warehouse.duckdb "select coun
 <!-- expect: 2         1 -->
 
 Three members changed phone in 2026: each change is a second row in members.csv, so a second
-satellite row. The point-in-time table (PIT) gives each member's version as of each day: member
-M0007 before and after the change.
+satellite row. The vault keeps two times. The load date (`ldts`) is when the warehouse loaded a
+row (today, for every row of this first load); the source's `updated_at` is when the row was
+true, its business time (`observed_at` in the satellite). The point-in-time table on business
+time (`pit_member_business`) gives each member's version for each range of business time: member
+M0007 as of a day before the change and a day after.
 
 ```bash
-python tutorial/tour.py sql .mdm-tutor/library/dbt/warehouse.duckdb "select cast(p.sdts as date) as as_of, s.phone from pit_member p join sat_member_members_v0 s on s.hk_member_h = p.hk_sat_member_members and s.ldts = p.ldts_sat_member_members where p.hk_member_h = (select distinct hk_member_h from stg_members where member_no = 'M0007') and cast(p.sdts as date) in ('2026-06-01', '2026-06-15') order by 1"
+python tutorial/tour.py sql .mdm-tutor/library/dbt/warehouse.duckdb "select d.as_of, s.phone from (values (date '2026-06-01'), (date '2026-06-15')) as d(as_of) join pit_member_business p on p.business_from <= d.as_of and d.as_of < p.business_to join sat_member_members_v0 s on s.hk_member_h = p.hk_sat_member_members and s.ldts = p.ldts_sat_member_members where p.hk_member_h = (select distinct hk_member_h from stg_members where member_no = 'M0007') order by 1"
 ```
 <!-- expect: 2026-06-01  020 7946 0710 -->
 <!-- expect: 2026-06-15  020 7946 0525 -->
+
+The other point-in-time table, `pit_member`, is on load time: what the warehouse had loaded at
+the start of each day, for audit ("what did we know on day X"). A row dated in the past that
+arrives later changes the business-time table, never what the load-time one said before.
 
 ### 5. A second load
 
@@ -273,7 +280,7 @@ concilium build .mdm-tutor/library/model.toml --db .mdm-tutor/library/store.duck
 ```
 <!-- expect: 1/4 load: 505 records of 3 types -->
 <!-- expect: MetricFlow's checks passed -->
-<!-- expect: 4/4 check: the project matches the model (35 models, 3 semantic models, 3 metrics -->
+<!-- expect: 4/4 check: the project matches the model (36 models, 3 semantic models, 3 metrics -->
 
 Q4 asks for the late fees by member. MetricFlow answers it from the semantic layer, on the
 marts: it sums `late_fee` in `fct_loan_v1` and joins `dim_member_v1` by the member's stable
@@ -330,7 +337,7 @@ concilium model check .mdm-tutor/library/model.toml --dbt .mdm-tutor/library/dbt
 ## What to look for
 
 - **Nothing without a person.** `generate` refused the draft and named all 20 reasons; after
-  your `accept`, it wrote 35 models (the three marts among them) and the three metrics, which
+  your `accept`, it wrote 36 models (the three marts among them) and the three metrics, which
   MetricFlow computes from the marts.
 - **Resolved before hashing.** A missing key is resolved by name and phone before the vault
   hashes it (4 attendees), and a row that stays unknown is held and counted (1), so no row
@@ -339,8 +346,9 @@ concilium model check .mdm-tutor/library/model.toml --dbt .mdm-tutor/library/dbt
   household phone, EV-025 and M0057: the vault keys are the emails. Your decision changed the
   reconciled `loan_entities` (8 loans each), not the hubs, and so the metric `late_fees`:
   one member with 5.75.
-- **History is insert-only.** The second load added one satellite row; the PIT answers "which
-  phone, as of that day?".
+- **History is insert-only, in two times.** The second load added one satellite row, at its load
+  time; the point-in-time table on business time answers "which phone, as of that day?", the
+  one on load time "what had the warehouse loaded by then?".
 - **Seeds.** `dbt seed` loaded the three files as tables, every column as text, as the sources
   give them; the strict casts happen in staging, and a value that does not cast is a counted
   test failure, not a lost row.
