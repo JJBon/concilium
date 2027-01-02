@@ -13,6 +13,41 @@ A short log of what is done and what is next. Newest first.
    made under, and the RDF export shows a delegate with `prov:actedOnBehalfOf`. Default: allow,
    as today, so nothing changes for one person on one machine.
 
+## 2027-01-01: the raw vault on load time, a point-in-time table on business time (#34, track A)
+
+The raw vault's load date (`ldts`) is now the **load time**, as in Data Vault 2.0 and
+datavault4dbt: one instant per load (the dbt var `load_time`, macro `concilium_load_time`;
+`concilium build` passes its `--load-time`, default the time it starts, which is also the
+engine's time for the load), one microsecond apart per row in the order of the source's
+`observed_at`, so each version of a record keeps its own load date in the order the source
+dated it. `observed_at` is a column of staging and of every satellite of a source that has one,
+in its payload and its hash diff. datavault4dbt's high-water mark is back on (no more
+`disable_hwm`; per source on a hub, `rsrc_static`): every row of a new load is newer than what
+is loaded, a back-dated loan or version too; a satellite leaves out the versions it already
+holds (`concilium_new_versions`), since each load stages the whole file again.
+
+- **Two point-in-time tables per hub.** `pit_<hub>` stays datavault4dbt's, now on load time
+  (what the warehouse had loaded at each daily snapshot, for audit). `pit_<hub>_business` is
+  Concilium's own (`concilium_pit_business_time`; datavault4dbt's PIT has no business date): per
+  hash key, ranges of business time (`valid_from`, `valid_to`) in which no satellite changed,
+  with the same pointers (`hk_sat_<sat>`, `ldts_sat_<sat>`); a table rebuilt at each build.
+  Lesson 14 asks M0007's phone as of 1 and 15 June 2026 from it and gets the same two phones.
+- **Checks.** `concilium build` refuses a load time not after the warehouse's latest load (the
+  high-water mark would skip its rows) and a warehouse built before this (its satellites have
+  no `observed_at`), by name, before anything is loaded; `--full-refresh` builds a new
+  warehouse from the files. After dbt, its counts include that the load skipped nothing: every
+  hash key a source staged is in its hubs and links, every version in its satellites
+  (`build.vault_gaps`). A test loads a back-dated member version and a back-dated loan in a
+  second load: both arrive at the second load's time with their `observed_at`, the business-time
+  table changes, every earlier vault row is unchanged, and a third load adds nothing.
+- **Ontology.** `mdl:TimeKind` with `mdl:LoadTime` and `mdl:BusinessTime` (`model.ttl`);
+  `dbt:timeKind` from `meta.concilium_time` (`dbt.ttl`); the dbt shapes want one point-in-time
+  model of each time kind per `[[business_vault]] pit`, and `model check --dbt` compares both
+  node by node (materialization, time kind, columns, tests). MQ07 names the business-time one.
+- **Release notes.** A warehouse built by an earlier version needs one full refresh
+  (`concilium build --full-refresh`, or `dbt build --full-refresh`): its load dates were
+  business dates. The library now gives 26 models without an export, 36 with one.
+
 ## 2027-01-01: the semantic layer on the marts (#41, piece 4)
 
 One path now: raw vault, reconciled layer, information marts, MetricFlow semantic models,

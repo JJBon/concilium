@@ -1,6 +1,7 @@
 """One build of a model's warehouse, in order: ``concilium build`` (design, section 7).
 
-    concilium build model.toml --db STORE --dbt DIR [--export FILE] [--load-date DAY]
+    concilium build model.toml --db STORE --dbt DIR [--export FILE] [--load-time TIME]
+                                [--load-date DAY] [--full-refresh]
 
 1. **load**: every source file of the model into the store (``concilium model load``), so the
    engine matches and reconciles each hub, keeping people's decisions;
@@ -11,6 +12,17 @@
    MetricFlow's own checks of the semantic models and metrics;
 4. **check**: the project against the model, through the ontology (``concilium model check
    --dbt``): vault, reconciled, marts and semantic layers.
+
+**The load time** (issue #34) is one instant per build: ``--load-time`` (a day or a time, in
+UTC), else the time the build starts. The engine loads with it as its ``now``, and dbt with it
+as the raw vault's load date (``ldts``, the dbt var ``load_time``), so datavault4dbt's
+high-water mark (load only rows newer than the latest loaded) passes every row of a new load,
+a back-dated one too. A load time not after the warehouse's latest load would have every row
+skipped: it is refused before anything is loaded. So is a warehouse built before load times
+(its ``ldts`` the business date; its satellites have no ``observed_at``), named, until it is
+rebuilt from the source files (``--full-refresh``: dbt builds a new warehouse, not a copy).
+After dbt, the check confirms that the load skipped nothing: every hash key a source staged
+is in its hub and link, and every version (hash key and hash diff) in its satellites.
 
 Before step 1, the model is checked as ``concilium model generate`` checks it (well formed,
 accepted by a person: issue #36); nothing is loaded from a model that cannot be generated, and
@@ -71,11 +83,15 @@ def _run(
     )  # fmt: skip
 
 
-def export_vars(export: str | Path, load_date: str | None = None) -> str:
+def export_vars(
+    export: str | Path, load_date: str | None = None, load_time: str | None = None
+) -> str:
     """dbt's ``--vars`` for a build from an export (JSON, which YAML reads; forward slashes)."""
     v: dict[str, str] = {"concilium_export": Path(export).resolve().as_posix()}
     if load_date:
         v["load_date"] = load_date
+    if load_time:
+        v["load_time"] = load_time
     return json.dumps(v)
 
 
@@ -194,9 +210,121 @@ def compare_counts(model, counts: dict[tuple[str, str], int], warehouse: Path, d
                     out.append(f"link {lk.name!r}: the engine has {e} records, "
                                f"{lk.name}_entities {n} rows")  # fmt: skip
             out += _mart_counts(con, m, counts, entities or {}, dbt_dir)
+        out += vault_gaps(con, m)
         return out
     finally:
         con.close()
+
+
+def _relations(con) -> set[str]:
+    return {str(r[0]) for r in con.execute(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
+    ).fetchall()}  # fmt: skip
+
+
+def vault_gaps(con, m) -> list[str]:
+    """What this load staged that the raw vault does not hold (issue #34: the high-water mark
+    is on, and must skip no row): per source, the hash keys of its stage (``stg_<source>``, ghost
+    records aside) missing from each hub and link it feeds, and the versions (hash key and hash
+    diff) missing from each satellite. Counts only."""
+    from .backend import quote_ident as qi
+    from .model_dbt import NOT_GHOST, hashdiff, hub_hk, hub_model, link_hk, link_model, sat_model
+
+    have = _relations(con)
+    out = []
+
+    def missing(stage: str, keys: list[str], table: str) -> int:
+        cols = ", ".join(qi(k) for k in keys)
+        on = " AND ".join(f"v.{qi(k)} = x.{qi(k)}" for k in keys)
+        return con.execute(
+            f"SELECT COUNT(*) FROM (SELECT DISTINCT {cols} FROM {stage} WHERE "
+            f"{NOT_GHOST.format(col=qi(keys[0]))}) AS x WHERE NOT EXISTS (SELECT 1 FROM {table} "
+            f"AS v WHERE {on})"
+        ).fetchone()[0]
+
+    hubs = {h.name for h in m.hubs}
+    for s in m.sources:
+        stage = f"stg_{s.name}"
+        if stage not in have:
+            continue
+        checks = [(f"hub {h.name!r}", [hub_hk(h.name)], hub_model(h.name), "hash key")
+                  for h in m.hubs if s.name in h.sources]  # fmt: skip
+        for lk in m.links:
+            if lk.source != s.name:
+                continue
+            checks.append((f"link {lk.name!r}", [link_hk(lk.name)], link_model(lk), "hash key"))
+            if lk.kind != "transaction" and lk.payload:
+                checks.append((f"the satellite of link {lk.name!r}",
+                               [link_hk(lk.name), hashdiff(lk.name)], sat_model(lk.name),
+                               "version"))  # fmt: skip
+        for sat in m.satellites:
+            if sat.source == s.name:
+                parent = hub_hk(sat.parent) if sat.parent in hubs else link_hk(sat.parent)
+                checks.append((f"satellite {sat.name!r}", [parent, hashdiff(sat.name)],
+                               sat_model(sat.name), "version"))  # fmt: skip
+        for what, keys, table, unit in checks:
+            if table not in have:
+                continue
+            n = missing(stage, keys, table)
+            if n:
+                out.append(f"{what}: {n} {unit}{'' if n == 1 else 's'} staged from {s.name} "
+                           f"{'is' if n == 1 else 'are'} not in {table} (the load skipped "
+                           f"{'it' if n == 1 else 'them'})")  # fmt: skip
+    return out
+
+
+def vault_state(warehouse: Path, m) -> tuple[Any, list[str]]:
+    """An existing warehouse's raw vault: its latest load date (ghost records aside; None when
+    it holds none), and its satellites built before load times (issue #34: their ``ldts`` was
+    the business date, and they have no ``observed_at``)."""
+    import duckdb
+
+    from .model_dbt import OBSERVED_AT, hub_model, link_model, sat_model
+
+    con = duckdb.connect(str(warehouse), read_only=True)
+    try:
+        con.execute("SET TimeZone = 'UTC'")
+        have = _relations(con)
+        dated = {s.name for s in m.sources if s.observed_at}
+        tables = [hub_model(h.name) for h in m.hubs] + [link_model(lk) for lk in m.links]
+        old = []
+        sats = [(sat_model(s.name), s.source) for s in m.satellites]
+        sats += [(sat_model(lk.name), lk.source) for lk in m.links
+                 if lk.kind != "transaction" and lk.payload]  # fmt: skip
+        for name, source in sats:
+            tables.append(name)
+            if name in have and source in dated:
+                cols = {str(r[0]) for r in con.execute(
+                    "SELECT column_name FROM information_schema.columns WHERE table_schema = "
+                    "'main' AND table_name = ?", [name]).fetchall()}  # fmt: skip
+                if OBSERVED_AT not in cols:
+                    old.append(name)
+        latest = None
+        for name in tables:
+            if name in have:
+                t = con.execute(
+                    f"SELECT MAX(CAST(ldts AS TIMESTAMP)) FROM {name} WHERE YEAR(ldts) BETWEEN "
+                    "1900 AND 8000"
+                ).fetchone()[0]
+                if t is not None and (latest is None or t > latest):
+                    latest = t
+        return latest, sorted(old)
+    finally:
+        con.close()
+
+
+def parse_load_time(text: str):
+    """A load time as the build takes it: a day (its midnight) or a time (ISO 8601; with an
+    offset, converted to UTC), in UTC, without a time zone."""
+    from datetime import UTC, datetime
+
+    if not re.match(
+        r"^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?)?([+-]\d{2}:?\d{2}|Z)?$",
+        text.strip(),
+    ):
+        raise ValueError(text)
+    d = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+    return d.astimezone(UTC).replace(tzinfo=None) if d.tzinfo else d
 
 
 def _mart_counts(con, m, counts: dict, entities: dict[str, int], dbt_dir: Path) -> list[str]:
@@ -344,12 +472,14 @@ def build(
     dbt_dir: str | Path,
     export: str | Path | None = None,
     load_date: str | None = None,
+    load_time: str | None = None,
+    full_refresh: bool = False,
     busy_timeout: float = 30.0,
     echo: Callable[[str], Any] = print,
 ) -> dict[str, Any]:
     """Run the four steps (see the module text). Returns the counts of each step; raises
     ``BuildFailed`` at the first step that fails."""
-    from datetime import date
+    from datetime import UTC, date, datetime
 
     from .backend import DuckDBBackend, WriterBusy
     from .config import ConfigError
@@ -388,6 +518,16 @@ def build(
             raise BuildFailed(
                 "load", f"--load-date {load_date!r} is not a day YYYY-MM-DD"
             ) from None
+    if load_time is not None:
+        try:
+            loaded_at = parse_load_time(load_time)
+        except ValueError:
+            raise BuildFailed(
+                "load",
+                f"--load-time {load_time!r} is not a day or a time (YYYY-MM-DD HH:MM:SS, in UTC)",
+            ) from None
+    else:
+        loaded_at = datetime.now(UTC).replace(tzinfo=None)
     if not (dbt_dir / MARKER).is_file():
         raise BuildFailed(
             "dbt build",
@@ -400,6 +540,30 @@ def build(
             f"the project's packages are not there: run dbt deps in {dbt_dir.as_posix()} once "
             "(it needs the network)",
         )
+    # the raw vault's load dates are load times (issue #34): a warehouse from before, or a load
+    # time not after its latest load, is refused before anything is loaded
+    final = warehouse_path(dbt_dir)
+    if final.is_file() and not full_refresh:
+        try:
+            latest, old = vault_state(final, plan(m).model)
+        except Exception as e:  # noqa: BLE001 - a warehouse DuckDB cannot open (busy, broken)
+            raise BuildFailed("load", f"cannot read the warehouse {final.name}: {e}") from None
+        if old:
+            raise BuildFailed(
+                "load",
+                f"the warehouse {final.name} was built before load times (issue #34): its load "
+                f"dates are business dates, and {', '.join(old)} "
+                f"{'has' if len(old) == 1 else 'have'} no observed_at; rebuild it from the "
+                "source files with --full-refresh (the rows no longer in the files are not "
+                "kept); nothing was loaded",
+            )
+        if latest is not None and loaded_at <= latest:
+            raise BuildFailed(
+                "load",
+                f"the load time {loaded_at.isoformat(sep=' ')} is not after the warehouse's "
+                f"latest load ({latest.isoformat(sep=' ')}): the raw vault's high-water mark "
+                "would skip its rows; give a later --load-time (or none: now); nothing was loaded",
+            )
     done: dict[str, Any] = {}
 
     # 1. load: the engine reconciles each hub
@@ -416,7 +580,7 @@ def build(
             time.sleep(min(wait, max(0.0, end - time.monotonic())))
             wait = min(wait * 2, 1.0)
     try:
-        engines = load(m, store)
+        engines = load(m, store, now=loaded_at)
         counts = summary(engines)
         records_by = engine_counts(engines)
     except (ConfigError, DefinitionChanged, ValueError, OSError) as e:
@@ -437,14 +601,16 @@ def build(
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     try:
+        stamp = loaded_at.strftime("%Y-%m-%d %H:%M:%S.%f")
         return _steps(m, Path(db), work, dbt_dir, export, load_date, busy_timeout, records_by,
-                      done, echo)  # fmt: skip
+                      done, echo, load_time=stamp, full_refresh=full_refresh)  # fmt: skip
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
 def _steps(m, db: Path, work: Path, dbt_dir: Path, export: Path, load_date: str | None,
-           busy_timeout: float, records_by: dict, done: dict, echo) -> dict[str, Any]:  # fmt: skip
+           busy_timeout: float, records_by: dict, done: dict, echo, *, load_time: str,
+           full_refresh: bool = False) -> dict[str, Any]:  # fmt: skip
     """Steps 2 to 4 in ``work``, then the swap (see the module text)."""
     from .backend import WriterBusy
     from .dbt_check import check_dbt
@@ -453,7 +619,7 @@ def _steps(m, db: Path, work: Path, dbt_dir: Path, export: Path, load_date: str 
 
     final = warehouse_path(dbt_dir)
     wh = work / final.name  # the same file name: DuckDB names the database after it
-    for suffix in ("", ".wal"):
+    for suffix in ("", ".wal") if not full_refresh else ():  # a full refresh: a new warehouse
         old = final.with_name(final.name + suffix)
         if old.is_file():
             shutil.copy2(old, wh.with_name(wh.name + suffix))
@@ -470,7 +636,7 @@ def _steps(m, db: Path, work: Path, dbt_dir: Path, export: Path, load_date: str 
 
     # 3. dbt build from the export, into the copy; then MetricFlow's own checks
     env = {"CONCILIUM_WAREHOUSE": str(wh.resolve())}
-    cmd = [dbt_executable(), "build", "--vars", export_vars(tmp_export, load_date),
+    cmd = [dbt_executable(), "build", "--vars", export_vars(tmp_export, load_date, load_time),
            "--target-path", str(target.resolve())]  # fmt: skip
     try:
         ran = _run(cmd, dbt_dir, **env)

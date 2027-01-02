@@ -4,7 +4,8 @@
 # (?golden) holds the reconciled value (?column) by stable entity id (?key), the records behind
 # it (?records) and when Concilium held it (?from, ?to); the dimension of the semantic model
 # of the hub's information mart (?semanticModel, over dim_<name>) gives its value to metrics; the point-in-time table (?pit), each source
-# satellite's version as of a business date. ?from and ?to are processing times (when Concilium
+# satellite's version as of a business date (the one on business time, dbt:timeKind; the other,
+# on load time, says what the warehouse had loaded). ?from and ?to are processing times (when Concilium
 # reconciled the value, not when it was true in the sources: issue #34), so D is a time
 # Concilium held a value; for a business date, read the point-in-time table. The rows stay in
 # the warehouse: for E at time D,
@@ -36,7 +37,7 @@ WHERE {
   }
   OPTIONAL {
     ?p a mdl:PointInTime ; mdl:hub ?h . ?pm a dbt:Model ; dbt:implements ?p ; dbt:role "pit" ;
-       dbt:name ?pit .
+       dbt:timeKind mdl:BusinessTime ; dbt:name ?pit .
   }
 }
 ORDER BY ?hub ?attribute

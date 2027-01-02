@@ -365,15 +365,17 @@ small vault macros, with the same shapes.
 
 Recorded after the fourth review of phase 4:
 
-- **`ldts` is the business date, and the high-water mark is off.** The generated staging sets
-  datavault4dbt's load date to the source's `observed_at`, so a point-in-time table answers "what
-  did each source hold on this business date". Data Vault's convention is the load time. With a
-  business date as `ldts`, datavault4dbt's high-water mark (load only rows newer than the latest
-  one loaded) drops a back-dated row, so `disable_hwm` is set on every hub, link,
-  non-historized link and `_v0` satellite, and rows are added by hash key or hash diff alone;
-  `concilium build` compares the engine's record counts per source and per link with the
-  warehouse's. Deferred, issue #34: `ldts` the load time (the convention, with the high-water
-  mark back on), and a business-time layer for the point-in-time tables.
+- **`ldts` was the business date, with the high-water mark off, until issue #34.** After the
+  fourth review of phase 4 the generated staging set datavault4dbt's load date to the source's
+  `observed_at` and turned the high-water mark off (it dropped a back-dated row). Since #34 the
+  load date is the load time (the convention, one instant per load, one microsecond apart per
+  row in the source's `observed_at` order), `observed_at` is a column of every satellite (in its
+  hash diff), the high-water mark is on, and a satellite leaves out the versions it already
+  holds. A point-in-time table per hub answers each time: datavault4dbt's on load time
+  (`pit_<hub>`: what the warehouse had loaded), Concilium's on business time
+  (`pit_<hub>_business`: ranges of `observed_at`). `concilium build` refuses a load time not
+  after the warehouse's latest and a warehouse of the old convention (`--full-refresh`), and
+  counts every staged hash key or version missing from the vault.
 - **A transaction link's reconciled rows are its current rows.** `<link>_entities` holds one row
   per record id, its latest version in staging, so a corrected transaction counts once; the
   `unique` check on the record id tests it there, not on the non-historized link, which keeps
