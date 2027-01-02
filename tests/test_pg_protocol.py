@@ -18,7 +18,7 @@ import time
 from decimal import Decimal
 
 import pytest
-from pg_fake import FakeService
+from pg_fake import CAN_SELF_SIGN, FakeService
 
 from concilium.pg import ServeConfig, make_server
 from concilium.pg import pgtypes as T
@@ -160,6 +160,7 @@ def test_ssl_and_gssenc_requests_are_declined_without_tls(served):
     c.close()
 
 
+@pytest.mark.skipif(not CAN_SELF_SIGN, reason="needs openssl or the cryptography package")
 def test_unencrypted_bytes_after_the_ssl_request_are_refused(served):
     server, _ = served(tls_self_signed=True)
     c = Raw(server.address[1])

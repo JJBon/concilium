@@ -11,6 +11,8 @@ from __future__ import annotations
 import datetime as dt
 import threading
 from decimal import Decimal
+from importlib.util import find_spec as _find_spec
+from shutil import which as _which
 
 from concilium.metrics import Column, MetricQuery, MetricRefused, MetricResult, MetricTable
 
@@ -154,3 +156,7 @@ def run_sql(gateway, sql: str, conn=None, params=None):
     conn = conn or StubConnection()
     stmt = gateway.prepare(sql, [], conn)
     return gateway.execute(stmt, list(params or []), conn)
+
+
+# --tls-self-signed makes its certificate with the cryptography package or the openssl command
+CAN_SELF_SIGN = _find_spec("cryptography") is not None or _which("openssl") is not None

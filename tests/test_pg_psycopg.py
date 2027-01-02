@@ -10,13 +10,12 @@ The MetricService is the fake of tests/pg_fake.py (made-up data). Needs the test
 from __future__ import annotations
 
 import datetime as dt
-import shutil
 import threading
 import time
 from decimal import Decimal
 
 import pytest
-from pg_fake import FakeService
+from pg_fake import CAN_SELF_SIGN, FakeService
 
 from concilium.metrics import GroupBy, MetricQuery, Order
 from concilium.pg import ServeConfig, make_server
@@ -26,8 +25,7 @@ psycopg = pytest.importorskip("psycopg", reason="needs concilium[gateway-test] (
 errors = psycopg.errors
 
 needs_tls_tool = pytest.mark.skipif(
-    shutil.which("openssl") is None and not __import__("importlib").util.find_spec("cryptography"),
-    reason="a self-signed certificate needs openssl or the cryptography package",
+    not CAN_SELF_SIGN, reason="a self-signed certificate needs openssl or the cryptography package"
 )
 
 

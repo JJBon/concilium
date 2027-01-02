@@ -288,6 +288,17 @@ claims, and only their answer is recorded, as the person the server was started 
 tutorial) no tool records at all: `resolve` returns that command for the person to type. See
 [docs/mcp.md](https://github.com/JJBon/concilium/blob/main/docs/mcp.md), with a `.mcp.json` example for the tutorial data.
 
+## BI tools: the PostgreSQL gateway
+
+`concilium serve DBT_DIR` lets Power BI, Excel, Tableau, Metabase, Superset, DBeaver or psql
+read a build's metrics as PostgreSQL tables in a schema `metrics`, read-only. It computes
+nothing: each query is read into a MetricFlow request, and MetricFlow writes the warehouse
+SQL; a query it cannot map exactly (a `COUNT`, a `SUM` of an average, a join) is refused with
+a hint. It listens on 127.0.0.1 by default; another address needs TLS and a users file
+(`concilium serve --users FILE --add-user NAME`). Power BI and Excel need a certificate the
+client trusts (your organisation's CA, or mkcert). See
+[docs/gateway.md](https://github.com/JJBon/concilium/blob/main/docs/gateway.md).
+
 ## New data and streams
 
 `concilium profile FILE` looks at a raw file before there is a definition for it: per column,
