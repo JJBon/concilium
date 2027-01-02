@@ -434,12 +434,19 @@ def _main(argv: list[str] | None = None) -> int:
         "revise return the question, the options and the concilium decide command for the "
         "person to run (default: $CONCILIUM_STRICT=1); recommended beyond the tutorial",
     )
+    from .pg.cli import add_parser as _add_serve_parser
+
+    _add_serve_parser(sub)
     args = p.parse_args(argv)
 
     if args.cmd == "decide":
         return _decide(args)
     if args.cmd == "build":
         return _build(args)
+    if args.cmd == "serve":
+        from .pg.cli import run as _serve
+
+        return _serve(args)
     if args.cmd == "mcp":
         try:
             from .mcp_server import serve

@@ -26,6 +26,7 @@ HAVE = {
     "splink": find_spec("splink") is not None,
     "mcp": find_spec("mcp") is not None,
     "dbt": _have_dbt(),  # concilium[dbt]: the generated project's tests run dbt
+    "gateway-test": find_spec("psycopg") is not None,  # the gateway's end-to-end tests (psycopg)
 }
 REQUIRED = {x.strip() for x in os.environ.get("CONCILIUM_REQUIRE", "").split(",") if x.strip()}
 
