@@ -193,6 +193,8 @@ jobs:
           - name: dbt-3  # lesson 14 is in the tutorial's one long test, the lessons in order
             tests: >-
               tests/test_tutorial.py tests/test_model_dbt.py
+              tests/test_invoices_example.py tests/test_hub_from_transactions.py
+              tests/test_key_normalisers.py
     env:
       CONCILIUM_REQUIRE: dbt
       TEST: ${{ needs.changes.outputs.test }}
