@@ -15,6 +15,26 @@ it is never answered by guessing or by adding up rows.
 
 It is read-only: every write and every DDL statement is refused (`25006`).
 
+## Two ways to deploy it: whose credentials it runs with
+
+The gateway signs people in (who may connect), but it doesn't decide which metrics each of them
+sees: every metric the build has is visible to everyone who can sign in. What keeps data safe
+is **whose credentials it runs with** and **what the build publishes**.
+
+- **As a person, or as one team's service (the default).** The gateway, and `concilium build`
+  before it, run with that identity's own access to the sources and the warehouse, so it can
+  read only what they may read. The model decides what is published: only declared metrics
+  exist, and no personal column reaches a mart or a metric. Sign-in only checks that the
+  connection is theirs (localhost by default; TLS and a users file otherwise).
+- **Several audiences.** Run one gateway per audience, each with its own credential and its own
+  build, or one model per audience that publishes only that audience's metrics. Don't point one
+  shared gateway, running under one credential that can read everything, at people who may see
+  different things: each of them would get the service's full view.
+
+A shared gateway that narrows what each person sees is planned (#69, on the authorisation hook
+#8). With a warehouse that has its own users (#29), each person's identity can also be passed
+through, so the warehouse's grants apply.
+
 ## Start it
 
 ```sh
